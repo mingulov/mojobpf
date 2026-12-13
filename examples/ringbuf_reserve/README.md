@@ -20,8 +20,10 @@ failed-reservation count in entry 3 and publishes nothing; a
 submitted reservation increments the successful-output count in
 entry 2. With entry 0 holding a monitored TID and entries 1-3
 starting at 0, the producer side reconciles attempted =
-successful + failed, and the drained records reconcile received =
-successful with the failures visible as sequence gaps.
+successful + failed. After the producer stops and the ring is
+fully drained, the submit path should have received = successful.
+If the last reservations fail, the drained records can still be
+contiguous. Check the final counters for those failed attempts.
 
 `mojobpf.toml` declares the reservation shape under the
 reservation capability profile (`linux-bpfel-v3-reserve`):
