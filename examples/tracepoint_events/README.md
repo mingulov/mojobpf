@@ -15,9 +15,18 @@ copy-output helper 130. A zero status increments the
 successful-output count in entry 2; a nonzero status increments
 the failed-output count in entry 3. With entry 0 holding a
 monitored TID and entries 1-3 starting at 0, the producer side
-reconciles attempted = successful + failed, and the drained
-records reconcile received = successful with the failures visible
-as sequence gaps.
+reconciles attempted = successful + failed. After the producer
+stops and the ring is fully drained, check received = successful
+against the final counters for that run.
+
+`check_event_run` counts gaps only **between** received records.
+Sequences `0, 1` look the same whether the producer stopped after
+two successes or a third output failed. For a nonempty contiguous
+prefix starting at zero, `attempted - 1 - report.last_sequence`
+counts the missing tail. Include it in `check_accounting`'s gap
+total. If the third output succeeded but never reached the drain,
+received differs from successful: do not count it as a producer
+failure.
 
 `emitter_small.mojo` is the same program against the one-page
 saturation ring (4096 bytes); `emitter.mojo` uses the healthy
