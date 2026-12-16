@@ -5,6 +5,7 @@
 /build/
 /dist/
 /out/
+/toolchains.local.lock.json
 /artifacts/
 /.pytest_cache/
 /.mypy_cache/

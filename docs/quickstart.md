@@ -2,44 +2,41 @@
 
 # MojoBPF quickstart
 
-Build a Mojo XDP counter into a standard BPF object and load it
-in a disposable guest. Every command below runs verbatim from
-a fresh directory; every output is transcribed from the
-reference run with only machine-specific absolute paths
-shortened (the working directory to `<qs>`, user tool
-installations to their bare tool names). Absolute paths on
-your machine will differ; versions, exit codes, and result
-lines must match. The reference run below used the pinned
-Mojo 1.2.0 toolchain against a wheel built from the candidate
-tree (step 1); the transcribed hashes, versions, and profile
-list all come from that run.
+Build a Mojo XDP counter into a standard BPF object, then inspect
+the result. **Steps 1–6 run unprivileged on the host** and stop at
+the object and its evidence file. Only steps 7–8 use a disposable
+guest. To try the included example instead of writing two files,
+[install the wheel](install.md#install) and
+[build the bundled counter](install.md#build-the-bundled-counter).
+
+The transcripts below are from the 1.0.2 reference run. `<qs>`
+stands for its working directory. Paths, Python versions, wheel
+container hashes and evidence hashes can differ. The release
+[compatibility table](compatibility.md) lists the toolchain and
+exact guest builds used for qualification.
 
 ## Prerequisites
 
-* Linux on x86-64.
-* Python 3.11 or later with `venv` and `pip`.
-* Mojo 1.2.0 on `PATH` with `MODULAR_HOME` exported (the
-  compiler resolves its standard library through it; bare-PATH
-  use fails with "unable to locate module 'std'"). The
-  supported acquisition route is the project's pixi
-  environment (`pixi install` in the checkout provides the
-  pinned Mojo plus `MODULAR_HOME`; see
-  [installation](install.md)). Check
-  [compatibility](compatibility.md) for the supported
-  toolchain.
-* LLVM `llc` with the BPF backend, `bpftool`, and `vng`
-  (virtme-ng) with a cached guest image for the kernel check.
-* A C++ compiler and CMake for the one-time lowering build
-  in step 1.
+* x86-64 Linux, Python 3.11+ with `venv` and `pip`, and Pixi.
+* A C compiler, a C++17 compiler, CMake 3.20+, Make or Ninja and the LLVM
+  **22.1.8** development files, `llvm-config`, `opt` and
+  BPF-enabled `llc` (see [requirements](install.md#requirements)).
+* `bpftool` on `PATH` for toolchain admission, even without
+  kernel tests. The release used `bpftool` 7.6.0 with libbpf 1.6.
+* **Optional, guest steps only:** `vng` (virtme-ng) with a cached
+  guest image and the matching runner setup. Step 8 requires KVM.
 
 ## 1. Build the wheel
 
-From the MojoBPF source directory (the candidate tree, with
-the pixi environment installed so the pinned Mojo is on
-`PATH`):
+Start in a fresh [source directory](install.md#obtain) and keep the
+same shell through step 6. Set up a separate build environment so
+`--no-build-isolation` has the release backend available:
 
 ```bash
-pip wheel . --no-deps --no-build-isolation -w dist
+src="$PWD"
+python3 -m venv build/wheel-env
+build/wheel-env/bin/python -m pip install "setuptools==80.10.2"
+build/wheel-env/bin/python -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
 ```
 
 ```text
@@ -48,16 +45,9 @@ pip wheel . --no-deps --no-build-isolation -w dist
 Successfully built mojobpf
 ```
 
-(The `size`/`sha256` values are from the reference run; a
-wheel built from the same sources carries the same contents
-(pinned by `tests/packaging/test_wheel_contents.py`), but zip
-metadata may differ — even the container hash varies between
-same-tree builds. The release contents are pinned
-separately in the checksums record (the alpha record is
-[checksums-0.3.0a1.md](checksums-0.3.0a1.md); the 1.0.0
-record is [checksums-1.0.0.md](checksums-1.0.0.md)). pip's
-`Building wheel ...: started` progress line and the
-`Stored in directory` cache line are elided.)
+Compare the [extracted contents](checksums-1.0.2.md), not the zip
+metadata, for a local rebuild of the release sources. For the
+published wheel, check the release's `SHA256SUMS` instead.
 
 The counter lowers through the parsed route, which needs the
 `mojobpf-lower` binary (not shipped in the wheel). Build it
@@ -65,9 +55,10 @@ once from the same source directory (prerequisites and detail:
 [installation](install.md#build-the-lowering-mojobpf-lower)):
 
 ```bash
+pixi install --frozen
 cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-cmake --build build/lower -j$(nproc)
-export MOJOBPF_LOWER=$PWD/build/lower/mojobpf-lower
+cmake --build build/lower --parallel 2
+export MOJOBPF_LOWER="$src/build/lower/mojobpf-lower"
 "$MOJOBPF_LOWER" --version
 ```
 
@@ -84,12 +75,17 @@ step 5 — without a lowering binary the build stops with
 
 ## 2. Install into a fresh environment
 
-From a new, unrelated directory:
+Create a new working directory and activate both the installed CLI
+and the pinned Mojo 1.2.0 compiler. `pixi install` alone doesn't
+change your shell. Mojo needs `MODULAR_HOME` to locate `std`.
 
 ```bash
+qs=$(mktemp -d)
+cd "$qs"
 python3 -m venv .venv
-.venv/bin/pip install --no-index <path-to>/mojobpf-1.0.2-py3-none-any.whl
-export PATH="$PWD/.venv/bin:$PATH"
+.venv/bin/python -m pip install --no-index "$src/dist/mojobpf-1.0.2-py3-none-any.whl"
+export PATH="$PWD/.venv/bin:$src/.pixi/envs/default/bin:$PATH"
+export MODULAR_HOME="$src/.pixi/envs/default/share/max"
 ```
 
 ```text
@@ -117,8 +113,9 @@ target candidates: linux-bpfel-v3, linux-bpfel-v3-core (preview), linux-bpfel-v3
 kernel tests: runner available at <vng-on-PATH>
 ```
 
-`doctor` changes nothing. Every tool must read `present`; a
-missing tool is reported, never silently worked around. The
+Plain `doctor` is informational; its exit code does not establish
+readiness. Mojo, `llc` and `bpftool` should all read `present`. A
+missing kernel-test runner is fine through step 6. The
 candidate list names every admitted profile with its tier:
 two are stable, six are preview. `linux-bpfel-v3-percpu-hash`
 is refused at the admission layer; its kernel suite stays
@@ -188,58 +185,17 @@ def xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
     return Int32(2)
 ```
 
-Pin your toolchain the way any user pins theirs (version plus
-SHA-256 of each resolved binary, plus the installed adapter
-service the packaged default build runs). Builds validate
-`bpftool` exactly like the compilers, so the lockfile must
-pin it too; note `bpftool` reports its version with the
-`version` subcommand, not `--version`:
-
-```bash
-python3 - <<'EOF'
-import hashlib, importlib.util, json, os, shutil, subprocess
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(65536), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-tools = {}
-for name, argv in (('mojo', ['--version']), ('llc', ['--version']),
-                  ('bpftool', ['version'])):
-    path = shutil.which(name)
-    real = os.path.realpath(path)
-    out = subprocess.run([path] + argv,
-                         capture_output=True, text=True)
-    text = out.stdout.strip() or out.stderr.strip()
-    tools[name] = {'sha256': sha256_file(real),
-                   'version': text.splitlines()[0].strip()}
-spec = importlib.util.find_spec('mojobpf.resources.adapter')
-adapter_dir = list(spec.submodule_search_locations)[0]
-siblings = {}
-for name in ('admission.json', 'audit.py', 'mojo_ir_adapter.py',
-             'target_proof_table.json'):
-    siblings[name] = sha256_file(os.path.join(adapter_dir, name))
-doc = {'adapter': {
-           'note': 'quickstart (installed-package pins)',
-           'service_sha256': sha256_file(
-               os.path.join(adapter_dir, 'adapter_service.py')),
-           'siblings': siblings},
-       'generated_by': 'quickstart (PATH-resolved pins)',
-       'license': 'Apache-2.0 WITH LLVM-exception',
-       'schema_version': 1, 'tools': tools}
-open('toolchains.lock.json', 'w').write(
-    json.dumps(doc, indent=2, sort_keys=True) + '\n')
-EOF
-```
+In this same directory, run the
+[local lockfile recipe](install.md#lockfile-for-your-machine)
+once. It creates `toolchains.local.lock.json` for this environment
+and checks its tool pins. Do not overwrite the source tree's
+release lock.
 
 ## 5. Build
 
 ```bash
 mojobpf build --manifest mojobpf.toml --out-dir build \
-    --lockfile toolchains.lock.json
+    --lockfile toolchains.local.lock.json
 ```
 
 ```text
@@ -247,18 +203,11 @@ built <qs>/build/counter.bpf.o (3480 bytes, sha256 b74df864b37aaf41b1f7628b36859
 built <qs>/build/counter.evidence.json (4800 bytes, sha256 48ebae7ff2a3fe93a97dd8891649840e320e20a6e135706c679f8281b11891ec)
 ```
 
-The directory holds the object plus its evidence sidecar; see
-[artifact-format](artifact-format.md) for both layouts. The
-build above used an independently installed Mojo 1.2.0 with
-no repository paths. The object bytes are deterministic for
-the pinned toolchain (Mojo 1.2.0 `2016d0cd`, LLVM 22.1.8):
-rebuilding these exact sources reproduces the same object
-bytes (`tests/kernel/test_cleanup.py::test_reproducible_two_paths`).
-The evidence line is illustrative — `counter.evidence.json`
-seals the exact toolchain, adapter, and environment inputs:
-rebuilding in place reproduces both files byte for byte, but
-any input or environment difference changes the sidecar; only
-the object line is pinned.
+The directory holds the object and its [evidence sidecar](artifact-format.md).
+The object hash above is the reference for these exact sources with
+Mojo 1.2.0 (`2016d0cd`) and LLVM 22.1.8 on the qualified host.
+The evidence file records the exact inputs, including the lock
+and environment. Its hash is illustrative, not a comparison target.
 
 ## 6. Inspect
 
@@ -279,7 +228,15 @@ observation: helper IDs observed: 1, 2
 observation: call instructions: 2
 ```
 
+**Host-only stopping point.** The object has the expected XDP
+function, map metadata and helper calls. This does not establish
+kernel acceptance or packet-counting behavior.
+
 ## 7. Load in a disposable guest
+
+The remaining steps are optional. In the reference commands,
+substitute your actual source and working directories for
+`<sourcedir>` and `<qs>` before running them.
 
 ```bash
 mojobpf verify --kernel --object build/counter.bpf.o \
@@ -395,6 +352,11 @@ failure can never pass silently.
   with `MBPF104` as well.
 * A source without an SPDX header fails with `MBPF707`: add
   the header line (see step 4).
+* `MBPF103` at `tool:opt` can occur even after `doctor --strict`
+  passes. The adapter looks for `opt` in the directory reported
+  by `llvm-config --bindir`. For a nonstandard installation, set
+  `MOJOBPF_OPT` to the absolute path of the matching LLVM 22.1.8
+  `opt` executable.
 * `mojobpf build` without a lowering binary fails with
   `MBPF219`: build `mojobpf-lower` and export `MOJOBPF_LOWER`
   (see step 1).

@@ -511,14 +511,20 @@ def matrix_suites():
 def inventory():
     """Closed-world report: files, nodes, matrix suites, direct mapping."""
     # The runner owns the mapping; it is not itself a mapped module.
-    # In-repo environments are not test modules: .pixi (pixi) and
-    # .venv (the canonical test interpreter) both ship files named
-    # test_*.py that must never enter ownership.
+    # Alongside .pixi and the canonical .venv, the installation
+    # guide builds wheels in a venv under build/. Ignore tests
+    # vendored by that environment (including pip's), not every
+    # directory named build or even other files in root build/.
+    build_envs = {
+        config.parent for config in (ROOT / 'build').rglob('pyvenv.cfg')
+        if config.is_file()
+    }
     files = sorted(
         str(path.relative_to(ROOT))
         for path in Path(ROOT).rglob('test_*.py')
         if '__pycache__' not in path.parts and '.pixi' not in path.parts
         and '.venv' not in path.parts
+        and not build_envs.intersection(path.parents)
         and path.relative_to(ROOT) != Path('ci/test_lanes.py')
     )
     owned = [module for modules in OWNERS.values() for module in modules]

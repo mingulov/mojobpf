@@ -2,27 +2,104 @@
 
 # MojoBPF
 
-Linux eBPF programs written in Mojo.
+MojoBPF compiles a subset of Mojo into standard Linux eBPF ELF
+objects for unmodified libbpf and bpftool. The program logic stays
+in Mojo. A Python driver checks the project and toolchain, and an
+LLVM adapter lowers the Mojo compiler's IR for BPF.
 
-MojoBPF is an independent toolchain and SDK project intended to compile Mojo-authored kernel programs into standard BPF ELF objects usable with existing Linux loaders.
+**[1.0.2 (Beta)](https://github.com/mingulov/mojobpf/releases/tag/v1.0.2)**
+ships a CLI, SDK 1.8 and [12 examples](examples/). The release
+includes a wheel, a source archive, checksums and SBOMs. The wheel
+doesn't bundle Mojo, LLVM or the native lowering tool.
 
-**Status:** 1.0.2. MojoBPF compiles Mojo-authored XDP, tracepoint, socket-filter, TC classifier, and uprobe programs into standard BPF ELF objects through a validated pipeline, with kernel behavior proofs behind every supported shape. Stable profiles in this release: `linux-bpfel-v3` (base) and `linux-bpfel-v3-hash`. Preview profiles (present and tested, no stability promise): `linux-bpfel-v3-core`, `linux-bpfel-v3-lru`, `linux-bpfel-v3-net`, `linux-bpfel-v3-reserve`, `linux-bpfel-v3-subprog`, and `linux-bpfel-v3-uprobe`. Per-CPU-hash maps are implemented in-tree but unclaimed: `linux-bpfel-v3-percpu-hash` is refused, not supported (see [compatibility](docs/compatibility.md)). The installable 6-verb CLI (`mojobpf build/check/doctor/inspect/verify/test`), the versioned SDK surface (1.8, eight Mojo modules), and 12 examples ship with clean-install and compatibility proofs; the SDK remains the proven slices, not a complete standard library. Five guest kernels form the 1.0.2 gating scope (6.6.0, 6.12.0, 7.0.14, 7.2.0, all KVM finals, plus the exact 7.4.0-070400rc4 build): the 28-suite scope runs on each lane (140 cells; 140/140 green at one clean commit; tally and rerun recipe in the [evidence record](docs/evidence-1.0.2.md), see [compatibility](docs/compatibility.md)). MojoBPF 1.0.2 qualifies the program and map shapes its 28-suite gating board exercises (stable and preview profiles alike; only the two stable profiles carry a stability promise), with the pinned toolchain, on five exact x86-64 KVM guest builds: `6.6.0-060600-generic`, `6.12.0-061200-generic`, `7.0.14-070014-generic`, `7.2.0-070200-generic`, and `7.4.0-070400rc4-generic`; other kernels, including other 7.4 builds, are outside the support claim. This Beta release qualifies that bounded subset only. The broader full-support assessment remains on hold: performance budgets and the remaining capability-inventory work are open, and no full-support gate has run. The historical 1.0.0 matrix (197/205 cells, five lanes; see the [1.0.0 release notes](docs/release-notes-1.0.0.md) and [evidence record](docs/evidence-1.0.0.md)) and the 0.3.0a1 alpha matrix do not qualify the current tree.
+## Start with a counter
 
-Start with the [quickstart](docs/quickstart.md) (reference walkthrough, executed verbatim against the release wheel), then see [docs/architecture.md](docs/architecture.md) for the validated pipeline, the pinned toolchain, and the [explicit non-claims](docs/architecture.md#explicit-non-claims) bounding this result. See [docs/install.md](docs/install.md) for installation, [docs/sdk.md](docs/sdk.md) for the versioned SDK surface, [docs/compatibility.md](docs/compatibility.md) for supported profiles and limitations, [docs/licensing.md](docs/licensing.md) for license behavior, [docs/artifact-format.md](docs/artifact-format.md) for the emitted layouts, [docs/diagnostics.md](docs/diagnostics.md) for the diagnostic catalog, and the [evidence record](docs/evidence-1.0.2.md) for the current release ([1.0.2 notes](docs/release-notes-1.0.2.md); [1.0.1 notes](docs/release-notes-1.0.1.md) with its [evidence record](docs/evidence-1.0.1.md), [1.0.0 notes](docs/release-notes-1.0.0.md) with its [evidence record](docs/evidence-1.0.0.md), and [0.3.0a1 notes](docs/release-notes-0.3.0a1.md), are historical).
+The [XDP counter](examples/xdp_counter/counter.mojo) increments
+entry 0 of an array map and returns `XDP_PASS` (2). It counts
+invocations without reading packet bytes. Here's the Mojo entry
+point:
 
-## Obtain
-
-```bash
-git clone https://github.com/mingulov/mojobpf.git
+```mojo
+@export
+def xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
+    var key = key_slot()
+    var found = bpf_map_lookup(MapHandle.load().addr, key)
+    if found.is_null():
+        return Int32(2)
+    var slot = value_slot()
+    var old = found.unsafe_value_ptr()[unsafe_offset=0]
+    slot[unsafe_offset=0] = old + 1
+    var key2 = key_slot()
+    _ = bpf_map_update(MapHandle.load().addr, key2, slot, Int64(BPF_ANY))
+    return Int32(2)
 ```
 
-Release assets (wheel, source archive, checksums) publish with
-the `v1.0.2` GitHub Release at release time; until then, build
-from the checkout above ([installation](docs/install.md)).
+With just Python 3.11+ on x86-64 Linux, read and validate the
+[project manifest](examples/xdp_counter/mojobpf.toml):
 
-The build driver is Python, with a small exact-match LLVM adapter that lowers helper calls and retargets module metadata. The kernel-side algorithm remains Mojo. C reference programs and a minimal loader/test harness establish independent controls.
+```bash
+git clone --branch v1.0.2 --depth 1 https://github.com/mingulov/mojobpf.git
+cd mojobpf
+PYTHONPATH=src python3 - <<'PY'
+from mojobpf import parse_manifest
 
-See [AGENTS.md](AGENTS.md) for contribution and verification requirements.
+project = parse_manifest("examples/xdp_counter/mojobpf.toml")
+fn, m = project.programs[0], project.maps[0]
+print(f"{fn.source}:{fn.entry} -> {fn.section} ({project.target.profile})")
+print(f"{m.name}: {m.map_type}[{m.max_entries}] of {m.value_type}")
+PY
+```
+
+```text
+counter.mojo:xdp_entry -> xdp (linux-bpfel-v3)
+mojobpf_map0: array[1] of u64
+```
+
+This checks the declaration and source path. It doesn't compile
+or load anything.
+
+* **Build and inspect** the [bundled counter](docs/install.md#build-the-bundled-counter)
+  after [installing the wheel](docs/install.md#install). You'll
+  need Mojo 1.2.0 via Pixi, LLVM 22.1.8, CMake, C/C++ and
+  `bpftool`. No root, guest or network interface is needed to
+  compile and inspect the object.
+* **Open the ELF from Mojo** with the
+  [optional host example](examples/xdp_counter/README.md#optional-inspect-it-from-mojo).
+  It uses [libbpf-mojo](https://github.com/mingulov/libbpf-mojo/releases/tag/v0.2.2),
+  a separate user-space library. Neither project requires the other.
+* **Write your own** with the [quickstart](docs/quickstart.md).
+  Stop at step 6 for host-only work. The optional load and packet
+  tests run in a disposable guest.
+* **Explore without a compiler** by
+  [decoding a synthetic event](docs/install.md#try-the-decoder-without-a-compiler)
+  with the installed wheel.
+
+## What 1.0.2 supports
+
+* Stable profiles: `linux-bpfel-v3` (base) and
+  `linux-bpfel-v3-hash`.
+* Preview profiles, tested without a stability promise:
+  `-core`, `-lru`, `-net`, `-reserve`, `-subprog` and `-uprobe`.
+  Per-CPU-hash maps are not admitted.
+* Examples cover XDP, tracepoints, socket filters, TC classifiers
+  and uprobes. See the [SDK](docs/sdk.md), [supported language
+  subset](docs/supported-subset.md) and
+  [compatibility table](docs/compatibility.md) for the exact
+  limits on programs, maps and helpers.
+
+The [release evidence](docs/evidence-1.0.2.md) records 28 suites
+on five exact x86-64 KVM guest builds (140/140). The
+[1.0.2 release notes](docs/release-notes-1.0.2.md) explain why
+this release carries forward the 1.0.1 guest results. This is
+not a claim about other kernels, hardware or performance.
+
+## Contributing
+
+Read the [contribution requirements](AGENTS.md) and
+[host test setup](docs/install.md#run-the-test-lanes). For the
+pipeline and its [limits](docs/architecture.md#explicit-non-claims),
+see [architecture](docs/architecture.md), [artifact format](docs/artifact-format.md),
+[diagnostics](docs/diagnostics.md) and [licensing](docs/licensing.md).
 
 First-party material uses **Apache-2.0 WITH LLVM-exception**; see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Dependencies and user-authored BPF programs retain their own licensing. An ELF license declaration must accurately reflect its program and must not be changed automatically to gain kernel API access.
 

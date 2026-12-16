@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-[project]
+[workspace]
 name = "mojobpf"
 version = "1.0.2"
 description = "Mojo-authored Linux eBPF programs compiled to standard BPF ELF"

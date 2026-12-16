@@ -2,88 +2,152 @@
 
 # Installing MojoBPF
 
-MojoBPF ships as a standard Python wheel: the `mojobpf` command,
-the Mojo SDK sources, and the adapter scripts. It builds
-unprivileged and needs no root.
-
-## Requirements
-
-* Linux on x86-64 (the qualified host). Other operating systems
-  are refused with a clear error
-  (`tests/unit/test_build_commands.py::test_cli_refuses_unsupported_platform`);
-  other Linux architectures are unproven — no gate tests them,
-  and toolchain admission only compares tools against the
-  lockfile pins, so builds there are outside the qualified
-  boundary.
-* Python 3.11 or later (the wheel needs nothing beyond the
-  standard library).
-* External toolchain, provided by you (never bundled, never
-  downloaded by the installer):
-  * Mojo 1.2.0 (the pinned compiler; the project's
-    `toolchains.lock.json` records its exact version and hash).
-    The supported acquisition route is the project's pixi
-    environment: `pixi install` in the checkout provides the
-    pinned Mojo. Export `MODULAR_HOME` from that environment
-    (the compiler resolves its standard library through it;
-    bare-PATH use fails with "unable to locate module 'std'").
-  * LLVM `llc` matching the lockfile (BPF backend, `bpfel`
-    triple, `v3` CPU),
-  * `bpftool` and libbpf for inspection and kernel runs.
-* To build the lowering binary below: CMake 3.20 or later, a C++
-  compiler with C++17 support, and the LLVM 22.1.8 CMake package
-  configuration. The compiler test suites additionally need
-  Python 3.11 with `pytest`.
-
-Check what the tool sees before building:
-
-```bash
-mojobpf doctor
-```
-
-`doctor` reports the tool and SDK versions, the platform, every
-required tool with its version, lockfile match status, and whether
-a kernel-test runner is available. It changes nothing.
+MojoBPF ships as a Python wheel with the `mojobpf` command, Mojo SDK
+sources and adapter scripts. **Installing the wheel does not install
+the compilers.** You can try the Python decoder immediately. To build
+an object, you also need the matching source tree and external tools.
+Neither path loads a program or needs root.
 
 ## Obtain
 
-Two channels, same bits:
+Use the [v1.0.2 GitHub Release](https://github.com/mingulov/mojobpf/releases/tag/v1.0.2).
+Download `mojobpf-1.0.2-py3-none-any.whl` and `SHA256SUMS`. For a
+build, also download `mojobpf-1.0.2.tar.gz` or use the matching Git tag:
 
-* GitHub Release (published at release time): download
-  `mojobpf-1.0.2-py3-none-any.whl` (and the `.tar.gz` source
-  archive) from the `v1.0.2` release page, then install
-  offline as below.
-* Source checkout: `git clone
-  https://github.com/mingulov/mojobpf.git`, then build the
-  wheel from the tree as below.
+```bash
+git clone --branch v1.0.2 --depth 1 https://github.com/mingulov/mojobpf.git
+```
 
 ## Install
 
-From a wheel file, offline (any directory name works; `.venv`
-is reserved for the canonical test interpreter below):
+On x86-64 Linux, use Python 3.11 or later with `venv` and `pip`.
+From the directory containing the downloaded wheel and `SHA256SUMS`,
+verify the wheel and install it offline:
 
 ```bash
-python3 -m venv install-env
-source install-env/bin/activate
-pip install --no-index mojobpf-1.0.2-py3-none-any.whl
-mojobpf doctor
+python3 -m venv build/install-env
+source build/install-env/bin/activate
+wheel=mojobpf-1.0.2-py3-none-any.whl
+awk -v name="$wheel" '$2 == "dist/" name {print $1 "  " name}' SHA256SUMS | sha256sum -c - &&
+    python3 -m pip install --no-index "$wheel" &&
+    mojobpf --version
 ```
 
-From a source checkout or unpacked source archive (builds the
-same wheel locally, no network). With `--no-build-isolation` pip
-uses the ambient environment for the build backend, so
-`setuptools>=61` must already be installed (no separate `wheel`
-package is needed):
+Expect `mojobpf 1.0.2 (sdk 1.8)`. The release manifest uses paths
+relative to the build tree (`dist/` for the wheel), so the command
+checks just that row against the file in the current directory.
+
+### Try the decoder without a compiler
+
+Decode one synthetic 32-byte record in the format written by the
+[Mojo event example](../examples/tracepoint_events/emitter.mojo):
 
 ```bash
-pip install "setuptools>=61"
-pip wheel . --no-deps --no-build-isolation -w dist
-pip install --no-index dist/mojobpf-1.0.2-py3-none-any.whl
+python3 - <<'PY'
+import struct
+from mojobpf.events import decode_event_record
+
+data = struct.pack("<HHIIIQQ", 1, 32, 100, 101, 2, 7, 9000)
+event = decode_event_record(data)
+print(f"thread={event.tid} cpu={event.cpu} sequence={event.sequence}")
+PY
 ```
 
-To compare the build against the release checksums record,
-use `setuptools==80.10.2` as the backend: the `WHEEL` and
-`METADATA` rows name the backend version, so any other version
-changes those two rows.
+Expected: `thread=101 cpu=2 sequence=7`. This checks the installed
+decoder, not compilation or kernel behavior.
+
+### Build the wheel from source instead
+
+From a source checkout or unpacked source archive, use a separate
+environment (`.venv` is reserved for the test lanes). The first pip
+command needs access to the build backend. The rest run offline:
+
+```bash
+python3 -m venv build/install-env
+source build/install-env/bin/activate
+python3 -m pip install "setuptools==80.10.2"
+python3 -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
+python3 -m pip install --no-index dist/mojobpf-1.0.2-py3-none-any.whl
+```
+
+For a comparison with the [release checksums](checksums-1.0.2.md),
+build from the exact release sources with that backend version.
+Compare extracted contents; wheel timestamps can change the container
+hash. A later checkout's README also changes the wheel metadata.
+
+## Requirements
+
+To compile the [bundled counter](#build-the-bundled-counter), start
+in the source directory with the install environment still active.
+
+* The qualified build host is x86-64 Linux. The CLI refuses other
+  operating systems; other Linux architectures are unproven.
+* [Pixi 0.83.0](https://github.com/prefix-dev/pixi/releases/tag/v0.83.0)
+  supplies Mojo 1.2.0 from `pixi.lock`, not the system tools below.
+  Installing the environment does not activate your shell.
+* Provide CMake 3.20+, Make or Ninja, C and C++17 compilers and
+  **LLVM 22.1.8** with its development files (including `LLVMConfig.cmake`).
+  If you only have Ninja, first set `export CMAKE_GENERATOR=Ninja`.
+  Put `llvm-config` and BPF-enabled `llc` on `PATH`. The adapter
+  also needs the matching `opt` in `llvm-config --bindir` to
+  verify the compiler's IR.
+* `bpftool` must be on `PATH` even for a host build. MojoBPF checks
+  its version and hash alongside Mojo and `llc`. The reference run
+  used `bpftool` 7.6.0 with libbpf 1.6. Object inspection itself
+  uses Python. See [compatibility](compatibility.md).
+
+## Build the bundled counter
+
+From the checkout or unpacked source root:
+
+```bash
+pixi install --frozen
+pixi run --frozen build-lower
+export PATH="$VIRTUAL_ENV/bin:$PWD/.pixi/envs/default/bin:$PATH"
+export MODULAR_HOME="$PWD/.pixi/envs/default/share/max"
+export MOJOBPF_LOWER="$PWD/build/lower/mojobpf-lower"
+lock=toolchains.lock.json
+mojobpf doctor --strict --lockfile "$lock"
+```
+
+The `build-lower` task builds the LLVM adapter without compiler
+tests. For a custom LLVM installation, see the
+[CMake instructions](#build-the-lowering-mojobpf-lower).
+Keep the exports in this shell. Mojo needs `MODULAR_HOME` to find
+its standard library.
+
+If the strict check reports a tool hash mismatch (`MBPF102`),
+compare the paths and versions with `mojobpf doctor` and
+`llc --version`. For a deliberate local build, follow
+[Lockfile for your machine](#lockfile-for-your-machine) below.
+Resolve missing or broken tools (`MBPF103`) first. A missing guest
+runner is fine. The strict check gates Mojo, `llc` and `bpftool`;
+the build checks the lowering tool and `opt` separately.
+
+After the strict check, verify the two build tools separately.
+Both version outputs should identify LLVM 22.1.8:
+
+```bash
+"$MOJOBPF_LOWER" --version
+"${MOJOBPF_OPT:-$(llvm-config --bindir)/opt}" --version
+```
+
+Then build and inspect the object:
+
+```bash
+mojobpf build --manifest examples/xdp_counter/mojobpf.toml \
+    --lockfile "$lock" --out-dir out &&
+mojobpf inspect --object out/xdp_counter.bpf.o \
+    --source-license "Apache-2.0 WITH LLVM-exception" \
+    --kernel-license "Apache-2.0 WITH LLVM-exception"
+```
+
+Look for `object out/xdp_counter.bpf.o (profile linux-bpfel-v3): ok`,
+the function `xdp_entry`, and helper IDs `1, 2` (map lookup and
+update). Keep `out/xdp_counter.evidence.json` with the object.
+This checks compilation and object structure. The
+[quickstart](quickstart.md) shows how to write the project yourself
+and separates the optional guest tests.
 
 ## Build the lowering (`mojobpf-lower`)
 
@@ -100,7 +164,7 @@ export MOJOBPF_LOWER=$PWD/build/lower/mojobpf-lower
 ```
 
 Configuration enables the test suites by default and fails
-without the Python 3.11 + `pytest` prerequisite above; pass
+without Python 3.11+ and `pytest`; pass
 `-DBUILD_TESTING=OFF` to configure a build-only tree.
 
 If CMake cannot find LLVM on your machine, point it at the
@@ -108,18 +172,20 @@ configuration directory your LLVM install reports:
 
 ```bash
 cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release \
-    -DLLVM_DIR=$(llvm-config --cmakedir)
+    -DLLVM_DIR="$(llvm-config --cmakedir)" -DBUILD_TESTING=OFF
 ```
 
 The build also produces `mojobpf-audit-driver`, an analysis-only
-helper; it is not an installed product tool. To prove the
-lowering, run its test suites with the Mojo toolchain on `PATH`
-(five suites; four of the five fail loudly with `ENVIRONMENT
-FAILURE` when `mojo` is missing rather than passing vacuously,
-and all five pass with the Mojo toolchain on `PATH`):
+helper. For the five CTest suites, use the pinned toolchain and a
+Python interpreter with `pytest`. The suites also use the matching
+`llvm-as` and `llvm-dis`. Enable testing explicitly:
+CMake remembers `BUILD_TESTING=OFF` from the build-only task, and
+plain `ctest` can exit successfully with no tests.
 
 ```bash
-ctest --test-dir build/lower
+cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/lower --parallel 2
+ctest --test-dir build/lower --no-tests=error --output-on-failure
 ```
 
 Without a lowering binary, builds stop at once with the exact
@@ -136,6 +202,16 @@ Either put `mojobpf-lower` on `PATH` or set `MOJOBPF_LOWER` to
 the binary.
 
 ## Run the test lanes
+
+Use a full Git checkout for these contributor checks. The source
+archive contains the build inputs, not the complete CI test tree.
+Install `bwrap` (Bubblewrap) for the unit and packaging lanes;
+packaging also needs permission to create its isolated namespaces.
+The unit lane's process tests read `/proc/self/task/<tid>/children`.
+Some Linux hosts omit this file. Check with
+`test -r /proc/self/task/$$/children` in Bash before running that lane.
+Smoke and compiler tests require the release tool pins. A local
+lock for an example does not change those gates.
 
 The lane runner (`ci/test_lanes.py`) is the only gate; raw
 `pytest` diverges from it and proves nothing. The lanes run
@@ -170,8 +246,8 @@ pixi run test-compiler # the full compiler gate (slowest lane)
 ```
 
 `test-smoke` runs the SDK-surface, safeio, and helper modules
-plus one real example build and inspect. `test-unit` is the
-same command CI runs. Every task verifies the canonical
+plus one real example build and inspect. `test-unit` runs the
+same guarded lane as hosted CI. Each test task verifies the canonical
 interpreter and pins before running; the toolchain environment
 (Mojo, `MOJOBPF_LOWER`) comes from the task itself, so run the
 lanes through these tasks rather than invoking the runner
@@ -179,80 +255,73 @@ directly.
 
 ## Lockfile for your machine
 
-The reviewed `toolchains.lock.json` pins the qualifying machine's
-exact tool versions, paths, and hashes. On any other machine,
-`build` refuses with the mismatching tool named (exit 3), for
-example:
+The repository's `toolchains.lock.json` records the release build.
+Even a tool with the same version string can have different bytes.
+With that lock, `MBPF102` (exit 3) names the mismatch. Keep the
+reviewed lock and its sibling `pixi.lock` intact.
 
-```text
-MBPF102 (toolchain.match/error): tool 'llc' does not match the
-lockfile pin (found version '...'); location: <lockfile>: tools.llc;
-remedy: install the pinned llc or re-pin the lockfile deliberately
-```
-
-Re-pin deliberately with the single documented recipe (the
-same one the [quickstart](quickstart.md) uses): a short script
-that hashes each PATH-resolved tool plus the installed adapter
-service. It pins `mojo`, `llc`, and `bpftool` (builds validate
-all three identically; `bpftool` reports its version with the
-`version` subcommand):
+For a **local** build, first check that you trust the tools on
+`PATH` and that the [versions](compatibility.md) are the ones you
+intended. Run the following in your project directory with the
+MojoBPF installation active. It runs the same version probes as
+`doctor` (including `bpftool version`) and records the tool hashes,
+any supported launcher's target hash, and the installed adapter
+and its dependencies. The Python interpreter is informational.
 
 ```bash
 python3 - <<'EOF'
-import hashlib, importlib.util, json, os, shutil, subprocess
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(65536), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+import hashlib
+import json
+from importlib.resources import files
+from mojobpf import ToolchainConfig, probe_toolchain
 
 tools = {}
-for name, argv in (('mojo', ['--version']), ('llc', ['--version']),
-                  ('bpftool', ['version'])):
-    path = shutil.which(name)
-    real = os.path.realpath(path)
-    out = subprocess.run([path] + argv,
-                         capture_output=True, text=True)
-    text = out.stdout.strip() or out.stderr.strip()
-    tools[name] = {'sha256': sha256_file(real),
-                   'version': text.splitlines()[0].strip()}
-spec = importlib.util.find_spec('mojobpf.resources.adapter')
-adapter_dir = list(spec.submodule_search_locations)[0]
-siblings = {}
-for name in ('admission.json', 'audit.py', 'mojo_ir_adapter.py',
-             'target_proof_table.json'):
-    siblings[name] = sha256_file(os.path.join(adapter_dir, name))
-doc = {'adapter': {
-           'note': 'installed-package pins',
-           'service_sha256': sha256_file(
-               os.path.join(adapter_dir, 'adapter_service.py')),
-           'siblings': siblings},
-       'generated_by': 'install (PATH-resolved pins)',
-       'license': 'Apache-2.0 WITH LLVM-exception',
-       'schema_version': 1, 'tools': tools}
-open('toolchains.local.lock.json', 'w').write(
-    json.dumps(doc, indent=2, sort_keys=True) + '\n')
+for tool in probe_toolchain(ToolchainConfig()).tools:
+    if tool.name == "python":
+        continue
+    if tool.status != "present":
+        raise SystemExit(f"{tool.name}: {tool.status}; check PATH and run mojobpf doctor")
+    tools[tool.name] = {"version": tool.version, "sha256": tool.sha256,
+                        "exec_sha256": tool.exec_sha256}
+
+adapter = files("mojobpf") / "resources" / "adapter"
+def digest(name):
+    return hashlib.sha256((adapter / name).read_bytes()).hexdigest()
+
+siblings = ("admission.json", "audit.py", "mojo_ir_adapter.py",
+            "target_proof_table.json")
+lock = {
+    "schema_version": 1, "status": "bootstrap", "tools": tools,
+    "generated_by": "install (local PATH and packaged adapter)",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "adapter": {"service_sha256": digest("adapter_service.py"),
+                "siblings": {name: digest(name) for name in siblings}},
+}
+try:
+    with open("toolchains.local.lock.json", "x", encoding="utf-8") as output:
+        output.write(json.dumps(lock, indent=2, sort_keys=True) + "\n")
+except FileExistsError:
+    raise SystemExit("toolchains.local.lock.json exists; review it before re-pinning")
 EOF
 ```
 
-This recipe pins PATH-resolved tools directly, so it needs no
-`pixi.lock` sibling beside the lock. (The maintainer-side
-inventory-plus-`lock_refresh` route, which does bind a
-`pixi.lock` sibling through its distribution record, lives in
-the [maintenance notes](maintenance.md).)
+This recipe creates `toolchains.local.lock.json` once. Reuse it
+for subsequent builds. It needs no sibling `pixi.lock` and does
+not extend the release's support claim. Maintainers refreshing
+the reviewed pins use the [inventory procedure](maintenance.md).
 
-Verify the install from any directory (no checkout paths needed):
+Select the new lock in the same shell and verify its tool pins:
 
 ```bash
-mojobpf doctor --json
-mojobpf build --manifest mojobpf.toml --out-dir build \
-    --lockfile toolchains.local.lock.json
-mojobpf inspect --object build/<artifact>.bpf.o \
-    --source-license "Apache-2.0 WITH LLVM-exception" \
-    --kernel-license "Apache-2.0 WITH LLVM-exception"
+lock=toolchains.local.lock.json
+mojobpf doctor --strict --lockfile "$lock"
 ```
+
+Return to the [counter build](#build-the-bundled-counter) or use
+`--lockfile "$lock"` in your own project. Plain `doctor` is
+informational: it can exit 0 with missing tools. The strict check
+only gates tools and their pins. Use `mojobpf check --manifest mojobpf.toml
+--lockfile "$lock"` to compile without keeping the outputs.
 
 Without `--adapter`, `build` uses the packaged adapter, and the
 SDK import path resolves through the installed package, so
