@@ -42,9 +42,12 @@ attaches to an interface. The compiler does not depend on the bridge.
 On x86-64-v2 Linux with glibc 2.38+, libelf, zlib and the same Mojo 1.2.0
 environment, download `libbpf-mojo-0.2.2.tar.gz` from that release to
 the source root. The following digest is the one in its `SHA256SUMS.txt`.
-If using the original 1.0.2 tag, also save the linked consumer from this
-guide as `examples/xdp_counter/host/inspect_counter.mojo` first. The
-consumer is a separate host program, not another XDP entry point.
+
+The original 1.0.2 tag and release source archive don't include the
+reader. If you're using either, run `mkdir -p examples/xdp_counter/host`
+from the source root, then save the linked consumer as
+`examples/xdp_counter/host/inspect_counter.mojo`. It's a host program,
+not another XDP entry point.
 
 ```bash
 set -euo pipefail
