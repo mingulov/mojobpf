@@ -464,8 +464,15 @@ def build_c_reference(workdir):
     if not os.path.isfile(C_SOURCE):
         raise EnvironmentFailure("missing C source: %s" % C_SOURCE)
     object_path = os.path.join(workdir, "xdp_counter_ref.bpf.o")
+    # On Debian-family x86-64 hosts the kernel UAPI puts asm/types.h
+    # under the multiarch directory. A BPF target does not search that
+    # host path. Keep the normal search order ahead of this fallback.
+    extra = []
+    multiarch = "/usr/include/x86_64-linux-gnu"
+    if os.path.isfile(os.path.join(multiarch, "asm/types.h")):
+        extra = ["-idirafter", multiarch]
     proc = run_step(
-        ["clang", "--target=bpf", "-O2", "-g", "-c",
+        ["clang", "--target=bpf", *extra, "-O2", "-g", "-c",
          C_SOURCE, "-o", object_path]
     )
     if proc.returncode != 0 or not os.path.isfile(object_path):

@@ -630,10 +630,12 @@ def test_event_record_layout_proof():
         if line.startswith("EDUMP event_record ")
     ]
     assert mojo_dump == c_dump, (mojo_dump, c_dump)
+    # This target has no host libc. Use Clang's freestanding integer
+    # types in both target legs; only the native fixture needs libc.
     bpf_ll = os.path.join(workdir, "event_record.bpf.ll")
     proc = run_step(
         [
-            "clang", "--target=bpf", "-DBPF_TYPE_EMIT", "-S",
+            "clang", "--target=bpf", "-ffreestanding", "-DBPF_TYPE_EMIT", "-S",
             "-emit-llvm", "-o", bpf_ll, C_FIXTURE,
         ]
     )
@@ -654,7 +656,7 @@ def test_event_record_layout_proof():
     bpf_obj = os.path.join(workdir, "event_record.bpf.o")
     proc = run_step(
         [
-            "clang", "--target=bpf", "-O2", "-g", "-DBPF_TYPE_EMIT",
+            "clang", "--target=bpf", "-ffreestanding", "-O2", "-g", "-DBPF_TYPE_EMIT",
             "-c", C_FIXTURE, "-o", bpf_obj,
         ]
     )

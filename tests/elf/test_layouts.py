@@ -530,14 +530,14 @@ def fact_map(lines, kinds):
 
 
 def clang_bpf_ir():
-    """Compile the C fixture to LLVM IR for the BPF target."""
+    """Use Clang's freestanding integer types, not the host libc ABI."""
     if "clang" not in _CACHED:
         if shutil.which("clang") is None:
             raise EnvironmentFailure("clang not found on PATH")
         workdir = tempfile.mkdtemp(prefix="mojo-layouts-bpf-")
         out = os.path.join(workdir, "sdk_layouts.bpf.ll")
         proc = run_step(
-            ["clang", "--target=bpf", "-DBPF_TYPE_EMIT", "-S",
+            ["clang", "--target=bpf", "-ffreestanding", "-DBPF_TYPE_EMIT", "-S",
              "-emit-llvm", "-o", out, C_FIXTURE]
         )
         if proc.returncode != 0 or not os.path.isfile(out):
