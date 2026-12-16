@@ -61,6 +61,12 @@ class _GenerateBuildPy(_BuildPy):
 class _GenerateSdist(_Sdist):
     """``sdist`` that regenerates adapter resources first."""
 
+    def initialize_options(self) -> None:
+        super().initialize_options()
+        # Set neutral tar headers, not filesystem ownership. Explicit
+        # --owner and --group options can still override these defaults.
+        self.owner = self.group = "root"
+
     def run(self) -> None:
         _regenerate()
         super().run()
