@@ -63,9 +63,51 @@ def test_workflow_runs_every_lane_through_the_runner():
 def test_workflow_uses_the_pytest_venv_after_installing_mojo():
     text = _workflow_text()
     compiler = text.split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
-    assert '"$RUNNER_TEMP/venv/bin/python" -m pip install' in compiler
-    assert '"$RUNNER_TEMP/venv/bin/python" ci/test_lanes.py --lane compiler' in compiler
+    assert '.venv/python/bin/python3 -m pip install --require-hashes' in compiler
+    assert 'bash ci/hosted_compiler.sh run .venv/python/bin/python3 ci/test_lanes.py --lane compiler --hosted-compiler' in compiler
+    assert '--lane compiler --canonical' not in compiler
     assert 'run: python3 ci/test_lanes.py --lane compiler' not in compiler
+
+
+def test_compiler_requires_verified_inputs_and_build():
+    job = _workflow_text().split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
+    steps = [
+        'sha256sum -c -',
+        'tar -xzf "$archive"',
+        '.venv/python/bin/python3 -m pip install --require-hashes',
+        'bash ci/hosted_compiler.sh provision',
+        'bash ci/hosted_compiler.sh install',
+        'bash ci/hosted_compiler.sh run cmake -S compiler',
+        'bash ci/hosted_compiler.sh run cmake --build build/lower',
+        'ci/test_lanes.py --lane compiler --hosted-compiler',
+    ]
+    positions = [job.index(step) for step in steps]
+    assert positions == sorted(positions)
+    for prohibited in ('continue-on-error', 'sudo bwrap', 'MOJOBPF_TEST_EVIDENCE',
+                       'MOJOBPF_TARGET_LEASE', 'MOJOBPF_CI_PRODUCER', 'upload-artifact'):
+        assert prohibited not in job
+
+
+def test_private_compiler_provisioning():
+    import re
+    script = (ROOT / 'ci' / 'hosted_compiler.sh').read_text(encoding='utf-8')
+    assert 'sudo' not in script and 'rpm -i' not in script
+    assert 'test "$(id -u)" != 0' in script
+    assert 'rpmkeys --dbpath "$stage/db" --checksig --verbose' in script
+    assert 'key ID 6d9f90a6: OK' in script and 'Payload SHA256 digest: OK' in script
+    assert '93642aec521a1e5e96dd715f7ae0ec0850ebc9de09a94ce03cae5263f26cc18a' in script
+    packages = re.findall(r'^([0-9a-f]{64}) ([^ ]+\.rpm)$', script, re.MULTILINE)
+    assert len(packages) == len(set(packages)) == 13
+    assert script.index('fetch "$rpm" "$sha"') < script.index('signature "$rpm"') < script.index('bsdtar -xf ')
+    assert '064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551' in script
+    assert 'pixi install --frozen' in script
+    run = script.split('    run)\n', 1)[1]
+    assert '--unshare-net' in run and '--clearenv' in run
+    assert '--ro-bind "$stage/ld.so.cache" /etc/ld.so.cache' in run
+    for name in ("libc.so.6", "libm.so.6"):
+        assert (f'--ro-bind "$stage/runtime/usr/lib64/{name}" '
+                f'/usr/lib/x86_64-linux-gnu/{name}') in script
+    assert 'root=/work/mojobpf' in script and '--chdir "$root"' in run
 
 
 def test_compiler_checks_out_oracles():
@@ -129,18 +171,53 @@ def test_validation_checkouts_do_not_persist_credentials(workflow):
         assert "persist-credentials: false" in step
 
 
-@pytest.mark.parametrize("lane", ["unit", "package"])
+@pytest.mark.parametrize("lane", ["unit", "compiler", "package"])
 def test_host_lanes_require_no_vm(lane):
     job = _workflow_text().split(f'\n  {lane}:\n', 1)[1]
-    job = job.split('\n  compiler:\n' if lane == "unit" else '\n  vm-matrix:\n', 1)[0]
-    assert "runs-on: ubuntu-24.04" in job
+    following = {"unit": "compiler", "compiler": "package", "package": "vm-matrix"}
+    job = job.split(f'\n  {following[lane]}:\n', 1)[0]
+    image = "ubuntu-24.04" if lane == "unit" else "ubuntu-22.04"
+    assert f"runs-on: {image}" in job
     assert "self-hosted" not in job
     assert "MOJOBPF_VM_RUNNER" not in job
     assert "    if:" not in job
     assert 'PYTHON_VERSION: "3.11.17"' in job
     assert 'echo "$PYTHON_SHA256  $archive" | sha256sum -c -' in job
-    assert 'test "$(dpkg-query' in job
-    assert "bubblewrap=0.9.0-1ubuntu0.3" in job
+    if lane == "unit":
+        assert "bubblewrap=0.9.0-1ubuntu0.3" in job
+        assert 'test "$(dpkg-query' in job
+    elif lane == "compiler":
+        assert "run: &jammy_sandbox |" in job
+        assert "libelf1 " in job and "libelf1t64" not in job
+    else:
+        assert "run: *jammy_sandbox" in job
+
+
+def test_sandbox_jobs_share_the_verified_jammy_fixture():
+    text = _workflow_text()
+    assert text.count("run: &jammy_sandbox |") == 1
+    assert text.count("run: *jammy_sandbox") == 1
+    step = text.split('run: &jammy_sandbox |', 1)[1].split('\n      - ', 1)[0]
+    steps = [
+        'set -euo pipefail',
+        'test "$(id -u)" -ne 0',
+        'test "$(dpkg --print-architecture)" = amd64',
+        'version=0.6.1-1ubuntu0.3',
+        'archive=706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb',
+        'binary=bf6cf3d4456665f5d80c14eb79a76e0ce87b39a0883e614a161658b4ec33492c',
+        'sudo apt-get update',
+        'apt-cache show "bubblewrap=$version"',
+        'grep -Fx "SHA256: $archive"',
+        'apt-get download "bubblewrap=$version"',
+        '"$archive" "$deb" | sha256sum --check -',
+        'sudo apt-get install -y --no-install-recommends "$deb"',
+        'test "$(dpkg-query',
+        'test "$(command -v bwrap)" = /usr/bin/bwrap',
+        '"$binary" /usr/bin/bwrap | sha256sum --check -',
+        'test ! -u /usr/bin/bwrap',
+    ]
+    positions = [step.index(marker) for marker in steps]
+    assert positions == sorted(positions)
 
 
 def test_package_needs_real_sandbox():
@@ -153,22 +230,55 @@ def test_package_needs_real_sandbox():
     assert 'continue-on-error' not in job and 'sudo bwrap' not in job
 
 
+def test_hosted_commit_selection():
+    text = _workflow_text()
+    assert '\n  pull_request:\n    types: [opened, reopened, synchronize]\n' in text
+    assert 'pull_request_target' not in text
+    assert "HOST_REVISION: ${{ github.event_name != 'pull_request' && github.sha || github.event.pull_request.head.sha }}" in text
+    assert text.count('test -n "$HOST_REVISION"') == 3
+    host = text.split('\n  vm-matrix:\n', 1)[0]
+    assert host.count('ref: ${{ env.HOST_REVISION }}') == 3
+    assert host.count('test "$(git rev-parse HEAD)" = "$HOST_REVISION"') == 3
+
+
+def test_guest_admission_is_explicit():
+    text = _workflow_text()
+    assert 'workflow_dispatch:\n    inputs:\n      guest_commit:' in text
+    gate = ("if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' "
+            "&& inputs.guest_commit == github.sha && vars.MOJOBPF_VM_RUNNER == 'true'")
+    for job in ['vm-matrix', 'vm-merge']:
+        block = text.split('\n  ' + job + ':\n', 1)[1].split('    steps:', 1)[0]
+        assert gate in block
+    status = text.split('\n  vm-status:\n', 1)[1]
+    assert "GUEST_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.guest_commit != '' }}" in status
+    assert 'if [ "$GUEST_REQUESTED" = "true" ]; then' in status
+    assert 'if [ "$GUEST_REQUESTED" != "true" ]; then' in status
+    assert 'echo "Selected commit: $HOST_REVISION"' in status
+    assert 'echo "Event commit: $GITHUB_SHA"' in status
+    assert 'KVM (5 lanes): NOT RUN' in status
+    assert 'TCG (v6.12): NOT RUN' in status
+
+
 def test_host_status_not_optional():
     status = _workflow_text().split('  vm-status:\n', 1)[1]
     loop = status.split('for result in ', 1)[1].split('; do', 1)[0]
-    for job in ('unit', 'package'):
+    for job in ('unit', 'compiler', 'package'):
         assert ('needs.%s.result' % job) not in loop
         assert ('if [ "${{ needs.%s.result }}" != "success" ]; then' % job) in status
-    for job in ('compiler', 'vm-matrix', 'vm-merge'):
+    for job in ('vm-matrix', 'vm-merge'):
         assert ('needs.%s.result' % job) in loop
     assert 'if [ "$fail" = "0" ] && [ "$all_vm_skipped" = "1" ]; then' in status
+    # A board without its shard result or vice versa is never a full run.
+    assert 'if [ "${{ needs.vm-matrix.result }}" != "${{ needs.vm-merge.result }}" ]; then' in status
 
 
 def test_workflow_status_reports_not_run_summary():
-    # A host pass does not imply compiler or kernel qualification.
+    # A hosted compiler pass does not imply kernel or release qualification.
     text = _workflow_text()
     assert 'GITHUB_STEP_SUMMARY' in text
-    assert 'compiler/VM: NOT RUN' in text
+    assert 'Guest matrix: NOT RUN' in text
+    assert 'compiler/VM: NOT RUN' not in text
+    assert 'not release qualification' in text
     assert 'Only the unit lane executed' not in text
 
 
@@ -373,6 +483,55 @@ def test_full_result_requires_all_results_successful(lanes, state):
     assert lanes.required_result({'source': 'success', 'compiler': state, 'guest': 'success'}, ('source', 'compiler', 'guest')) == 2
     assert lanes.required_result({'source': 'success', 'guest': 'success'}, ('source', 'compiler', 'guest')) == 2
     assert lanes.required_result({'source': 'success', 'compiler': 'success', 'guest': 'success'}, ('source', 'compiler', 'guest')) == 0
+
+
+def test_hosted_profile_is_distinct(lanes, tmp_path, monkeypatch, capsys):
+    module = "compiler/tests/test_sample.py"
+    source = tmp_path / module
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "import os\ndef test_profile():\n"
+        "    assert os.environ.get('MOJOBPF_CI_PRODUCER') == 'linux-x64-v1'\n"
+    )
+    monkeypatch.setattr(lanes, "ROOT", tmp_path)
+    monkeypatch.setattr(lanes, "OWNERS", {"compiler": (module,)})
+    monkeypatch.setattr(lanes, "canonical_drift", lambda: [])
+    monkeypatch.delenv("MOJOBPF_CI_PRODUCER", raising=False)
+    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE", raising=False)
+    assert lanes.main(["--lane", "compiler", "--hosted-compiler"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["lane"] == "compiler-hosted"
+    assert report["release_qualified"] is False
+    assert report["selected_nodes"] == report["observed_nodes"] == 1
+    assert report["passed"] == 1
+    assert "MOJOBPF_CI_PRODUCER" not in os.environ
+    # A subsequent canonical run must not inherit the hosted identity.
+    assert lanes.main(["--lane", "compiler", "--canonical"]) == 2
+    assert json.loads(capsys.readouterr().out)["lane"] == "compiler"
+
+
+def test_hosted_profile_cannot_issue_release_evidence(lanes, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("incompatible producer options reached a worker")
+
+    monkeypatch.setattr(lanes, "run_lane", unexpected)
+    monkeypatch.setattr(lanes, "canonical_drift", lambda: [])
+    monkeypatch.delenv("MOJOBPF_CI_PRODUCER", raising=False)
+    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE", raising=False)
+    opts = ["--lane", "compiler", "--hosted-compiler"]
+    for flag in ("--canonical", "--collect-only", "--check"):
+        assert lanes.main([*opts, flag]) == 2
+    for lane in ("unit", "smoke", "package", "guest"):
+        assert lanes.main(["--lane", lane, "--hosted-compiler"]) == 2
+    monkeypatch.setenv("MOJOBPF_TEST_EVIDENCE", "capture")
+    assert lanes.main(opts) == 2
+    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE")
+    monkeypatch.setattr(lanes, "canonical_drift", lambda: ["wrong Python"])
+    assert lanes.main(opts) == 2
+    monkeypatch.setattr(lanes, "canonical_drift", lambda: [])
+    monkeypatch.setenv("MOJOBPF_CI_PRODUCER", "linux-x64-v1")
+    assert lanes.main(["--lane", "compiler", "--canonical"]) == 2
+    assert lanes.main(opts) == 2
 
 
 def test_lane_reports_unsuccessful_modules_without_child_output(lanes, tmp_path):
