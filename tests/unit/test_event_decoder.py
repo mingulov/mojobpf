@@ -267,6 +267,42 @@ def test_run_check_accepts_gaps_and_counts_them():
     assert report.gap_total == 5
 
 
+def test_same_prefix_needs_final_producer_counters():
+    records = decode_event_stream(
+        frame(make_record(seq=0)) + frame(make_record(seq=1))
+    )
+    report = check_event_run(
+        records, expect_tgid=100, expect_tid=7, max_cpu=4
+    )
+    assert (report.received, report.last_sequence) == (2, 1)
+    assert report.gap_total == 0
+    observed = dict(received=report.received, gap_total=report.gap_total)
+    check_accounting(attempted=2, successful=2, failed=0, **observed)
+
+    # Same bytes, but a third attempt either failed at the producer
+    # or succeeded and is missing from the drain. Neither reconciles
+    # with the observed prefix and its zero interior gaps alone.
+    failed_tail = dict(attempted=3, successful=2, failed=1)
+    missing_success = dict(attempted=3, successful=3, failed=0)
+    for counters, field in (
+        (failed_tail, "sequence gap total"),
+        (missing_success, "received"),
+    ):
+        try:
+            check_accounting(**counters, **observed)
+        except EventCheckError as exc:
+            assert field in str(exc), str(exc)
+            continue
+        raise AssertionError("prefix alone reconciled %r" % counters)
+
+    tail = failed_tail["attempted"] - 1 - report.last_sequence
+    assert tail == failed_tail["failed"]
+    check_accounting(
+        **failed_tail, received=report.received,
+        gap_total=report.gap_total + tail,
+    )
+
+
 def test_run_check_rejects_identity_mismatch():
     records = (
         decode_event_record(make_record(tgid=50, tid=51, seq=0)),
