@@ -58,7 +58,7 @@ ns=(bwrap --die-with-parent --unshare-user --unshare-pid
 case "${1:-}" in
     provision)
         mkdir -p "$cache"
-        mkdir "$stage" "$stage/db" "$stage/tools" "$stage/runtime"
+        mkdir "$stage" "$stage/db" "$stage/tools" "$stage/runtime" "$stage/c-fixtures" "$stage/uapi"
         keys=fedora-gpg-keys-44-1.noarch.rpm
         fetch "$keys" 586631445cb43412af8125af71c44d3eca2851f074154a81093faec6514dac5f
         bsdtar -xOf "$cache/$keys" ./etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary > "$stage/key.asc"
@@ -72,11 +72,13 @@ case "${1:-}" in
             fetch "$rpm" "$sha"
             signature "$rpm"
             case "$rpm" in
+                gcc15-*) dest="$stage/c-fixtures" ;;
                 glibc-*|libbpf-*|libedit-*) dest="$stage/runtime" ;;
                 *) dest="$stage/tools" ;;
             esac
             bsdtar -xf "$cache/$rpm" -C "$dest" --no-same-owner --no-same-permissions './usr/*'
         done <<'RPMS'
+cd6c958ff06a3b6c687f7cf28c597891617b7ba40d42cac0e321663be322b360 gcc15-15.3.1-1.fc44.x86_64.rpm
 594ef5114f0713bdba2a819b70e662e67321755889247ffec2bed31ad6ca4d9f glibc-2.43-9.fc44.x86_64.rpm
 0e42e2ea709c35f401dc367e485cbac57c8216acb28d52416d9ba98e8f913408 bpftool-7.6.0-3.fc44.x86_64.rpm
 fa02ef95e23708061adb6b59fc69741a27c119c8f43dafa477c5b55600fbd9b9 libbpf-1.6.3-2.fc44.x86_64.rpm
@@ -91,6 +93,24 @@ c033e24457336cc887611599a180b623893cefaf2ad0a540741fdd812b20a81d llvm-libs-22.1.
 183383d5f2d6110e6bf05ec9afe7ad511769f6a2631f5ff5cef1636ba2f337c1 llvm-static-22.1.8-4.fc44.x86_64.rpm
 92e6eae64fcdcba4478264bcae7e1f70a96ab74d721be73451785e0ed1d22f2e llvm-test-22.1.8-4.fc44.x86_64.rpm
 RPMS
+        # Match the two UAPI texts recorded in capabilities/upstream.lock.json.
+        # Jammy's linux-libc-dev predates some BTF kinds and program flags.
+        while read -r sha name; do
+            curl -fsSL --proto '=https' --retry 3 --max-time 120 \
+                "https://raw.githubusercontent.com/gregkh/linux/v6.12.118/include/uapi/linux/$name" \
+                -o "$stage/uapi/$name"
+            printf '%s  %s\n' "$sha" "$stage/uapi/$name" | sha256sum --check -
+        done <<'UAPI'
+6553169c1013e3b9caf7b87372e37fe7a301dc3155b188d4d6ae85bfb0f5bab3 bpf.h
+62e3da6eaf7abbc289e3451bbca664872addb0722e538fa69a313b389efccc9d btf.h
+UAPI
+        # The independent C controls require _BitInt and __typeof_unqual.
+        # Keep the distribution's multiarch headers and C startup files.
+        cat > "$stage/c-fixtures/usr/bin/gcc" <<'GCC'
+#!/bin/sh
+exec "$(dirname "$0")/gcc-15" -B/usr/lib/x86_64-linux-gnu/ -isystem /usr/include/x86_64-linux-gnu "$@"
+GCC
+        chmod 755 "$stage/c-fixtures/usr/bin/gcc"
         # Fedora's alternatives entry is normally created by its package manager.
         ln -s ../lib64/llvm22/bin/llvm-config "$prefix/bin/llvm-config"
         printf '%s\n' /usr/lib64 "$prefix/lib64" "$prefix/lib64/llvm21/lib64" \
@@ -124,6 +144,38 @@ RPMS
         test -x .pixi/envs/default/bin/mojo
         printf '%s  %s\n' 96910ab8d6fa456c6b3d80c046814eb05d711cd9b0255f9c04b344aa49030183 \
             .pixi/envs/default/share/max/modular.cfg | sha256sum --check -
+        # Check synthetic file handoff in a fresh sandbox configured like
+        # the test workers, before a long compiler run.
+        bash "$0" run .venv/python/bin/python3 -I -B - <<'PY'
+import os
+import subprocess
+import sys
+import tempfile
+import traceback
+
+sys.path.insert(0, "src")
+from mojobpf import sealed_fs
+
+if subprocess.check_output(["gcc", "-dumpfullversion"], text=True).strip() != "15.3.1":
+    raise SystemExit("unexpected C fixture compiler")
+with tempfile.TemporaryDirectory() as work:
+    fd = os.open(work, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        sealed_fs.install_sealed(fd, "fixture", b"fixture", 0o444)
+    except (OSError, AssertionError) as err:
+        cause = err.__cause__ or err
+        phase = "install_sealed"
+        for frame, _ in traceback.walk_tb(cause.__traceback__):
+            name = frame.f_code.co_name
+            if name in {"_held_read_lease", "_link_tmpfile", "confirm_own_link",
+                        "_verify_install", "confirm_quiet", "check_publication"}:
+                phase = name
+        number = cause.errno if isinstance(cause, OSError) else None
+        raise SystemExit(f"staging fixture failed at {phase}, errno={number}") from None
+    finally:
+        os.close(fd)
+print("compiler fixtures: GCC 15.3.1 and sealed staging verified")
+PY
         ;;
     run)
         shift
@@ -138,11 +190,18 @@ RPMS
                 ns+=(--ro-bind "$prefix/bin/$tool" "$target")
             fi
         done
+        # Do not change the native CMake build or the Mojo installation.
+        path="$prefix/bin:$llvm/bin:$root/.venv/python/bin:$mojo/bin:/usr/bin:/usr/local/bin:/bin"
+        if [[ "$1" == .venv/python/bin/python3 ]]; then
+            path="$stage/c-fixtures/usr/bin:$path"
+            ns+=(--ro-bind "$stage/uapi/bpf.h" /usr/include/linux/bpf.h
+                 --ro-bind "$stage/uapi/btf.h" /usr/include/linux/btf.h)
+        fi
         exec "${ns[@]}" --unshare-net --ro-bind "$stage" "$stage" \
             --ro-bind "$stage/ld.so.cache" /etc/ld.so.cache \
             --bind "$PWD" "$root" --chdir "$root" --dir /tmp/home \
             --clearenv --setenv HOME /tmp/home --setenv LANG C.UTF-8 \
-            --setenv PATH "$prefix/bin:$llvm/bin:$root/.venv/python/bin:$mojo/bin:/usr/bin:/usr/local/bin:/bin" \
+            --setenv PATH "$path" \
             --setenv MODULAR_HOME "$mojo/share/max" \
             --setenv MOJOBPF_LOWER "$root/build/lower/mojobpf-lower" \
             --setenv MOJOBPF_LLVM_CONFIG "$llvm/bin/llvm-config" \
