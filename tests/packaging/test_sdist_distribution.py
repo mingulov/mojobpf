@@ -158,6 +158,9 @@ def distribution(tmp_path_factory):
 def test_source_archive_exact_member_inventory(distribution):
     _, _, _, path = distribution
     with tarfile.open(path) as archive:
+        assert all(m.uid == m.gid == 0 and m.uname == m.gname == "root" for m in archive), (
+            "sdist must not record the build account"
+        )
         members = sorted(member.name.split("/", 1)[1] for member in archive
                          if member.isfile())
     assert members == json.loads(PIN.read_text()), sorted(set(members) ^ set(json.loads(PIN.read_text())))
