@@ -1069,13 +1069,17 @@ def _merged_depth(value) -> int:
     return deepest
 
 
-def merge_reports(paths, out_dir, expect_lanes=None, expect_suites=None):
+def merge_reports(
+    paths, out_dir, expect_lanes=None, expect_suites=None, expect_commit=None
+):
     """Merge per-shard boards into one; return the process exit code.
 
     Every shard must test the same commit under the same runner,
     interpreter and consumer path, and lane ids must be disjoint
     across shards: anything else refuses (exit 2) instead of
-    blending runs that never shared their bits. When
+    blending runs that never shared their bits. When an expected
+    commit is supplied, even mutually consistent shards from a
+    different commit refuse. When
     ``expect_lanes`` names the full lane set, the merged lanes
     must equal it exactly: a missing shard refuses instead of
     merging a silent subset. Likewise every merged lane must
@@ -1105,8 +1109,18 @@ def merge_reports(paths, out_dir, expect_lanes=None, expect_suites=None):
     """
     if not paths:
         raise SetupFailure("merge needs at least one shard report")
+    if expect_commit is not None and (
+        len(expect_commit) not in (40, 64)
+        or any(c not in "0123456789abcdef" for c in expect_commit)
+    ):
+        raise SetupFailure("--expect-commit needs a full Git object ID")
     shards = [_load_shard_report(path) for path in paths]
     first = shards[0]
+    if expect_commit is not None and first["commit"] != expect_commit:
+        raise SetupFailure(
+            "shard commit %r does not match expected commit %s"
+            % (first["commit"], expect_commit)
+        )
     for path, shard in zip(paths[1:], shards[1:]):
         for key in ("commit", "python", "consumer_path"):
             if shard[key] != first[key]:
@@ -3025,6 +3039,12 @@ def build_parser():
         "exactly (a scoped board; without it every lane must cover "
         "the registry minus its pinned exclusions)",
     )
+    parser.add_argument(
+        "--expect-commit",
+        default=None,
+        metavar="COMMIT",
+        help="full Git commit ID the merged reports must have tested",
+    )
     return parser
 
 
@@ -3048,6 +3068,15 @@ def main(argv=None):
                 "--timeout/--lock/--consumer-path\n"
             )
             return EXIT_SETUP
+        expect = None
+        if args.expect_lanes is not None:
+            expect = [
+                lane.strip()
+                for lane in args.expect_lanes.split(",")
+                if lane.strip()
+            ]
+            if not expect:
+                return _refuse("--expect-lanes must name at least one lane")
         out_dir = args.out_dir
         created_default = False
         if not out_dir:
@@ -3060,17 +3089,9 @@ def main(argv=None):
                     "cannot create default out dir: %s" % exc
                 )
             created_default = True
-        expect = None
-        if args.expect_lanes:
-            expect = [
-                lane.strip()
-                for lane in args.expect_lanes.split(",")
-                if lane.strip()
-            ]
         scope = None
         if args.expect_suites is not None:
-            # Unlike lanes (grandfathered leniency), an empty
-            # scope refuses: --expect-suites "" almost surely
+            # An empty scope refuses: --expect-suites "" almost surely
             # means an unexpanded variable, never "merge all".
             scope = [
                 suite.strip()
@@ -3079,7 +3100,8 @@ def main(argv=None):
             ]
         try:
             return merge_reports(
-                args.merge, out_dir, expect, scope
+                args.merge, out_dir, expect, scope,
+                expect_commit=args.expect_commit,
             )
         except SetupFailure as exc:
             if created_default:
@@ -3094,7 +3116,7 @@ def main(argv=None):
         return _refuse(
             "--timeout needs a positive number of seconds"
         )
-    if args.expect_lanes:
+    if args.expect_lanes is not None:
         sys.stderr.write(
             "run_vm_tests: --expect-lanes needs --merge\n"
         )
@@ -3104,6 +3126,8 @@ def main(argv=None):
             "run_vm_tests: --expect-suites needs --merge\n"
         )
         return EXIT_SETUP
+    if args.expect_commit is not None:
+        return _refuse("--expect-commit needs --merge")
     try:
         lock = load_lock(args.lock)
         commit = git_head()
