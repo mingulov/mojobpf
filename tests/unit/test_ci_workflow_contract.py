@@ -68,6 +68,14 @@ def test_workflow_uses_the_pytest_venv_after_installing_mojo():
     assert 'run: python3 ci/test_lanes.py --lane compiler' not in compiler
 
 
+def test_compiler_checks_out_oracles():
+    # The portability module reads fixed, published ancestor blobs.
+    compiler = _workflow_text().split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
+    checkout = compiler.split('- uses: actions/checkout@', 1)[1].split('\n      - ', 1)[0]
+    assert "persist-credentials: false" in checkout
+    assert "fetch-depth: 0" in checkout
+
+
 def test_workflow_does_not_repeat_failed_units_without_supervision():
     text = _workflow_text()
     unit = text.split('\n  unit:\n', 1)[1].split('\n  compiler:\n', 1)[0]
@@ -121,26 +129,47 @@ def test_validation_checkouts_do_not_persist_credentials(workflow):
         assert "persist-credentials: false" in step
 
 
-def test_workflow_never_waives_the_hosted_unit_lane():
+@pytest.mark.parametrize("lane", ["unit", "package"])
+def test_host_lanes_require_no_vm(lane):
+    job = _workflow_text().split(f'\n  {lane}:\n', 1)[1]
+    job = job.split('\n  compiler:\n' if lane == "unit" else '\n  vm-matrix:\n', 1)[0]
+    assert "runs-on: ubuntu-24.04" in job
+    assert "self-hosted" not in job
+    assert "MOJOBPF_VM_RUNNER" not in job
+    assert "    if:" not in job
+    assert 'PYTHON_VERSION: "3.11.17"' in job
+    assert 'echo "$PYTHON_SHA256  $archive" | sha256sum -c -' in job
+    assert 'test "$(dpkg-query' in job
+    assert "bubblewrap=0.9.0-1ubuntu0.3" in job
+
+
+def test_package_needs_real_sandbox():
+    job = _workflow_text().split('\n  package:\n', 1)[1].split('\n  vm-matrix:\n', 1)[0]
+    assert "needs: unit" in job
+    for marker in ('bwrap --ro-bind / /', '--tmpfs "$GITHUB_WORKSPACE"', '--unshare-net',
+                   'test -f "$work/proof"', "PIP_NO_INDEX: '1'"):
+        assert marker in job, marker
+    assert '"$RUNNER_TEMP/venv/bin/python" ci/test_lanes.py --lane package' in job
+    assert 'continue-on-error' not in job and 'sudo bwrap' not in job
+
+
+def test_host_status_not_optional():
     status = _workflow_text().split('  vm-status:\n', 1)[1]
     loop = status.split('for result in ', 1)[1].split('; do', 1)[0]
-    assert 'needs.unit.result' not in loop
-    for job in ('compiler', 'package', 'vm-matrix', 'vm-merge'):
+    for job in ('unit', 'package'):
+        assert ('needs.%s.result' % job) not in loop
+        assert ('if [ "${{ needs.%s.result }}" != "success" ]; then' % job) in status
+    for job in ('compiler', 'vm-matrix', 'vm-merge'):
         assert ('needs.%s.result' % job) in loop
-    assert 'if [ "${{ needs.unit.result }}" != "success" ]; then' in status
     assert 'if [ "$fail" = "0" ] && [ "$all_vm_skipped" = "1" ]; then' in status
 
 
 def test_workflow_status_reports_not_run_summary():
-    # Gate-off skips must render as NOT RUN in the job summary
-    # (neutral): the commit status may stay green, but the summary
-    # never claims executed lanes. Pin the exact sentence.
+    # A host pass does not imply compiler or kernel qualification.
     text = _workflow_text()
     assert 'GITHUB_STEP_SUMMARY' in text
-    assert (
-        'compiler/package/VM: NOT RUN (runner not provisioned)'
-    ) in text
-    assert 'Only the unit lane executed' in text
+    assert 'compiler/VM: NOT RUN' in text
+    assert 'Only the unit lane executed' not in text
 
 
 def test_workflow_matrix_requires_a_provisioned_target_lease():
