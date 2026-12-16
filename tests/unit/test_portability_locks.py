@@ -2762,6 +2762,14 @@ def test_harness_spawns_the_admitted_image():
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+# Merge a2862fc records the former commit IDs in order. Match them
+# to its second parent's public A03 series, including the consumer
+# follow-up before round 1. Do not select the immediate predecessor
+# of the new test: each comparison refers to an earlier baseline.
+_ROUND_2 = "e6c5fefef266fe8655c6be66e6ed9331a27c51bb"  # formerly ecff869
+_ROUND_3 = "69679c51fbee7ec9f2a81c260c25ee84775b4573"  # formerly 36ddcd7
+
+
 def _load_old_execution(commit):
     """Load the execution contract pinned at COMMIT as an oracle.
 
@@ -3045,7 +3053,7 @@ def test_old_predicate_rejections_still_reject():
     from mojobpf import execution
 
     harness = _load_harness()
-    old = _load_old_execution("ecff869")
+    old = _load_old_execution(_ROUND_2)
     workdir = tempfile.mkdtemp(prefix="portability-r4noregress-")
     try:
         binary = os.path.join(workdir, "tool.bin")
@@ -3728,7 +3736,7 @@ def test_36ddcd7_rejections_still_reject():
     from mojobpf import execution
 
     harness = _load_harness()
-    old = _load_old_execution("36ddcd7")
+    old = _load_old_execution(_ROUND_3)
     workdir = tempfile.mkdtemp(prefix="portability-r5noregress-")
     try:
         binary = os.path.join(workdir, "tool.bin")
@@ -3944,8 +3952,8 @@ def test_round6_chain_symlink_retarget_refuses():
 
 def test_round6_comment_continuation_refusal_preservation():
     harness = _load_harness()
-    old = _load_old_execution("ecff869")
-    old_harness = _load_old_harness("ecff869")
+    old = _load_old_execution(_ROUND_2)
+    old_harness = _load_old_harness(_ROUND_2)
     workdir = tempfile.mkdtemp(prefix="portability-r6comment-")
     try:
         marker = os.path.join(workdir, "marker.log")
