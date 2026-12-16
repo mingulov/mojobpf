@@ -190,7 +190,9 @@ def test_private_compiler_provisioning():
     assert 'key ID 6d9f90a6: OK' in script and 'Payload SHA256 digest: OK' in script
     assert '93642aec521a1e5e96dd715f7ae0ec0850ebc9de09a94ce03cae5263f26cc18a' in script
     packages = re.findall(r'^([0-9a-f]{64}) ([^ ]+\.rpm)$', script, re.MULTILINE)
-    assert len(packages) == len(set(packages)) == 13
+    assert len(packages) == len(set(packages)) == 14
+    assert ('cd6c958ff06a3b6c687f7cf28c597891617b7ba40d42cac0e321663be322b360',
+            'gcc15-15.3.1-1.fc44.x86_64.rpm') in packages
     assert script.index('fetch "$rpm" "$sha"') < script.index('signature "$rpm"') < script.index('bsdtar -xf ')
     assert '064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551' in script
     assert 'pixi install --frozen' in script
@@ -201,6 +203,28 @@ def test_private_compiler_provisioning():
         assert (f'--ro-bind "$stage/runtime/usr/lib64/{name}" '
                 f'/usr/lib/x86_64-linux-gnu/{name}') in script
     assert 'root=/work/mojobpf' in script and '--chdir "$root"' in run
+
+
+def test_hosted_compiler_uses_the_locked_c_fixture_inputs():
+    script = (ROOT / 'ci' / 'hosted_compiler.sh').read_text(encoding='utf-8')
+    lock = json.loads((ROOT / 'capabilities' / 'upstream.lock.json').read_text())
+    uapi, = [s for s in lock['sources'] if s['id'] == 'linux-uapi']
+    release, = [r for r in uapi['versions'] if r['version'] == '6.12.118']
+    by_name = {f['name']: f['sha256'] for f in release['files']}
+    provision, later = script.split('    install)\n', 1)
+    install, run = later.split('    run)\n', 1)
+    assert 'gregkh/linux/v6.12.118/include/uapi/linux/' in provision
+    for name in ('bpf.h', 'btf.h'):
+        assert f"{by_name[name]} {name}" in provision
+        assert f'--ro-bind "$stage/uapi/{name}" /usr/include/linux/{name}' in run
+    assert '"$stage/uapi/$name" | sha256sum --check -' in provision
+    assert 'gcc15-*) dest="$stage/c-fixtures"' in provision
+    assert '/gcc-15" -B/usr/lib/x86_64-linux-gnu/ -isystem /usr/include/x86_64-linux-gnu' in provision
+    assert 'path="$stage/c-fixtures/usr/bin:$path"' in run
+    assert 'bash "$0" run .venv/python/bin/python3 -I -B -' in install
+    assert 'sealed_fs.install_sealed(' in install
+    assert 'raise SystemExit(' in install
+    assert 'print(err' not in install
 
 
 def test_compiler_checks_out_oracles():
