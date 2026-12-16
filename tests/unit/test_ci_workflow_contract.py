@@ -26,6 +26,99 @@ def _workflow_text():
     return WORKFLOW.read_text(encoding='utf-8')
 
 
+def test_ci_actions_are_pinned():
+    import re
+
+    text = _workflow_text()
+    assert "actions/checkout@v4\n" not in text
+    assert "actions/upload-artifact@v4\n" not in text
+    assert "setup-python" not in text, (
+        "the interpreter installs from a digest-pinned archive, "
+        "not a manifest-resolved action"
+    )
+    assert re.search(r"actions/[a-z0-9-]+@v\d", text) is None, (
+        "floating major action reference"
+    )
+    pinned = re.findall(
+        r"uses:\s*actions/([a-z0-9-]+)@([0-9a-f]{40})\s+#\s*(v[\d.]+)",
+        text,
+    )
+    assert ("checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1") in pinned, "vm-matrix.yml: checkout"
+    assert (
+        "upload-artifact",
+        "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        "v7.0.2",
+    ) in pinned, "vm-matrix.yml: upload-artifact"
+    assert (
+        "download-artifact",
+        "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "v8.0.2",
+    ) in pinned, "vm-matrix.yml: download-artifact"
+    uses = re.findall(r"uses:\s*(\S+)", text)
+    assert len(uses) == 8, uses
+    for reference in uses:
+        _action, _, revision = reference.partition("@")
+        assert len(revision) == 40, reference
+        int(revision, 16)
+
+
+def test_release_actions_are_pinned():
+    import re
+
+    text = WORKFLOW.with_name("release.yml").read_text(encoding="utf-8")
+    assert re.search(r"[a-z0-9-]+/[a-z0-9-]+@v\d", text) is None, (
+        "release.yml: floating major"
+    )
+    pinned = re.findall(
+        r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})\s+#\s*(v[\d.]+)",
+        text,
+    )
+    assert ("actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1") in pinned, (
+        "release.yml: checkout"
+    )
+    assert ("actions/attest-build-provenance", "4d101475d8b20a2381f78447822ac1eab6504dd8", "v4.2.2") in pinned, (
+        "release.yml: attest"
+    )
+    assert ("softprops/action-gh-release", "8a0cd651e5b2365bd640854a3fa5dfc70e4875f3", "v3.0.4") in pinned, (
+        "release.yml: gh-release"
+    )
+    assert "fail_on_unmatched_files: true" in text, (
+        "release.yml: a missing draft asset must fail the step, not silently attach nothing"
+    )
+    uses = re.findall(r"uses:\s*(\S+)", text)
+    assert len(uses) == 3, uses
+
+
+def test_dependabot_actions_only():
+    import re
+
+    text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    assert 'package-ecosystem: "github-actions"' in text
+    assert len(re.findall(r"package-ecosystem:", text)) == 1, "exactly one ecosystem"
+    assert "weekly" in text
+
+
+def test_scorecard_actions_are_pinned():
+    import re
+
+    text = WORKFLOW.with_name("scorecard.yml").read_text(encoding="utf-8")
+    assert re.search(r"[a-z0-9-]+/[a-z0-9-]+@v\d", text) is None, "scorecard.yml: floating major"
+    assert "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0" in text, "scorecard.yml: scorecard-action"
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2" in text, "scorecard.yml: upload-artifact"
+    assert "github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5" in text, "scorecard.yml: upload-sarif"
+    assert "publish_results: false" in text, "no external publication without an owner call"
+    perms = text.split("jobs:", 1)[1].split("permissions:", 1)[1].split("steps:", 1)[0]
+    assert "security-events: write" in perms, "scorecard.yml: job block must grant SARIF upload (a comment does not count)"
+    assert "contents: read" in perms, "scorecard.yml: job permissions replace top-level; checkout needs contents:read here"
+    assert "schedule" not in text and "branch_protection_rule" not in text
+    uses = re.findall(r"uses:\s*(\S+)", text)
+    assert len(uses) == 4, uses
+    for reference in uses:
+        _action, _, revision = reference.partition("@")
+        assert len(revision) == 40, reference
+        int(revision, 16)
+
+
 def test_test_tree_basenames_are_unique():
     # Suites import siblings by bare module name (sys.path holds
     # every suite directory) and pytest collects without
@@ -417,6 +510,10 @@ def test_collection_has_exact_file_and_node_owners(lanes):
     report = json.loads(result.stdout)
     assert len(report['nodes']) > 1000
     assert report['nodes']['tests/unit/test_ci_workflow_contract.py::test_unknown_file_and_node_cannot_disappear'] == 'unit'
+    # Validate workflow changes even if the native toolchain is unavailable.
+    for name in ('test_ci_actions_are_pinned', 'test_release_actions_are_pinned',
+                 'test_scorecard_actions_are_pinned', 'test_dependabot_actions_only'):
+        assert report['nodes'].get('tests/unit/test_ci_workflow_contract.py::' + name) == 'unit', name
     assert report['files']['compiler/tests/test_target_model.py'] == 'compiler'
     # 40 at the R2 exit (28 cut + 12 R2 qual suites) plus kernel-percpu-hash.
     assert len(report['matrix_suites']) == 41
