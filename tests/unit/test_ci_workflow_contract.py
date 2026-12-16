@@ -80,6 +80,12 @@ def test_workflow_shards_cover_every_locked_lane():
         assert ('- %s' % lane['id']) in text, lane['id']
 
 
+def test_workflow_merges_shards_for_the_checked_out_commit():
+    merge = _workflow_text().split('name: merge the shard boards', 1)[1]
+    merge = merge.split('name: show the merged board', 1)[0]
+    assert '--expect-commit "$(git rev-parse HEAD)"' in merge
+
+
 def test_workflow_status_asserts_every_job():
     text = _workflow_text()
     for job in ('unit', 'compiler', 'package', 'vm-matrix', 'vm-merge'):

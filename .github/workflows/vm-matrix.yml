@@ -421,11 +421,13 @@ jobs:
         # The merge refuses on any shard disagreement (commit,
         # runner, interpreter, consumer path), lane overlap, or
         # missing shard, and fails when any lane-suite did not
-        # pass. The expected set mirrors the shard matrix above.
+        # pass. It also checks the tested commit against this
+        # checkout. The expected lanes mirror the shard matrix.
         run: >-
           python3 ci/run_vm_tests.py --merge
           shards/*/matrix-report.json
           --expect-lanes v6.12-kvm,v6.6-kvm,v7.0.14-kvm,v7.2-kvm,v7.4-rc4-kvm,v6.12-tcg
+          --expect-commit "$(git rev-parse HEAD)"
           --out-dir matrix-out
       - name: show the merged board
         if: always()

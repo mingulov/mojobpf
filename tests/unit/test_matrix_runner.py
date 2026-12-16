@@ -6984,12 +6984,11 @@ def test_main_refuses_expect_lanes_without_merge():
     workdir = tempfile.mkdtemp(prefix="matrix-merge-")
     try:
         out = os.path.join(workdir, "merged")
-        message = _merge_rejection_text(
-            runner,
-            ["--expect-lanes", "lane-a", "--out-dir", out],
-            out,
-        )
-        assert "--expect-lanes needs --merge" in message, message
+        for value in ("lane-a", ""):
+            message = _merge_rejection_text(
+                runner, ["--expect-lanes", value, "--out-dir", out], out
+            )
+            assert "--expect-lanes needs --merge" in message, message
         print("PASS main refuses expect-lanes without merge")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -7014,9 +7013,8 @@ def test_main_refuses_expect_suites_without_merge():
 
 
 def test_merge_expect_lanes_parsing_edges():
-    # --expect-lanes parsing edges: whitespace-only refuses
-    # (nothing expected, lanes extra), while empty and
-    # duplicated spellings behave as absent and exact.
+    # An unexpanded shell variable must not turn a release
+    # gate into an unscoped merge of a single good shard.
     runner = _load_runner()
     workdir = tempfile.mkdtemp(prefix="matrix-merge-")
     try:
@@ -7032,22 +7030,13 @@ def test_merge_expect_lanes_parsing_edges():
                 "lane-b", outcomes=_full_outcomes(runner)
             ),
         )
-        blank = os.path.join(workdir, "merged-blank")
-        message = _merge_rejection_text(
-            runner, ["--merge", first, second,
-                     "--out-dir", blank,
-                     "--expect-lanes", "  "],
-            blank,
-        )
-        assert "extra" in message, message
-        empty = os.path.join(workdir, "merged-empty")
-        assert runner.main(
-            ["--merge", first, second, "--out-dir", empty,
-             "--expect-lanes", ""]
-        ) == 0
-        assert os.path.isfile(
-            os.path.join(empty, "matrix-report.json")
-        )
+        out = os.path.join(workdir, "merged-blank")
+        for value in ("", "  ", " , , "):
+            message = _merge_rejection_text(
+                runner, ["--merge", first, "--out-dir", out,
+                         "--expect-lanes", value], out,
+            )
+            assert "--expect-lanes must name at least one lane" in message
         dupes = os.path.join(workdir, "merged-dupes")
         assert runner.main(
             ["--merge", first, second, "--out-dir", dupes,
@@ -7059,6 +7048,46 @@ def test_merge_expect_lanes_parsing_edges():
         print("PASS merge expect-lanes parsing edges")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def test_merge_binds_shard_to_expected_commit():
+    from pathlib import Path
+
+    runner = _load_runner()
+    stale, candidate = "a" * 40, "b" * 40
+    with tempfile.TemporaryDirectory(prefix="matrix-expected-commit-") as directory:
+        work = Path(directory)
+        shard = _write_report(
+            work, "shard.json",
+            _shard_report("lane-a", commit=stale, outcomes=_full_outcomes(runner)),
+        )
+        out = work / "merged"
+        args = ["--merge", shard, "--out-dir", str(out), "--expect-lanes", "lane-a"]
+        # With no expectation, inspection of a historical board remains useful.
+        historical = work / "historical"
+        assert runner.main(["--merge", shard, "--out-dir", str(historical)]) == 0
+        board = json.loads((historical / "matrix-report.json").read_text())
+        assert board["commit"] == stale
+        message = _merge_rejection_text(
+            runner, args + ["--expect-commit", candidate], out,
+        )
+        assert "expected commit" in message and stale in message and candidate in message
+        for bad in ("", "HEAD"):
+            message = _merge_rejection_text(
+                runner, args + ["--expect-commit", bad], out,
+            )
+            assert "--expect-commit needs a full Git object ID" in message
+        assert runner.main(args + ["--expect-commit", stale]) == 0
+        assert json.loads((out / "matrix-report.json").read_text())["commit"] == stale
+
+
+def test_main_refuses_expect_commit_without_merge():
+    with tempfile.TemporaryDirectory(prefix="matrix-expect-without-merge-") as work:
+        out = os.path.join(work, "merged")
+        message = _merge_rejection_text(
+            _load_runner(), ["--out-dir", out, "--expect-commit", "a" * 40], out,
+        )
+        assert "--expect-commit needs --merge" in message
 
 
 def test_runner_docstring_discloses_pinned_exclusions():

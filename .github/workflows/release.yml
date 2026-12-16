@@ -42,6 +42,44 @@ jobs:
           test -f "docs/checksums-${version}.md" || { echo "missing docs/checksums-${version}.md"; exit 2; }
           test -f "docs/evidence-${version}.md" || { echo "missing docs/evidence-${version}.md"; exit 2; }
           test -f "docs/release-notes-${version}.md" || { echo "missing docs/release-notes-${version}.md"; exit 2; }
+          python3 - "$version" <<'PYEOF'
+          import ast
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          expected = sys.argv[1]
+          module = "src/mojobpf/__init__.py"
+          assignments = [
+              node.value for node in ast.parse(Path(module).read_text(encoding="utf-8")).body
+              if isinstance(node, ast.Assign)
+              and any(isinstance(target, ast.Name) and target.id == "__version__"
+                      for target in node.targets)
+          ]
+          observed = {
+              "pyproject.toml": tomllib.loads(Path("pyproject.toml").read_text(
+                  encoding="utf-8")).get("project", {}).get("version"),
+              "pixi.toml": tomllib.loads(Path("pixi.toml").read_text(
+                  encoding="utf-8")).get("workspace", {}).get("version"),
+              module: assignments[0].value
+              if len(assignments) == 1 and isinstance(assignments[0], ast.Constant)
+              else None,
+          }
+          for path, version in observed.items():
+              if version != expected:
+                  sys.exit(f"{path}: version {version!r} does not match tag {expected!r}")
+          PYEOF
+          ref="refs/tags/${tag}"
+          git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "$ref" || {
+            echo "release tag signature verification failed: $tag" >&2
+            exit 2
+          }
+          tag_commit=$(git rev-parse --verify "${ref}^{commit}")
+          head=$(git rev-parse --verify HEAD)
+          test "$head" = "$tag_commit" || {
+            echo "release checkout $head does not match $tag ($tag_commit)" >&2
+            exit 2
+          }
           echo "MOJOBPF_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
       - name: provision the pinned build backend
         # The wheel's WHEEL/METADATA rows name the setuptools
