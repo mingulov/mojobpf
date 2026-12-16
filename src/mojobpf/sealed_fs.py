@@ -29,7 +29,6 @@ run, never attest through them); unavailable primitives raise
 """
 
 import contextlib
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -39,9 +38,6 @@ import stat as _stat
 import sys
 import threading
 
-
-_AT_FDCWD = -100
-_AT_EMPTY_PATH = 0x1000
 
 # Per-thread install-lease depth (A1M10-1): the verify
 # lifecycle's signal handler consults this to decide
@@ -347,20 +343,46 @@ def open_owned_dir(path, want):
 
 
 def _link_tmpfile(tmpfd, dirfd, name):
-    """Publish the sealed ``tmpfd`` inode under ``name`` (seam)."""
-    libc = ctypes.CDLL(None, use_errno=True)
+    """Publish the sealed inode using the O_TMPFILE form in open(2).
+
+    Like the read-only reopen and inode watch, this requires a
+    stable, kernel-provided /proc/self/fd for the current process.
+    The held descriptor stays open throughout both lookups in
+    the bound directory. Only its kernel-supplied name is
+    followed, never a caller-supplied source path.
+    """
+    source = str(tmpfd)
+    fds = os.open(
+        "/proc/self/fd",
+        os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+    )
+    published = False
     try:
-        linkat = libc.linkat
-    except AttributeError as exc:
-        raise OSError("linkat is unavailable") from exc
-    linkat.argtypes = [
-        ctypes.c_int, ctypes.c_char_p,
-        ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
-    ]
-    linkat.restype = ctypes.c_int
-    if linkat(tmpfd, b"", dirfd, os.fsencode(name), _AT_EMPTY_PATH):
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
+        held = os.fstat(tmpfd)
+        bound = os.stat(source, dir_fd=fds, follow_symlinks=True)
+        if (
+            not _stat.S_ISREG(held.st_mode)
+            or held.st_nlink != 0
+            or (held.st_dev, held.st_ino) != (bound.st_dev, bound.st_ino)
+        ):
+            raise AssertionError("sealed backing changed before publication")
+        os.link(
+            source, name, src_dir_fd=fds, dst_dir_fd=dirfd,
+            follow_symlinks=True,
+        )
+        published = True
+    except NotImplementedError as exc:
+        raise OSError(
+            errno.ENOSYS, "descriptor-relative link unavailable"
+        ) from exc
+    finally:
+        try:
+            os.close(fds)
+        except OSError:
+            # Preserve a publication error; a standalone cleanup
+            # error still refuses the handoff. Never retry either.
+            if published:
+                raise
 
 
 def _verify_install(dirfd, name, heldfd, data):
