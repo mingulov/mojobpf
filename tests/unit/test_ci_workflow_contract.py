@@ -60,6 +60,23 @@ def test_workflow_runs_every_lane_through_the_runner():
     assert 'python -m pytest' not in text
 
 
+def test_workflow_uses_the_pytest_venv_after_installing_mojo():
+    text = _workflow_text()
+    compiler = text.split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
+    assert '"$RUNNER_TEMP/venv/bin/python" -m pip install' in compiler
+    assert '"$RUNNER_TEMP/venv/bin/python" ci/test_lanes.py --lane compiler' in compiler
+    assert 'run: python3 ci/test_lanes.py --lane compiler' not in compiler
+
+
+def test_workflow_does_not_repeat_failed_units_without_supervision():
+    text = _workflow_text()
+    unit = text.split('\n  unit:\n', 1)[1].split('\n  compiler:\n', 1)[0]
+    assert 'ci/test_lanes.py --lane unit --guard-tools' in unit
+    assert 'lanes.run_lane(' not in unit
+    assert 'lanes._run_pytest(' not in unit
+    assert "state['proc_stdout']" not in unit
+
+
 def test_workflow_runs_no_guest_suite_outside_the_matrix():
     # The two guest-owned verifier suites run only as matrix
     # suites (with a target lease); naming them in the workflow
@@ -90,6 +107,28 @@ def test_workflow_status_asserts_every_job():
     text = _workflow_text()
     for job in ('unit', 'compiler', 'package', 'vm-matrix', 'vm-merge'):
         assert ('needs.%s.result' % job) in text, job
+
+
+@pytest.mark.parametrize("workflow", ["vm-matrix.yml", "scorecard.yml"])
+def test_validation_checkouts_do_not_persist_credentials(workflow):
+    text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
+    assert "\npermissions:\n  contents: read\n" in text
+    assert "contents: write" not in text
+    checkouts = text.split("- uses: actions/checkout@")[1:]
+    assert checkouts
+    for checkout in checkouts:
+        step = checkout.split("\n      - ", 1)[0]
+        assert "persist-credentials: false" in step
+
+
+def test_workflow_never_waives_the_hosted_unit_lane():
+    status = _workflow_text().split('  vm-status:\n', 1)[1]
+    loop = status.split('for result in ', 1)[1].split('; do', 1)[0]
+    assert 'needs.unit.result' not in loop
+    for job in ('compiler', 'package', 'vm-matrix', 'vm-merge'):
+        assert ('needs.%s.result' % job) in loop
+    assert 'if [ "${{ needs.unit.result }}" != "success" ]; then' in status
+    assert 'if [ "$fail" = "0" ] && [ "$all_vm_skipped" = "1" ]; then' in status
 
 
 def test_workflow_status_reports_not_run_summary():
@@ -305,6 +344,42 @@ def test_full_result_requires_all_results_successful(lanes, state):
     assert lanes.required_result({'source': 'success', 'compiler': state, 'guest': 'success'}, ('source', 'compiler', 'guest')) == 2
     assert lanes.required_result({'source': 'success', 'guest': 'success'}, ('source', 'compiler', 'guest')) == 2
     assert lanes.required_result({'source': 'success', 'compiler': 'success', 'guest': 'success'}, ('source', 'compiler', 'guest')) == 0
+
+
+def test_lane_reports_unsuccessful_modules_without_child_output(lanes, tmp_path):
+    result = private_lane(tmp_path, {
+        'tests/unit/test_pass.py': 'def test_ok(): pass\n',
+        'tests/unit/test_bad.py': 'def test_bad():\n assert False, "private fixture output"\n',
+        'tests/unit/test_skip.py': 'import pytest\ndef test_skip():\n pytest.skip("private fixture output")\n',
+        'tests/unit/test_setup.py': 'import pytest\n@pytest.fixture\ndef broken():\n raise RuntimeError("private fixture output")\n'
+                                    'def test_needs_setup(broken): pass\n',
+        'tests/unit/test_teardown.py': 'import pytest\n@pytest.fixture\ndef cleanup():\n yield\n raise RuntimeError("private fixture output")\n'
+                                       'def test_cleanup(cleanup): pass\n',
+    })
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert report['passed'] == 1 and report['modules'] == 5
+    failed = report['failed_modules']
+    assert set(failed) == {
+        'tests/unit/test_bad.py', 'tests/unit/test_skip.py',
+        'tests/unit/test_setup.py', 'tests/unit/test_teardown.py',
+    }
+    assert failed['tests/unit/test_bad.py']['failed'] == 1
+    assert failed['tests/unit/test_skip.py']['skipped'] == 1
+    assert failed['tests/unit/test_setup.py']['setup_errors'] == 1
+    assert failed['tests/unit/test_teardown.py']['teardown_errors'] == 1
+    assert failed['tests/unit/test_teardown.py']['passed'] == 1
+    assert failed['tests/unit/test_teardown.py']['pytest_exit'] == 1
+    assert 'private fixture output' not in result.stdout + result.stderr
+
+
+def test_lane_preserves_success_summary_shape(lanes, tmp_path):
+    result = private_lane(tmp_path, {'tests/unit/test_ok.py': 'def test_ok(): pass\n'})
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert json.loads(result.stdout) == {
+        'lane': 'unit', 'modules': 1, 'selected_nodes': 1,
+        'observed_nodes': 1, 'passed': 1, 'exit': 0,
+    }
 
 
 def test_required_import_skip_cannot_pass_lane(lanes, tmp_path):

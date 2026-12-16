@@ -41,7 +41,8 @@ The candidate ships only with these receipts on it:
   and `--expect-commit "$(git rev-parse HEAD)"` from the
   qualified checkout), exit 0, on a clean tree. Supply both
   scopes explicitly: omitting either flag is not an exact
-  release-scope check.
+  release-scope check. Write each merge to a new directory;
+  consume its report only if that invocation returned 0.
 * Evidence doc (`docs/evidence-<ver>.md`) with the board tally,
   toolchain versions, kernels, merged-report hash, and a rerun
   recipe; scope/claim sentences need their wording approvals.
@@ -125,7 +126,7 @@ patch release, never re-pointed.
    Publish itself is a human click after the checks below.
 3. Verify from a second machine/account view: download per
    the README, verify checksums/signature, build
-   `xdp_counter`, compare its sha256 with the release notes.
+   `xdp_counter`, compare its SHA-256 with the evidence record.
 4. Post the announcement only after the assets verify.
 
 PyPI upload happens only on a separate explicit owner
@@ -135,7 +136,7 @@ decision (owner credentials).
 
 The oracle from a clean environment: obtain per README,
 verify checksums/signature, build `xdp_counter`, sha256
-matches the release notes. Provenance attestation (if any)
+matches the evidence record. Provenance attestation (if any)
 proves origin only; qualification is checked against the
 board cells in the evidence record.
 

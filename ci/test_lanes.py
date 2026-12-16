@@ -334,7 +334,8 @@ _PLUGIN_SOURCE = '''
 import json
 import os
 
-STATE = {"nodes": [], "skipped": [], "deselected": [], "passed": 0, "failed": 0}
+STATE = {"nodes": [], "skipped": [], "deselected": [], "passed": 0,
+         "failed": 0, "setup_errors": 0, "teardown_errors": 0}
 
 
 def pytest_collection_finish(session):
@@ -351,6 +352,8 @@ def pytest_deselected(items):
 
 
 def pytest_runtest_logreport(report):
+    if report.failed and report.when in ("setup", "teardown"):
+        STATE[report.when + "_errors"] += 1
     if report.when != "call" and not report.skipped:
         return
     if report.skipped:
@@ -463,6 +466,20 @@ def run_tests(paths, report):
         outcome['exit'] = 2
     elif state['failed'] or state['proc_returncode'] != 0:
         outcome['exit'] = 1
+    if outcome['exit']:
+        # A nonzero worker exit may be a fixture error, even with no
+        # failed calls. Keep CI actionable without echoing arbitrary
+        # worker output or parameterized test IDs into public logs.
+        outcome['diagnostics'] = {
+            'selected': len(state['nodes']),
+            'passed': state['passed'],
+            'failed': state['failed'],
+            'skipped': len(state['skipped']),
+            'deselected': len(state['deselected']),
+            'setup_errors': state['setup_errors'],
+            'teardown_errors': state['teardown_errors'],
+            'pytest_exit': state['proc_returncode'],
+        }
     with open(report, 'w', encoding='utf-8') as handle:
         json.dump(outcome, handle)
     return outcome
@@ -477,10 +494,13 @@ def run_lane(lane, work):
         json.dump({'nodes': expected_nodes}, handle)
     observed = []
     module_results = {}
+    failed_modules = {}
     for index, module in enumerate(modules):
         report = os.path.join(work, 'module-%d.json' % index)
         outcome = run_tests([module], report)
         observed.extend(outcome['nodes'])
+        if outcome['exit']:
+            failed_modules[module] = outcome['diagnostics']
         module_results[module] = 'success' if outcome['exit'] == 0 else 'failure'
     validate_ownership(modules, observed, {lane: tuple(modules)})
     if sorted(observed) != sorted(expected_nodes) or len(observed) != len(expected_nodes):
@@ -494,6 +514,8 @@ def run_lane(lane, work):
         'passed': sum(1 for value in module_results.values() if value == 'success'),
         'exit': required_result(module_results, tuple(modules)),
     }
+    if failed_modules:
+        summary['failed_modules'] = failed_modules
     print(json.dumps(summary))
     return summary['exit']
 

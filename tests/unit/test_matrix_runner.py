@@ -7050,6 +7050,32 @@ def test_merge_expect_lanes_parsing_edges():
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def test_merge_refuses_partly_expanded_release_scope():
+    runner = _load_runner()
+    with tempfile.TemporaryDirectory(prefix="matrix-release-scope-") as work:
+        shard = _write_report(
+            work, "shard.json",
+            _shard_report("lane-a", outcomes=(("kernel-xdp", "pass"),)),
+        )
+        for flag, good in (("--expect-lanes", "lane-a"), ("--expect-suites", "kernel-xdp")):
+            for partial in (good + ",", ", " + good, good + ", , " + good):
+                out = os.path.join(work, "refused")
+                scopes = {"--expect-lanes": "lane-a", "--expect-suites": "kernel-xdp"}
+                scopes[flag] = partial
+                message = _merge_rejection_text(
+                    runner,
+                    ["--merge", shard, "--out-dir", out,
+                     "--expect-lanes", scopes["--expect-lanes"],
+                     "--expect-suites", scopes["--expect-suites"]],
+                    out,
+                )
+                assert flag in message and "empty entry" in message, message
+        assert runner.main(
+            ["--merge", shard, "--out-dir", os.path.join(work, "ok"),
+             "--expect-lanes", " lane-a ", "--expect-suites", " kernel-xdp "]
+        ) == 0
+
+
 def test_merge_binds_shard_to_expected_commit():
     from pathlib import Path
 

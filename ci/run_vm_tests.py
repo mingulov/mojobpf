@@ -3068,15 +3068,22 @@ def main(argv=None):
                 "--timeout/--lock/--consumer-path\n"
             )
             return EXIT_SETUP
+        # A missing shell variable can leave either an empty list
+        # or a single blank CSV field. Neither may narrow a release.
         expect = None
         if args.expect_lanes is not None:
-            expect = [
-                lane.strip()
-                for lane in args.expect_lanes.split(",")
-                if lane.strip()
-            ]
-            if not expect:
+            expect = [item.strip() for item in args.expect_lanes.split(",")]
+            if not any(expect):
                 return _refuse("--expect-lanes must name at least one lane")
+            if not all(expect):
+                return _refuse("--expect-lanes contains an empty entry")
+        scope = None
+        if args.expect_suites is not None:
+            scope = [item.strip() for item in args.expect_suites.split(",")]
+            if not any(scope):
+                return _refuse("--expect-suites: empty suite scope")
+            if not all(scope):
+                return _refuse("--expect-suites contains an empty entry")
         out_dir = args.out_dir
         created_default = False
         if not out_dir:
@@ -3089,15 +3096,6 @@ def main(argv=None):
                     "cannot create default out dir: %s" % exc
                 )
             created_default = True
-        scope = None
-        if args.expect_suites is not None:
-            # An empty scope refuses: --expect-suites "" almost surely
-            # means an unexpanded variable, never "merge all".
-            scope = [
-                suite.strip()
-                for suite in args.expect_suites.split(",")
-                if suite.strip()
-            ]
         try:
             return merge_reports(
                 args.merge, out_dir, expect, scope,

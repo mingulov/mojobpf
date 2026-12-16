@@ -96,6 +96,8 @@ jobs:
       PYTHON_URL: "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.11.17+20261009-x86_64-unknown-linux-gnu-install_only.tar.gz"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install the pinned interpreter
         run: |
           set -euo pipefail
@@ -173,41 +175,8 @@ jobs:
         # the lane-level tool supervision the runner declares
         # for the unit lane.
         run: python3 ci/test_lanes.py --lane unit --guard-tools
-      - name: diagnose failing modules
-        # The lane prints only a summary: on failure, rerun it
-        # into a kept directory, report per-module results, and
-        # rerun each failing module through the lane's own
-        # pytest entry so the verbose output agrees with the
-        # lane verdict. Diagnose-only: the rerun verdict is
-        # ignored on purpose (the job is already red); it only
-        # names the failing tests. Zero cost on green.
-        if: failure()
-        run: |
-          python3 - <<'PYEOF'
-          import importlib.util, json, os
-          spec = importlib.util.spec_from_file_location('lanes', 'ci/test_lanes.py')
-          lanes = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(lanes)
-          work = os.path.abspath('lane-debug')
-          os.makedirs(work, exist_ok=True)
-          lanes.run_lane('unit', work)
-          fails = []
-          for i, module in enumerate(lanes.OWNERS['unit']):
-              try:
-                  rep = json.load(open(os.path.join(work, 'module-%d.json' % i)))
-                  ok = rep['exit'] == 0
-                  print(('PASS ' if ok else 'FAIL ') + module)
-                  if not ok:
-                      fails.append(module)
-              except OSError:
-                  print('NO-REPORT ' + module)
-          for module in fails:
-              report = os.path.join(work, 'verbose.json')
-              state = lanes._run_pytest([module], report, work)
-              print('=' * 20 + ' verbose ' + module)
-              tail = (state['proc_stdout'] + state['proc_stderr']).splitlines()
-              print('\n'.join(tail[-60:]))
-          PYEOF
+        # On failure the same guarded run reports module names and
+        # phase counts. Do not retry the suite without its guard.
 
   compiler:
     name: compiler suites
@@ -216,6 +185,8 @@ jobs:
     needs: unit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install pytest into a venv
         # The runner's system Python refuses ambient installs
         # (PEP 668); the venv holds the hashed closure only.
@@ -271,7 +242,10 @@ jobs:
           echo "MOJOBPF_LOWER=$PWD/build/lower/mojobpf-lower" >> "$GITHUB_ENV"
       - name: compiler suites
         timeout-minutes: 240
-        run: python3 ci/test_lanes.py --lane compiler
+        # Pixi also provides Python, but pytest is installed in the
+        # separate venv. Keep Mojo on PATH and select the test interpreter.
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" ci/test_lanes.py --lane compiler
 
   package:
     name: packaging suites
@@ -280,6 +254,8 @@ jobs:
     needs: unit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install pytest into a venv
         run: |
           set -euo pipefail
@@ -344,6 +320,8 @@ jobs:
           - v6.12-tcg
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: check the worktree is clean
         run: |
           test -z "$(git status --short)" || {
@@ -413,6 +391,8 @@ jobs:
     needs: vm-matrix
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: vm-matrix-shard-*
@@ -448,7 +428,7 @@ jobs:
       - name: report which jobs ran
         # Every needed result asserts explicitly: a downstream
         # failure must never hide behind a green unit run, and a
-        # skip counts only when the VM gate variable is off (a
+        # downstream skip counts only with the VM gate off (a
         # needs-failure skip with the variable on is a failure).
         # The provisioning hint prints only for gate-off skips.
         # Gate-off skips render as NOT RUN (neutral) in the job
@@ -457,9 +437,14 @@ jobs:
         run: |
           echo "unit=${{ needs.unit.result }} compiler=${{ needs.compiler.result }} package=${{ needs.package.result }} vm-matrix=${{ needs.vm-matrix.result }} vm-merge=${{ needs.vm-merge.result }}"
           fail=0
-          for result in "${{ needs.unit.result }}" "${{ needs.compiler.result }}" "${{ needs.package.result }}" "${{ needs.vm-matrix.result }}" "${{ needs.vm-merge.result }}"; do
+          # The hosted unit lane is unconditional, even without VMs.
+          if [ "${{ needs.unit.result }}" != "success" ]; then
+            fail=1
+          fi
+          all_vm_skipped=1
+          for result in "${{ needs.compiler.result }}" "${{ needs.package.result }}" "${{ needs.vm-matrix.result }}" "${{ needs.vm-merge.result }}"; do
             case "$result" in
-              success) ;;
+              success) all_vm_skipped=0 ;;
               skipped)
                 if [ "${{ vars.MOJOBPF_VM_RUNNER }}" = "true" ]; then
                   fail=1
@@ -477,7 +462,7 @@ jobs:
             echo "vm-matrix: ${{ needs.vm-matrix.result }}"
             echo "vm-merge: ${{ needs.vm-merge.result }}"
             echo ""
-            if [ "${{ needs.compiler.result }}" = "skipped" ] && [ "${{ vars.MOJOBPF_VM_RUNNER }}" != "true" ]; then
+            if [ "$fail" = "0" ] && [ "$all_vm_skipped" = "1" ]; then
               echo "compiler/package/VM: NOT RUN (runner not provisioned)"
               echo ""
               echo "Only the unit lane executed on GitHub-hosted runners. Provision the mojobpf-vm self-hosted runner and set repo variable MOJOBPF_VM_RUNNER=true (see workflow header) to run the remaining lanes."
