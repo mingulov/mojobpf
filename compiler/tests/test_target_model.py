@@ -189,8 +189,16 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def evidence_directory():
+    # Also protect direct test invocations: some checks record a command
+    # before they ever need to inspect a Mojo producer.
+    if "MOJOBPF_CI_PRODUCER" in os.environ and "MOJOBPF_TEST_EVIDENCE" in os.environ:
+        raise AssertionError("hosted capture is not release evidence")
+    return os.environ.get("MOJOBPF_TEST_EVIDENCE")
+
+
 def run(argv, **kwargs):
-    evidence = os.environ.get("MOJOBPF_TEST_EVIDENCE")
+    evidence = evidence_directory()
     identities = []
     def retain(phase):
         if not evidence:
@@ -295,13 +303,28 @@ def refusal(result, report, code):
     assert diagnostic["explanation"] and diagnostic["remedy"]
 
 
+def verify_config(prefix, sha256):
+    profile = os.environ.get("MOJOBPF_CI_PRODUCER")
+    expected = CASES["producer"]["config_sha256"]
+    if profile is not None:
+        # The frozen package renders its prefix in 18 fields. Check one
+        # complete, byte-exact CI rendering without changing the historical
+        # capture identity or accepting arbitrary local configurations.
+        assert profile == "linux-x64-v1", "unknown producer profile"
+        evidence_directory()  # Refuse capture even during admission.
+        assert prefix == Path("/work/mojobpf/.pixi/envs/default"), "wrong hosted prefix"
+        assert os.environ.get("MODULAR_HOME") == str(prefix / "share/max"), "wrong hosted config root"
+        expected = "96910ab8d6fa456c6b3d80c046814eb05d711cd9b0255f9c04b344aa49030183"
+    assert sha256 == expected, "unadmitted compiler configuration"
+
+
 def admitted_producer(executable=None):
     mojo = Path(executable or shutil.which("mojo") or "/missing-mojo")
     assert mojo.is_file(), "ENVIRONMENT FAILURE: Mojo missing"
     assert digest(mojo) == CASES["producer"]["mojo_sha256"], "unadmitted producer identity"
     prefix = mojo.resolve().parents[1]
     assert digest(prefix / "lib/mojo/std.mojoc") == CASES["producer"]["stdlib_sha256"], "unadmitted stdlib"
-    assert digest(prefix / "share/max/modular.cfg") == CASES["producer"]["config_sha256"], "unadmitted compiler configuration"
+    verify_config(prefix, digest(prefix / "share/max/modular.cfg"))
     for identity in CASES["producer"]["dynamic_closure"].values():
         path = prefix / identity["relative"] if identity["kind"] == "prefix" else Path(identity["relative"])
         assert digest(path) == identity["sha256"], "unadmitted producer dynamic closure"
@@ -315,7 +338,7 @@ def capture(tmp_path, source, emit):
     before = digest(source)
     imports = {str(path.relative_to(ROOT)): digest(path)
                for path in (ROOT / "src/mojobpf/resources/sdk").rglob("*.mojo")}
-    evidence = os.environ.get("MOJOBPF_TEST_EVIDENCE")
+    evidence = evidence_directory()
     if evidence:
         snapshot = {"source": str(source.relative_to(ROOT)), "source_sha256": before,
                     "sdk_import_closure": imports, "producer_sha256": digest(mojo),
@@ -381,6 +404,53 @@ def test_genuine_text_and_native_bitcode_have_same_typed_facts(tmp_path, source)
     # Reader layout spelling may upgrade; all measured semantic facts agree.
     for key in ("types", "prefix", "attributes", "pointer_bits", "index_bits", "gep_offsets"):
         assert reports[0]["target_facts"][key] == reports[1]["target_facts"][key]
+
+
+def test_hosted_run_refuses_capture(tmp_path, monkeypatch):
+    evidence = tmp_path / "receipt"
+    source = tmp_path / "fixture.json"
+    source.write_text("{}")
+    monkeypatch.setenv("MOJOBPF_CI_PRODUCER", "linux-x64-v1")
+    monkeypatch.setenv("MOJOBPF_TEST_EVIDENCE", str(evidence))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("incompatible evidence request reached a subprocess")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    with pytest.raises(AssertionError, match="hosted capture is not release evidence"):
+        run(["not-a-command", source])
+    assert not evidence.exists()
+
+
+def test_bound_host_config(monkeypatch):
+    prefix = Path("/work/mojobpf/.pixi/envs/default")
+    hosted = "96910ab8d6fa456c6b3d80c046814eb05d711cd9b0255f9c04b344aa49030183"
+    original = CASES["producer"]["config_sha256"]
+    assert original != hosted
+    monkeypatch.delenv("MOJOBPF_CI_PRODUCER", raising=False)
+    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE", raising=False)
+    monkeypatch.setenv("MODULAR_HOME", str(prefix / "share/max"))
+    verify_config(prefix, original)
+    with pytest.raises(AssertionError):
+        verify_config(prefix, hosted)
+    monkeypatch.setenv("MOJOBPF_CI_PRODUCER", "linux-x64-v1")
+    verify_config(prefix, hosted)
+    for wrong in ("0" * 64, original, hosted[:-1] + "0"):
+        with pytest.raises(AssertionError):
+            verify_config(prefix, wrong)
+    with pytest.raises(AssertionError):
+        verify_config(prefix / "other", hosted)
+    monkeypatch.setenv("MODULAR_HOME", "/unrelated")
+    with pytest.raises(AssertionError):
+        verify_config(prefix, hosted)
+    monkeypatch.setenv("MODULAR_HOME", str(prefix / "share/max"))
+    monkeypatch.setenv("MOJOBPF_TEST_EVIDENCE", "capture")
+    with pytest.raises(AssertionError):
+        verify_config(prefix, hosted)
+    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE")
+    monkeypatch.setenv("MOJOBPF_CI_PRODUCER", "unrecognized")
+    with pytest.raises(AssertionError):
+        verify_config(prefix, hosted)
 
 
 def test_wrong_producer_refuses_before_execution(tmp_path):

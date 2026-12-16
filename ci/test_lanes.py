@@ -371,7 +371,7 @@ def pytest_sessionfinish(session, exitstatus):
 '''
 
 
-def _run_pytest(paths, report_path, workdir, collect_only=False):
+def _run_pytest(paths, report_path, workdir, collect_only=False, *, hosted=False):
     plugin = os.path.join(workdir, 'lanes_pytest_plugin.py')
     if not os.path.exists(plugin):
         with open(plugin, 'w', encoding='utf-8') as handle:
@@ -387,6 +387,11 @@ def _run_pytest(paths, report_path, workdir, collect_only=False):
     argv.extend(paths if isinstance(paths, list) else [paths])
     env = dict(os.environ)
     env['LANES_REPORT_PATH'] = str(report_path)
+    # This selector is private to the hosted compiler workers. Never
+    # inherit it from the shell or expose it to a later ordinary lane.
+    env.pop('MOJOBPF_CI_PRODUCER', None)
+    if hosted:
+        env['MOJOBPF_CI_PRODUCER'] = 'linux-x64-v1'
     # The runner owns pytest's flags completely: inherited
     # addopts could collect without executing (or deselect),
     # and autoloaded entry-point plugins are outside the
@@ -446,12 +451,12 @@ def collect(paths):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def run_tests(paths, report):
+def run_tests(paths, report, *, hosted=False):
     """Run paths in a fresh process; write the per-module report."""
     if isinstance(paths, str):
         paths = [paths]
     workdir = os.path.dirname(os.path.abspath(report))
-    state = _run_pytest(paths, report, workdir)
+    state = _run_pytest(paths, report, workdir, hosted=hosted)
     outcome = {
         'nodes': state['nodes'],
         'passed': state['passed'],
@@ -485,8 +490,10 @@ def run_tests(paths, report):
     return outcome
 
 
-def run_lane(lane, work):
+def run_lane(lane, work, *, hosted=False):
     """Run one lane module-per-process; return the process exit code."""
+    if hosted and (lane != 'compiler' or 'MOJOBPF_TEST_EVIDENCE' in os.environ):
+        raise ValueError('hosted producer is only for non-release compiler validation')
     modules = lane_modules(lane)
     expected_path = os.path.join(work, 'expected.json')
     expected_nodes = collect(modules)
@@ -497,7 +504,7 @@ def run_lane(lane, work):
     failed_modules = {}
     for index, module in enumerate(modules):
         report = os.path.join(work, 'module-%d.json' % index)
-        outcome = run_tests([module], report)
+        outcome = run_tests([module], report, hosted=hosted)
         observed.extend(outcome['nodes'])
         if outcome['exit']:
             failed_modules[module] = outcome['diagnostics']
@@ -514,6 +521,8 @@ def run_lane(lane, work):
         'passed': sum(1 for value in module_results.values() if value == 'success'),
         'exit': required_result(module_results, tuple(modules)),
     }
+    if hosted:
+        summary.update(lane='compiler-hosted', release_qualified=False)
     if failed_modules:
         summary['failed_modules'] = failed_modules
     print(json.dumps(summary))
@@ -573,11 +582,22 @@ def main(argv=None):
     parser.add_argument('--collect-only', action='store_true')
     parser.add_argument('--guard-tools', action='store_true')
     parser.add_argument('--canonical', action='store_true')
+    parser.add_argument('--hosted-compiler', action='store_true',
+                        help='validate the pinned hosted producer, never a release receipt')
     args = parser.parse_args(argv)
+    if 'MOJOBPF_CI_PRODUCER' in os.environ:
+        print('producer selection is internal to the lane runner', file=sys.stderr)
+        return 2
+    if args.hosted_compiler and (
+        args.lane != 'compiler' or args.canonical or args.check or args.collect_only
+        or 'MOJOBPF_TEST_EVIDENCE' in os.environ
+    ):
+        print('hosted producer requires a separate compiler validation run', file=sys.stderr)
+        return 2
     if args.lane not in OWNERS:
         print('unknown lane: %s' % args.lane, file=sys.stderr)
         return 2
-    if args.canonical:
+    if args.canonical or args.hosted_compiler:
         drift = canonical_drift()
         if drift:
             print(
@@ -605,7 +625,7 @@ def main(argv=None):
                     '(toolchain admitted by toolchains.lock.json; guest '
                     'tools by the tool-admission lease system)' % args.lane
                 )
-        outcome = run_lane(args.lane, work)
+        outcome = run_lane(args.lane, work, hosted=args.hosted_compiler)
         if os.path.exists(marker):
             print('forbidden tool attempt(s) recorded', file=sys.stderr)
             return 1

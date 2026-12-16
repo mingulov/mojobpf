@@ -253,6 +253,43 @@ interpreter and pins before running; the toolchain environment
 lanes through these tasks rather than invoking the runner
 directly.
 
+### What the hosted checks cover
+
+All three jobs use standard x86-64 GitHub-hosted runners. Unit tests
+check sandbox refusal on Ubuntu 24.04. Compiler and package run the
+sandbox on Ubuntu 22.04 and verify both the signed Ubuntu package and
+the installed executable. The runner label selects an OS, not a frozen
+image. Recheck unprivileged namespaces on a supported replacement before
+[Ubuntu 22.04 runner retirement](https://github.com/actions/runner-images/issues/14254).
+
+The compiler job uses the canonical test interpreter and dependencies
+above. In the Git checkout, `ci/hosted_compiler.sh` verifies a pinned
+Pixi archive, signed Fedora 44 tools and a private runtime before
+building the lowerer. It needs unprivileged user, PID and network
+namespaces. A missing input or blocked namespace fails the job.
+
+The frozen Mojo configuration embeds the install prefix. CI installs it
+at `/work/mojobpf/.pixi/envs/default` inside the namespace and checks a
+separate exact configuration digest there. The hosted compiler lane is
+reported as `compiler-hosted`; it cannot be combined with `--canonical`
+or evidence capture. It does not change the original producer digest.
+The local commands above still use their original admission rules.
+
+An opened, reopened or updated pull request selects its exact head commit
+for the three hosted jobs. A missing head fails before checkout. The
+summary distinguishes that commit from the event commit. Pushes and
+pull requests never request guest boots.
+
+The guest matrix and merged board require a separate manual request
+with the selected branch's full commit SHA, the existing runner flag,
+leases and approved inputs. A commit name is not an approval. Keep the
+runner flag off unless the environment and workflow have been reviewed.
+An unavailable requested board fails.
+**Guest matrix: NOT RUN** means precisely that, even if every hosted
+check passed. Checking a device node is not evidence of acceleration,
+a guest boot or a supported kernel. The named TCG lane never replaces
+any of the five KVM lanes.
+
 ## Lockfile for your machine
 
 The repository's `toolchains.lock.json` records the release build.

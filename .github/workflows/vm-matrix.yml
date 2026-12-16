@@ -16,12 +16,14 @@
 # tests/unit/test_ci_workflow_contract.py pins this shape (job
 # selections, shard lane coverage, downstream assertions).
 #
-# Unit and package run on standard GitHub-hosted Ubuntu. Both are
-# mandatory regardless of the VM runner setting. Compiler and guest
-# jobs still require qualified inputs and MOJOBPF_VM_RUNNER=true.
-# The host capacity report is not a guest or compiler result.
+# Unit, compiler and package run on standard GitHub-hosted Ubuntu.
+# All three are mandatory. Pull requests select the immutable head,
+# not GitHub's temporary merge. A push or PR never schedules guests.
+# Qualification requires a manual dispatch with the exact branch commit,
+# the existing MOJOBPF_VM_RUNNER flag, leases and reviewed inputs.
+# A capacity report is not a guest or compiler result.
 #
-# Runner spec: x86-64 Linux with Python 3.11+, pixi, CMake 3.20+,
+# Guest runner spec: x86-64 Linux with Python 3.11+, pixi, CMake 3.20+,
 # a C++17 compiler, system LLVM 22.1.8 (llc plus the CMake package
 # configuration), bwrap, and virtme-ng with the 6 pinned lanes'
 # kernel images cached (see ci/kernels.lock.json for the pinned
@@ -40,9 +42,10 @@
 # toolchains.lock.json before compiling. Mojo runs through the
 # project pixi environment (MODULAR_HOME set, never bare-PATH).
 # The lowering binary builds from compiler/ via CMake, which
-# requires exactly LLVM 22.1.8. The runner's pixi, cmake, C++
-# compiler and llc are provisioning prerequisites, documented
-# here rather than pinned: the locks above verify their output.
+# requires exactly LLVM 22.1.8. The hosted compiler job stages
+# verified tools in a disposable namespace. Its raw Mojo configuration
+# digest is specific to the fixed hosted prefix; it never replaces
+# the canonical producer or generates a qualification receipt.
 #
 # arm64 has no CI lane: ci/kernels.arm64.lock.json is
 # investigational until an arm64 runner is provisioned, and
@@ -53,23 +56,34 @@
 # trailing comment names the major tag it resolves), and every
 # pytest install carries --require-hashes over a pinned
 # requirements block (pytest plus its Linux runtime closure, with
-# PyPI archive SHA-256 values; the unit block additionally pins
-# jsonschema 4.23.0 plus its closure). Unit and package install CPython
+# PyPI archive SHA-256 values; unit and compiler also pin jsonschema
+# 4.23.0 plus its closure). All three hosted jobs install CPython
 # 3.11.17 from a digest-pinned python-build-standalone release: the
 # exact version plus the expected archive SHA-256, verified before
 # the archive is extracted or executed. Compiler and package install
 # pytest plus setuptools (pinned 84.2.1 wheel hash; the sdist and
 # installed-build proofs build wheels with --no-build-isolation)
-# into a fresh venv. The signed Ubuntu archive supplies the pinned
-# bwrap fixture. Unit tests check refusal before execution; the
-# package job actually runs it to enforce checkout and network
-# isolation. Neither check is conditional on guest provisioning.
+# in isolated environments. The signed Ubuntu archive supplies the pinned
+# bwrap fixtures. Unit checks refusal before execution on Ubuntu 24.04.
+# Compiler and package require network isolation as the runner user.
+# They share the reviewed Ubuntu 22.04 package and executable digests.
+# Recheck stock image support before the runner's April 2027 retirement.
 name: vm-matrix
 
 on:
   push:
   pull_request:
+    types: [opened, reopened, synchronize]
   workflow_dispatch:
+    inputs:
+      guest_commit:
+        description: "Optional: exact branch SHA to request the qualified guest matrix"
+        required: false
+        type: string
+        default: ''
+
+env:
+  HOST_REVISION: ${{ github.event_name != 'pull_request' && github.sha || github.event.pull_request.head.sha }}
 
 permissions:
   contents: read
@@ -90,9 +104,16 @@ jobs:
       PYTHON_SHA256: "035b0ccfe7f3d38ab3ddab505290d200c6a265b95fbd5fac76c358751d6bb6a8"
       PYTHON_URL: "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.11.17+20261009-x86_64-unknown-linux-gnu-install_only.tar.gz"
     steps:
+      - name: require a selected revision
+        run: test -n "$HOST_REVISION"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.HOST_REVISION }}
           persist-credentials: false
+      - name: check selected commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$HOST_REVISION"
+          echo "Verified checkout: $HOST_REVISION"
       - name: install the pinned interpreter
         run: |
           set -euo pipefail
@@ -175,26 +196,48 @@ jobs:
 
   compiler:
     name: compiler suites
-    if: vars.MOJOBPF_VM_RUNNER == 'true'
-    runs-on: [self-hosted, linux, x64, mojobpf-vm]
+    runs-on: ubuntu-22.04
     needs: unit
+    timeout-minutes: 270
+    env:
+      PYTHON_VERSION: "3.11.17"
+      PYTHON_SHA256: "035b0ccfe7f3d38ab3ddab505290d200c6a265b95fbd5fac76c358751d6bb6a8"
+      PYTHON_URL: "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.11.17+20261009-x86_64-unknown-linux-gnu-install_only.tar.gz"
     steps:
+      - name: require a selected revision
+        run: test -n "$HOST_REVISION"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.HOST_REVISION }}
           persist-credentials: false
           # Compiler tests read the published predecessors of two fixes.
           fetch-depth: 0
-      - name: install pytest into a venv
-        # The runner's system Python refuses ambient installs
-        # (PEP 668); the venv holds the hashed closure only.
+      - name: check selected commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$HOST_REVISION"
+          echo "Verified checkout: $HOST_REVISION"
+      - name: install the pinned test interpreter and dependencies
         run: |
           set -euo pipefail
+          archive="$RUNNER_TEMP/cpython.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 --max-time 240 "$PYTHON_URL" -o "$archive"
+          echo "$PYTHON_SHA256  $archive" | sha256sum -c -
+          mkdir .venv
+          tar -xzf "$archive" -C .venv
+          test "$(.venv/python/bin/python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" = "$PYTHON_VERSION"
           cat > "$RUNNER_TEMP/pytest-hashed.txt" <<'EOF'
-          # Pinned 2026-10-09: pytest 9.0.2 plus its Linux runtime
-          # closure. Hashes are the PyPI archive SHA-256 values.
+          attrs==24.2.0 \
+              --hash=sha256:5cfb1b9148b5b086569baec03f20d7b6bf3bcacc9a42bebf87ffaaca362f6346 \
+              --hash=sha256:81921eb96de3191c8258c199618104dd27ac608d9366f5e35d011eae1867ede2
           iniconfig==2.3.1 \
               --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7 \
               --hash=sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960
+          jsonschema==4.23.0 \
+              --hash=sha256:d71497fef26351a33265337fa77ffeb82423f3ea21283cd9467bb03999266bc4 \
+              --hash=sha256:fbadb6f8b144a8f8cf9f0b89ba94501d143e50411a1278633f56a7acf7fd5566
+          jsonschema-specifications==2024.10.1 \
+              --hash=sha256:0f38b83639958ce1152d02a7f062902c41c8fd20d558b0c34344292d417ae272 \
+              --hash=sha256:a09a0680616357d9a0ecf05c12ad234479f549239d0f5b55f3deea67475da9bf
           packaging==26.3 \
               --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c \
               --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79
@@ -207,55 +250,81 @@ jobs:
           pytest==9.0.2 \
               --hash=sha256:711ffd45bf766d5264d487b917733b453d917afd2b0ad65223959f59089f875b \
               --hash=sha256:75186651a92bd89611d1d9fc20f0b4345fd827c41ccd5c299a868a05d70edf11
+          referencing==0.35.0 \
+              --hash=sha256:191e936b0c696d0af17ad7430a3dc68e88bc11be6514f4757dc890f04ab05889 \
+              --hash=sha256:8080727b30e364e5783152903672df9b6b091c926a146a759080b62ca3126cd6
+          rpds-py==0.20.0 \
+              --hash=sha256:d72a210824facfdaf8768cf2d7ca25a042c30320b3020de2fa04640920d4e121 \
+              --hash=sha256:5c1dc0f53856b9cc9a0ccca0a7cc61d3d20a7088201c0937f3f4048c1718a209
           setuptools==84.2.1 \
               --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
           EOF
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/pytest-hashed.txt"
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: install the pinned Mojo toolchain
-        # pixi resolves Mojo 1.2.0 from the committed pixi.lock
-        # (locked hashes verified by pixi itself); the lane's
-        # toolchain admission re-verifies every tool against
-        # toolchains.lock.json before compiling.
+          .venv/python/bin/python3 -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/pytest-hashed.txt"
+      - name: verify the signed sandbox and installed executable
+        run: &jammy_sandbox |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          test "$(dpkg --print-architecture)" = amd64
+          version=0.6.1-1ubuntu0.3
+          archive=706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb
+          binary=bf6cf3d4456665f5d80c14eb79a76e0ce87b39a0883e614a161658b4ec33492c
+          sudo apt-get update -qq
+          apt-cache show "bubblewrap=$version" > "$RUNNER_TEMP/package"
+          grep -Fx "SHA256: $archive" "$RUNNER_TEMP/package"
+          cd "$(mktemp -d "$RUNNER_TEMP/archive.XXXXXX")"
+          apt-get download "bubblewrap=$version"
+          deb="$PWD/bubblewrap_${version}_amd64.deb"
+          printf '%s  %s\n' "$archive" "$deb" | sha256sum --check -
+          sudo apt-get install -y --no-install-recommends "$deb"
+          test "$(dpkg-query -W -f='${Version}' bubblewrap)" = "$version"
+          test "$(command -v bwrap)" = /usr/bin/bwrap
+          printf '%s  %s\n' "$binary" /usr/bin/bwrap | sha256sum --check -
+          test ! -u /usr/bin/bwrap
+      - name: install compiler prerequisites
         run: |
           set -euo pipefail
-          command -v pixi
-          pixi install --frozen
-          test -x .pixi/envs/default/bin/mojo
-          test "$(.pixi/envs/default/bin/mojo --version)" = "Mojo 1.2.0 (2016d0cd)"
-      - name: build the lowering binary
-        # compiler/CMakeLists.txt requires exactly LLVM 22.1.8
-        # and fails the configure loudly without it.
+          sudo apt-get install -y --no-install-recommends \
+            rpm libarchive-tools build-essential \
+            linux-libc-dev binutils cmake pkg-config libelf1 libcap2 \
+            libxml2 libffi8 libtinfo6 libzstd1 zlib1g libstdc++6 libgcc-s1
+      - name: verify the signed compiler inputs and install frozen Mojo
+        timeout-minutes: 20
         run: |
           set -euo pipefail
-          cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build/lower -j"$(nproc)"
+          bash ci/hosted_compiler.sh provision
+          bash ci/hosted_compiler.sh install
+          bash ci/hosted_compiler.sh run mojo --version
+      - name: build the lowering binary with the verified LLVM
+        run: |
+          set -euo pipefail
+          bash ci/hosted_compiler.sh run cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          bash ci/hosted_compiler.sh run cmake --build build/lower -j2
           test -x build/lower/mojobpf-lower
-      - name: export the toolchain environment
-        run: |
-          echo "$PWD/.pixi/envs/default/bin" >> "$GITHUB_PATH"
-          echo "MODULAR_HOME=$PWD/.pixi/envs/default/share/max" >> "$GITHUB_ENV"
-          echo "MOJOBPF_LOWER=$PWD/build/lower/mojobpf-lower" >> "$GITHUB_ENV"
       - name: compiler suites
         timeout-minutes: 240
-        # Pixi also provides Python, but pytest is installed in the
-        # separate venv. Keep Mojo on PATH and select the test interpreter.
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" ci/test_lanes.py --lane compiler
+        # The frozen producer uses a separate exact CI prefix. This is
+        # continuous validation, not release qualification.
+        run: bash ci/hosted_compiler.sh run .venv/python/bin/python3 ci/test_lanes.py --lane compiler --hosted-compiler
 
   package:
     name: packaging suites
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     needs: unit
     env:
       PYTHON_VERSION: "3.11.17"
       PYTHON_SHA256: "035b0ccfe7f3d38ab3ddab505290d200c6a265b95fbd5fac76c358751d6bb6a8"
       PYTHON_URL: "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.11.17+20261009-x86_64-unknown-linux-gnu-install_only.tar.gz"
     steps:
+      - name: require a selected revision
+        run: test -n "$HOST_REVISION"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.HOST_REVISION }}
           persist-credentials: false
+      - name: check selected commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$HOST_REVISION"
+          echo "Verified checkout: $HOST_REVISION"
       - name: record hosted capacity (not a guest result)
         run: |
           set -euo pipefail
@@ -311,15 +380,11 @@ jobs:
           EOF
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/pytest-hashed.txt"
-      - name: install and check the package sandbox
-        # The archive and installed proofs execute bwrap as the runner
-        # user. Check the same mounts and network isolation before testing.
+      - name: verify the signed sandbox and installed executable
+        run: *jammy_sandbox
+      - name: check package isolation as the runner user
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bubblewrap=0.9.0-1ubuntu0.3
-          command -v bwrap
-          test "$(dpkg-query -W -f='${Version}' bubblewrap)" = "0.9.0-1ubuntu0.3"
           test -f "$GITHUB_WORKSPACE/MANIFEST.in"
           work="$(mktemp -d "$RUNNER_TEMP/package-probe.XXXXXX")"
           bwrap --ro-bind / / --dev /dev --bind "$work" "$work" \
@@ -336,7 +401,7 @@ jobs:
 
   vm-matrix:
     name: VM matrix shard (${{ matrix.lane }})
-    if: vars.MOJOBPF_VM_RUNNER == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.guest_commit == github.sha && vars.MOJOBPF_VM_RUNNER == 'true'
     runs-on: [self-hosted, linux, x64, mojobpf-vm]
     needs: [compiler, package]
     strategy:
@@ -425,7 +490,7 @@ jobs:
 
   vm-merge:
     name: merge the matrix boards
-    if: vars.MOJOBPF_VM_RUNNER == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.guest_commit == github.sha && vars.MOJOBPF_VM_RUNNER == 'true'
     runs-on: ubuntu-24.04
     needs: vm-matrix
     steps:
@@ -463,40 +528,54 @@ jobs:
     runs-on: ubuntu-24.04
     if: always()
     needs: [unit, compiler, package, vm-matrix, vm-merge]
+    env:
+      GUEST_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.guest_commit != '' }}
     steps:
       - name: report which jobs ran
-        # Every needed result asserts explicitly: a downstream
-        # failure must never hide behind a green unit run, and a
-        # downstream skip counts only with the VM gate off (a
-        # needs-failure skip with the variable on is a failure).
-        # The provisioning hint prints only for gate-off skips.
-        # Gate-off skips render as NOT RUN (neutral) in the job
-        # summary: the commit status stays green for branch
-        # protection, but the summary never claims executed lanes.
+        # A requested board must actually run. Conflicting or absent
+        # guest inputs never fall back to a hosted-only pass.
         run: |
           echo "unit=${{ needs.unit.result }} compiler=${{ needs.compiler.result }} package=${{ needs.package.result }} vm-matrix=${{ needs.vm-matrix.result }} vm-merge=${{ needs.vm-merge.result }}"
           fail=0
-          # Both hosted lanes are mandatory, even without VM access.
+          # All three hosted lanes are mandatory, even without VM access.
           if [ "${{ needs.unit.result }}" != "success" ]; then
+            fail=1
+          fi
+          if [ "${{ needs.compiler.result }}" != "success" ]; then
             fail=1
           fi
           if [ "${{ needs.package.result }}" != "success" ]; then
             fail=1
           fi
-          all_vm_skipped=1
-          for result in "${{ needs.compiler.result }}" "${{ needs.vm-matrix.result }}" "${{ needs.vm-merge.result }}"; do
+          # Shards and board must agree. Neither half of a partial
+          # validation can count as a run or an intentional omission.
+          if [ "${{ needs.vm-matrix.result }}" != "${{ needs.vm-merge.result }}" ]; then
+            fail=1
+          fi
+          all_vm_skipped=0
+          for result in "${{ needs.vm-matrix.result }}" "${{ needs.vm-merge.result }}"; do
             case "$result" in
-              success) all_vm_skipped=0 ;;
+              success)
+                if [ "$GUEST_REQUESTED" != "true" ]; then
+                  fail=1
+                fi
+                ;;
               skipped)
-                if [ "${{ vars.MOJOBPF_VM_RUNNER }}" = "true" ]; then
+                if [ "$GUEST_REQUESTED" = "true" ]; then
                   fail=1
                 fi
                 ;;
               *) fail=1 ;;
             esac
           done
+          if [ "${{ needs.vm-matrix.result }}" = "skipped" ] && [ "${{ needs.vm-merge.result }}" = "skipped" ]; then
+            all_vm_skipped=1
+          fi
           {
             echo "## VM matrix status"
+            echo ""
+            echo "Selected commit: $HOST_REVISION"
+            echo "Event commit: $GITHUB_SHA"
             echo ""
             echo "unit: ${{ needs.unit.result }}"
             echo "compiler: ${{ needs.compiler.result }}"
@@ -504,16 +583,20 @@ jobs:
             echo "vm-matrix: ${{ needs.vm-matrix.result }}"
             echo "vm-merge: ${{ needs.vm-merge.result }}"
             echo ""
+            if [ "$all_vm_skipped" = "1" ]; then
+              echo "Guest matrix: NOT RUN"
+              echo "- KVM (5 lanes): NOT RUN"
+              echo "- TCG (v6.12): NOT RUN"
+              if [ "$GUEST_REQUESTED" = "true" ]; then
+                echo "Requested board unavailable. Check the branch SHA, provisioning and host results."
+              fi
+            fi
             if [ "$fail" = "0" ] && [ "$all_vm_skipped" = "1" ]; then
-              echo "compiler/VM: NOT RUN (qualified runner not provisioned)"
               echo ""
-              echo "Only the unit and package lanes ran. This is not compiler or guest qualification."
+              echo "Unit, compiler and package checks passed. This is not release qualification."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$fail" != "0" ]; then
             echo "CI failed: see the job results above"
             exit 1
-          fi
-          if [ "${{ needs.vm-matrix.result }}" = "skipped" ] && [ "${{ vars.MOJOBPF_VM_RUNNER }}" != "true" ]; then
-            echo "VM jobs skipped: a qualified environment is required for the pinned guest lanes."
           fi
