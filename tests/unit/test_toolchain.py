@@ -751,6 +751,59 @@ def test_launcher_exec_target_recorded():
     assert mojo.exec_sha256 != mojo.sha256, mojo
 
 
+def _run_install_recipe(work, bindir):
+    """Run the published local-lock recipe with only fixture tools."""
+    root = os.path.dirname(REPO_LOCKFILE)
+    guide = os.path.join(root, "docs", "install.md")
+    with open(guide, encoding="utf-8") as handle:
+        section = handle.read().split("## Lockfile for your machine\n", 1)[1]
+    script = section.split("python3 - <<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
+    env = {"PATH": bindir, "PYTHONPATH": os.path.join(root, "src")}
+    return subprocess.run(
+        [sys.executable, "-B", "-"], input=script, text=True, cwd=work,
+        env=env, capture_output=True, timeout=30,
+    )
+
+
+def test_install_recipe_pins_launcher_and_packaged_adapter():
+    bindir, real = write_launcher_bindir("exec")
+    with tempfile.TemporaryDirectory() as work:
+        result = _run_install_recipe(work, bindir)
+        assert result.returncode == 0, result.stderr
+        path = os.path.join(work, "toolchains.local.lock.json")
+        tools, diagnostics = admit_tools(
+            lockfile_path=path, search_paths=(bindir,)
+        )
+        assert not diagnostics, diagnostics
+        assert tools["mojo"].exec_sha256 == sha256_of(real)
+        findings = []
+        adapter, trust = admit_adapter(default_adapter_path(), path, findings)
+        assert adapter is not None and trust == "default", findings
+
+
+def test_install_recipe_explains_missing_tool_without_writing_lock():
+    bindir, _ = write_tool_bindir(missing=("bpftool",))
+    with tempfile.TemporaryDirectory() as work:
+        result = _run_install_recipe(work, bindir)
+        assert result.returncode != 0
+        assert "bpftool" in result.stderr, result.stderr
+        assert "Traceback" not in result.stderr, result.stderr
+        assert not os.path.exists(os.path.join(work, "toolchains.local.lock.json"))
+
+
+def test_install_recipe_preserves_existing_local_lock():
+    bindir, _ = write_tool_bindir()
+    with tempfile.TemporaryDirectory() as work:
+        path = os.path.join(work, "toolchains.local.lock.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("my pins\n")
+        result = _run_install_recipe(work, bindir)
+        assert result.returncode != 0
+        assert "toolchains.local.lock.json" in result.stderr, result.stderr
+        with open(path, encoding="utf-8") as handle:
+            assert handle.read() == "my pins\n"
+
+
 def test_launcher_without_unique_exec_resolves_none():
     bindir, _real = write_launcher_bindir("ambiguous")
     report = probe_toolchain(ToolchainConfig(search_paths=(bindir,)))

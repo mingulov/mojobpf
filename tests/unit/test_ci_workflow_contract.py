@@ -179,6 +179,31 @@ def test_unknown_file_and_node_cannot_disappear(lanes):
         lanes.validate_ownership(['tests/unit/test_known.py'], ['tests/packaging/test_new.py::test_a'], owners)
 
 
+def test_inventory_distinguishes_build_venvs_from_project_tests(lanes, tmp_path, monkeypatch):
+    # A fresh venv can include tests from pip itself. They have no
+    # lane owner, but a directory merely named build isn't a venv.
+    known = 'tests/unit/test_known.py'
+    monkeypatch.setattr(lanes, 'ROOT', tmp_path)
+    monkeypatch.setattr(lanes, 'OWNERS', {'unit': (known,)})
+    monkeypatch.setattr(lanes, 'collect', lambda modules: [])
+    monkeypatch.setattr(lanes, 'matrix_suites', lambda: [])
+    (tmp_path / known).parent.mkdir(parents=True)
+    (tmp_path / known).touch()
+    env = tmp_path / 'build' / 'install-env'
+    vendored = env / 'lib' / 'site-packages' / 'pip' / 'test_vendor.py'
+    vendored.parent.mkdir(parents=True)
+    vendored.touch()
+    with pytest.raises(ValueError, match='unowned test file'):
+        lanes.inventory()
+    (env / 'pyvenv.cfg').touch()
+    assert lanes.inventory()['files'] == {known: 'unit'}
+    unexpected = tmp_path / 'tests' / 'build' / 'test_new.py'
+    unexpected.parent.mkdir()
+    unexpected.touch()
+    with pytest.raises(ValueError, match='unowned test file: tests/build/test_new.py'):
+        lanes.inventory()
+
+
 def test_duplicate_file_and_collected_node_are_rejected(lanes):
     name = 'tests/unit/test_known.py'
     with pytest.raises(ValueError, match='duplicate'):

@@ -3,11 +3,11 @@
 # XDP counter example
 
 `counter.mojo` is a Mojo-authored XDP program that counts
-invocations: on every execution it adds one to entry 0 of the
-single-entry array map and returns `2` (`XDP_PASS`). On a lookup
-miss it returns `2` without touching the map. With the value
-initialized to N by userspace, K sequential invocations observe
-exactly N + K.
+invocations in entry 0 of a single-entry array map. Every path
+returns `2` (`XDP_PASS`), even if lookup or update fails.
+Starting at N, K sequential invocations with successful map operations
+give N + K unless the 64-bit counter wraps. The read-modify-write is
+not atomic; concurrent invocations can lose increments.
 
 `counter_mutated.mojo` returns `1` instead of `2` (same counting,
 different action) and `counter_slot_mutated.mojo` adds two per
@@ -16,17 +16,63 @@ for behavior-change proofs.
 
 ## Build
 
-From the repository root, with the installed `mojobpf`
-tool and a lockfile for your machine (see
-[installation](../../docs/install.md#lockfile-for-your-machine)):
+From the source root, follow the [installation steps](../../docs/install.md#build-the-bundled-counter)
+to activate the installed CLI, build the lowerer and select a lock.
+Keep the same shell. The commands below use the `lock` variable you just
+checked with `mojobpf doctor --strict`. If you already built the bundled
+counter, use that output and continue to the optional inspection below.
 
 ```bash
 mojobpf build --manifest examples/xdp_counter/mojobpf.toml --out-dir out \
-    --lockfile <your-lockfile>
+    --lockfile "$lock" &&
 mojobpf inspect --object out/xdp_counter.bpf.o \
     --source-license "Apache-2.0 WITH LLVM-exception" \
     --kernel-license "Apache-2.0 WITH LLVM-exception"
 ```
+
+Look for `ok`, `xdp_entry`, and the `.maps` and `.BTF` sections.
+
+## Optional: inspect it from Mojo
+
+The [user-space consumer](host/inspect_counter.mojo) uses
+[libbpf-mojo 0.2.2](https://github.com/mingulov/libbpf-mojo/releases/tag/v0.2.2)
+to open the ELF and read program metadata. It never loads a program or
+attaches to an interface. The compiler does not depend on the bridge.
+
+On x86-64-v2 Linux with glibc 2.38+, libelf, zlib and the same Mojo 1.2.0
+environment, download `libbpf-mojo-0.2.2.tar.gz` from that release to
+the source root. The following digest is the one in its `SHA256SUMS.txt`.
+If using the original 1.0.2 tag, also save the linked consumer from this
+guide as `examples/xdp_counter/host/inspect_counter.mojo` first. The
+consumer is a separate host program, not another XDP entry point.
+
+```bash
+set -euo pipefail
+archive=libbpf-mojo-0.2.2.tar.gz
+digest=8a82c5ac9a8fdde1483980d7c04984bb6a553c64becef7c74fb8bcae79715394
+printf '%s  %s\n' "$digest" "$archive" | sha256sum --check -
+mkdir -p build
+work=$(mktemp -d "$PWD/build/bridge.XXXXXX")
+tar -xzf "$archive" -C "$work" libbpf-mojo-0.2.2/mojo libbpf-mojo-0.2.2/lib
+sdk="$work/libbpf-mojo-0.2.2"
+mojo build --target-cpu x86-64-v2 -I "$sdk/mojo" \
+    examples/xdp_counter/host/inspect_counter.mojo -o "$work/inspect_counter"
+LD_LIBRARY_PATH="$sdk/lib" LMB_NATIVE_LIB="$sdk/lib/libbpf_mojo.so.1" \
+    "$work/inspect_counter" out/xdp_counter.bpf.o
+```
+
+```text
+xdp_entry: type=6 instructions=22
+```
+
+The program view holds its own reference, so the consumer can release
+the original object before calling `view.info()`. Type 6 is XDP. The
+22 eight-byte instruction slots in this build encode 20 operations;
+two require a second slot. This pre-load count is not a packet count
+or a performance measurement. A missing input returns 2. Parsing or
+lookup errors return 3 with the bridge error domain and code. Exit 4
+means `xdp_entry` was found but its metadata did not describe a
+nonempty XDP program.
 
 ## Scope
 
