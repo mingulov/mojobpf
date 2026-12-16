@@ -189,6 +189,91 @@ def test_install_sealed_is_sealed_before_any_pathname():
     assert observed["fdlink"].endswith(" (deleted)"), observed
 
 
+@pytest.mark.parametrize("seal", [0o444, 0o555])
+def test_install_sealed_links_the_held_reader(tmp_path, monkeypatch, seal):
+    real_link = os.link
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    seen = []
+
+    def link(source, name, *, src_dir_fd, dst_dir_fd, follow_symlinks):
+        assert name == "fixture" and dst_dir_fd == directory
+        assert os.listdir(directory) == []
+        assert source.isdigit() and follow_symlinks
+        assert not os.get_inheritable(src_dir_fd)
+        fd = int(source)
+        held = os.fstat(fd)
+        assert held.st_nlink == 0 and held.st_mode & 0o777 == seal
+        assert fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+        assert fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK
+        assert os.path.samestat(held, os.stat(source, dir_fd=src_dir_fd))
+        seen.append((held.st_dev, held.st_ino))
+        return real_link(
+            source, name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
+
+    monkeypatch.setattr(os, "link", link)
+    try:
+        _, snap = sealed_fs.install_sealed(directory, "fixture", b"fixture", seal)
+    finally:
+        os.close(directory)
+    assert seen == [snap[:2]]
+    assert (tmp_path / "fixture").read_bytes() == b"fixture"
+
+
+def test_install_sealed_checks_source_before_link(tmp_path, monkeypatch):
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    real_stat = os.stat
+
+    def stat(name, *args, **kwargs):
+        if isinstance(name, str) and name.isdigit() and "dir_fd" in kwargs:
+            return os.fstat(directory)
+        return real_stat(name, *args, **kwargs)
+
+    def unexpected_link(*args, **kwargs):
+        pytest.fail("publication before descriptor identity check")
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "link", unexpected_link)
+    try:
+        with pytest.raises(AssertionError, match="before publication"):
+            sealed_fs.install_sealed(directory, "fixture", b"fixture", 0o444)
+    finally:
+        os.close(directory)
+    assert not (tmp_path / "fixture").exists()
+
+
+@pytest.mark.parametrize("error", [errno.ENOENT, errno.EPERM, errno.ENOSPC, None])
+def test_install_sealed_reports_one_link_attempt(tmp_path, monkeypatch, error):
+    real_link, real_close = os.link, os.close
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    attempted, closed = [], []
+
+    def link(*args, **kwargs):
+        attempted.append(kwargs["src_dir_fd"])
+        if error is not None:
+            raise OSError(error, "synthetic link error")
+        return real_link(*args, **kwargs)
+
+    def close(fd):
+        real_close(fd)
+        if attempted == [fd] and not closed:
+            closed.append(fd)
+            raise OSError(errno.EIO, "synthetic cleanup error")
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "close", close)
+    try:
+        with pytest.raises(OSError) as exc:
+            sealed_fs.install_sealed(directory, "fixture", b"fixture", 0o444)
+    finally:
+        real_close(directory)
+    assert len(attempted) == 1 and closed == attempted
+    assert exc.value.errno == (error or errno.EIO)
+    if error is not None:
+        assert not (tmp_path / "fixture").exists()
+
+
 def test_install_sealed_refuses_inode_mismatch_after_link():
     # A1M4-1: a hard link to byte-identical, already-mapped
     # backing substituted between link and verify passes a byte
