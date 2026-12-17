@@ -31,7 +31,7 @@ jobs:
             local rc=$?
             {
               echo '## Experimental GitHub-hosted KVM capability (not qualification)'
-              printf 'commit=%s image=%s image_version=%s\n\n' "$GITHUB_SHA" "$${ImageOS:-unknown}" "$${ImageVersion:-unknown}"
+              printf 'commit=%s image=%s image_version=%s\n\n' "$GITHUB_SHA" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
               test ! -f receipt || cat receipt
               printf '\nresult=%s exit=%s\n' "$status" "$rc"
             } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -47,14 +47,20 @@ jobs:
             exit 2
           fi
           stat -c 'kvm.device=%F mode=%a owner=%U group=%G hex_major_minor=%t:%T' /dev/kvm >> receipt
-          as_kvm=()
+          as_kvm=(/usr/bin/setpriv --no-new-privs --)
           if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
             status=kvm-device-inaccessible
-            # This runner grants ephemeral sudo. Keep the runner UID; select
-            # only the existing device-owning group for these two commands.
-            # Do not change the device, kernel, or group membership.
+            # GitHub's documented root sudo works for standard hosted jobs.
+            # Use only the system setpriv binary before dropping to this
+            # runner UID and the existing device GID. No host files, ACLs,
+            # memberships or kernel configuration are changed.
             test "$(stat -c %G /dev/kvm)" = kvm
-            as_kvm=(sudo -n -u "#$(id -u)" -g kvm --)
+            runner_uid="$(id -u)"
+            kvm_gid="$(stat -c %g /dev/kvm)"
+            test "$runner_uid" -gt 0 && test "$kvm_gid" -gt 0
+            as_kvm=(/usr/bin/sudo -n /usr/bin/setpriv
+              "--reuid=$runner_uid" "--regid=$kvm_gid" --clear-groups
+              --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)
           fi
           cat > api.c <<'EOF'
           #include <fcntl.h>
@@ -146,8 +152,12 @@ jobs:
           import subprocess
           import time
 
-          if os.geteuid() == 0:
-              raise SystemExit("refusing root QEMU")
+          state = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+          if 0 in os.getresuid() or state["NoNewPrivs"].strip() != "1":
+              raise SystemExit("refusing privileged QEMU")
+          if any(int(state[key], 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb")):
+              raise SystemExit("refusing capabilities in QEMU process")
+          print(f"qemu.uid={os.geteuid()} qemu.gid={os.getegid()} qemu.no_new_privs=1", flush=True)
           command = [
               "/usr/bin/qemu-system-x86_64", "-no-user-config", "-nodefaults",
               "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", "1", "-m", "192",
