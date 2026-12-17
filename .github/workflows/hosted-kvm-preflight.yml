@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Disposable capability probe, not release qualification. Never merge to main.
+name: Hosted KVM preflight
+"on":
+  push:
+    branches: [experiment/hosted-kvm-preflight]
+    paths: [.github/workflows/hosted-kvm-preflight.yml]
+permissions: {}
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'mingulov/mojobpf' &&
+      github.event_name == 'push' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref == 'refs/heads/experiment/hosted-kvm-preflight' &&
+      github.event.after == github.sha &&
+      !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Prove one isolated, hardware-accelerated guest boots
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          status=probe-failed
+          work="$(mktemp -d "$RUNNER_TEMP/hosted-kvm.XXXXXX")"
+          cd "$work"
+          finish() {
+            local rc=$?
+            {
+              echo '## Experimental GitHub-hosted KVM capability (not qualification)'
+              printf 'commit=%s image=%s image_version=%s\n\n' "$GITHUB_SHA" "$${ImageOS:-unknown}" "$${ImageVersion:-unknown}"
+              test ! -f receipt || cat receipt
+              printf '\nresult=%s exit=%s\n' "$status" "$rc"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ "$rc" != 0 && -f serial.log ]]; then tail -n 40 serial.log; fi
+          }
+          trap finish EXIT
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          uname -r | sed 's/^/host.kernel=/' >> receipt
+          printf 'host.vcpus=%s host.memory_kib=%s\n' "$(nproc)" "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" >> receipt
+          if [[ ! -c /dev/kvm ]]; then
+            status=kvm-device-absent
+            exit 2
+          fi
+          stat -c 'kvm.device=%F mode=%a owner=%U group=%G hex_major_minor=%t:%T' /dev/kvm >> receipt
+          as_kvm=()
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            status=kvm-device-inaccessible
+            # This runner grants ephemeral sudo. Keep the runner UID; select
+            # only the existing device-owning group for these two commands.
+            # Do not change the device, kernel, or group membership.
+            test "$(stat -c %G /dev/kvm)" = kvm
+            as_kvm=(sudo -n -u "#$(id -u)" -g kvm --)
+          fi
+          cat > api.c <<'EOF'
+          #include <fcntl.h>
+          #include <linux/kvm.h>
+          #include <stdio.h>
+          #include <sys/ioctl.h>
+          #include <unistd.h>
+          int main(void) {
+              if (geteuid() == 0) return 1;
+              int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+              if (fd < 0) { perror("open /dev/kvm"); return 2; }
+              int version = ioctl(fd, KVM_GET_API_VERSION, 0);
+              if (version < 0) { perror("KVM_GET_API_VERSION"); return 3; }
+              if (version != 12) { fprintf(stderr, "KVM API %d, expected 12\n", version); return 3; }
+              int vm = ioctl(fd, KVM_CREATE_VM, 0);
+              if (vm < 0) { perror("KVM_CREATE_VM"); return 4; }
+              printf("kvm.api=%d vm_create=ok probe_uid=%ld probe_gid=%ld\n",
+                     version, (long)geteuid(), (long)getegid());
+              close(vm);
+              close(fd);
+              return 0;
+          }
+          EOF
+          cc -Wall -Wextra -Werror -O2 api.c -o api
+          status=kvm-api-unavailable
+          "${as_kvm[@]}" "$work/api" >> receipt
+
+          status=fixture-provision-failed
+          # Only official signature-checked Noble packages; no repository code
+          # or guest binary is run with sudo. QEMU version is pinned on purpose.
+          qemu_pkg='1:8.2.2+ds-0ubuntu1.18'
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y --no-install-recommends \
+            "qemu-system-x86=$qemu_pkg" libarchive-tools
+          test "$(dpkg-query -W -f='${Version}' qemu-system-x86)" = "$qemu_pkg"
+          /usr/bin/qemu-system-x86_64 --version | sed -n '1s/^/qemu.version=/p' >> receipt
+          printf 'qemu.package=%s\n' "$qemu_pkg" >> receipt
+
+          # Identical separately published SHA256 on the Alpine CDN and dl-4.
+          # The verified ISO is never booted: extract only its kernel.
+          iso='alpine-virt-3.25.1-x86_64.iso'
+          iso_sha='898a1dbca84095f8d154feb34c190d2e7d0c158057bf4013b41b666212d57352'
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 60 --max-filesize 90000000 \
+            "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/$iso" -o "$iso"
+          printf '%s  %s\n' "$iso_sha" "$iso" | sha256sum --strict -c -
+          bsdtar -xOf "$iso" boot/vmlinuz-virt > vmlinuz
+          printf '%s  %s\n' 'e0d2b6564c86a6979191387635e362b980ae948046dc0e4c85112064245adea2' vmlinuz | sha256sum --strict -c -
+          printf 'guest.iso.sha256=%s\n' "$iso_sha" >> receipt
+
+          cat > init.c <<'EOF'
+          #include <stdio.h>
+          #include <sys/reboot.h>
+          #include <sys/utsname.h>
+          #include <unistd.h>
+          int main(void) {
+              struct utsname kernel;
+              if (getpid() != 1 || uname(&kernel) != 0) return 1;
+              if (dprintf(STDOUT_FILENO, "MOJOBPF_KVM_BOOT_OK guest_kernel=%s\n", kernel.release) <= 0) return 1;
+              return reboot(RB_POWER_OFF) == 0 ? 0 : 1;
+          }
+          EOF
+          cc -Wall -Wextra -Werror -O2 -static init.c -o init
+          /usr/bin/python3 -I - <<'PY'
+          # Generate newc without mknod or privileged host filesystem changes.
+          from pathlib import Path
+          import stat
+          def item(i, name, mode=0, content=b"", major=0, minor=0):
+              name = name.encode("ascii") + b"\0"
+              fields = (i, mode, 0, 0, 1, 0, len(content), 0, 0,
+                        major, minor, len(name), 0)
+              header = b"070701" + b"".join(f"{n:08x}".encode() for n in fields) + name
+              return header + b"\0" * (-len(header) % 4) + content + b"\0" * (-len(content) % 4)
+          Path("initrd").write_bytes(b"".join((
+              item(1, "dev", stat.S_IFDIR | 0o755),
+              item(2, "dev/console", stat.S_IFCHR | 0o600, major=5, minor=1),
+              item(3, "init", stat.S_IFREG | 0o755, Path("init").read_bytes()),
+              item(4, "TRAILER!!!"),
+          )))
+          PY
+          sha256sum vmlinuz initrd >> receipt
+
+          cat > boot.py <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import socket
+          import subprocess
+          import time
+
+          if os.geteuid() == 0:
+              raise SystemExit("refusing root QEMU")
+          command = [
+              "/usr/bin/qemu-system-x86_64", "-no-user-config", "-nodefaults",
+              "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", "1", "-m", "192",
+              "-nic", "none", "-display", "none", "-monitor", "none",
+              "-qmp", "unix:qmp.sock,server=on,wait=off", "-S", "-no-reboot",
+              "-serial", "file:serial.log", "-kernel", "vmlinuz", "-initrd", "initrd",
+              "-append", "console=ttyS0,115200 rdinit=/init panic=1 quiet",
+              "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+          ]
+          started = time.monotonic()
+          process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                     env={"HOME": os.getcwd(), "PATH": "/usr/bin:/bin", "LANG": "C"})
+          try:
+              with socket.socket(socket.AF_UNIX) as sock:
+                  sock.settimeout(4)
+                  for _ in range(60):
+                      try:
+                          sock.connect("qmp.sock")
+                          break
+                      except (FileNotFoundError, ConnectionRefusedError):
+                          if process.poll() is not None:
+                              raise RuntimeError(f"QEMU exited during startup: {process.returncode}")
+                          time.sleep(.05)
+                  else:
+                      raise RuntimeError("QMP socket was not ready")
+                  with sock.makefile("rwb") as stream:
+                      if "QMP" not in json.loads(stream.readline()):
+                          raise RuntimeError("unexpected QMP greeting")
+                      def request(command):
+                          stream.write(json.dumps({"execute": command}).encode() + b"\n")
+                          stream.flush()
+                          for _ in range(8):
+                              reply = json.loads(stream.readline())
+                              if "event" not in reply:
+                                  break
+                          return reply["return"]
+                      request("qmp_capabilities")
+                      mode = request("query-kvm")
+                      if mode != {"present": True, "enabled": True}:
+                          raise RuntimeError(f"hardware KVM not enabled: {mode}")
+                      print("qmp.kvm.present=true qmp.kvm.enabled=true", flush=True)
+                      request("cont")
+              if process.wait(timeout=45) != 0:
+                  raise RuntimeError(f"guest did not power off cleanly: {process.returncode}")
+              rows = re.findall(rb"^MOJOBPF_KVM_BOOT_OK guest_kernel=([0-9A-Za-z._+-]+)\r?$",
+                                Path("serial.log").read_bytes(), flags=re.MULTILINE)
+              if len(rows) != 1:
+                  raise RuntimeError("missing or duplicate guest readiness marker")
+              print(f"guest_kernel={rows[0].decode('ascii')} qemu.elapsed_ms={int(1000 * (time.monotonic()-started))}")
+          finally:
+              if process.poll() is None:
+                  process.kill()
+                  process.wait(timeout=3)
+          PY
+          status=guest-boot-failed
+          timeout 70 "${as_kvm[@]}" /usr/bin/python3 -I "$work/boot.py" >> receipt
+          status=kvm-guest-booted
