@@ -47,6 +47,7 @@ OWNERS = {
         'tests/unit/test_matrix_runner.py',
         'tests/unit/test_mirror_sync.py',
         'tests/unit/test_release_attestation.py',
+        'tests/unit/test_release_qualification.py',
         'tests/unit/test_process_guardian.py',
         'tests/unit/test_safeio.py',
         'tests/unit/test_schema_conformance.py',
