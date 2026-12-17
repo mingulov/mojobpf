@@ -9,6 +9,7 @@ additionally refuses forbidden or unadmitted tool executions.
 """
 import argparse
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -330,12 +331,67 @@ def required_result(results, lanes):
     return 0
 
 
+# Static names approved for reporting from this synthetic process-lifecycle
+# module only. All other cases are addressable by a hash of their collected
+# ordinal, which never incorporates arbitrary test text or parameter values.
+_LIFECYCLE_MODULE = "tests/unit/test_guest_proc.py"
+_LIFECYCLE_EVENT_LIMIT = 4
+_LIFECYCLE_FUNCTIONS = frozenset({
+    "test_owned_success_passthrough",
+    "test_owned_timeout_kills_tree_and_saves_partial_once",
+    "test_owned_interrupt_during_timeout_drain_still_saves_log",
+    "test_owned_interrupt_reaps_tree_and_propagates",
+    "test_kill_guest_tree_reports_clean_when_reaped",
+    "test_kill_guest_tree_reports_deadline_survivors",
+    "test_census_detects_owned_stray_and_reap_cleans",
+    "test_census_detects_reparented_group_member",
+    "test_reap_zombie_children",
+})
+
+
+def _public_lifecycle_failures(state):
+    """Report only validated phase/ordinal and optional fixed function labels."""
+    rows = state.get('lifecycle_failure_slots')
+    nodes = state.get('nodes')
+    if not isinstance(rows, list) or not isinstance(nodes, list):
+        return []
+    events = []
+    seen = set()
+    for row in rows[:8]:
+        if not isinstance(row, list) or len(row) != 2:
+            continue
+        slot, phase = row
+        if type(slot) is not int or not (0 <= slot < len(nodes)):
+            continue
+        if phase not in ('setup', 'call', 'teardown') or (slot, phase) in seen:
+            continue
+        node = nodes[slot]
+        if not isinstance(node, str):
+            continue
+        module, sep, suffix = node.partition("::")
+        if module != _LIFECYCLE_MODULE or not sep:
+            continue
+        case = hashlib.sha256(f"guest-lifecycle-v1:{slot}".encode("ascii")).hexdigest()[:16]
+        event = {'case': case, 'phase': phase}
+        name = suffix.partition("[")[0]
+        if name in _LIFECYCLE_FUNCTIONS:
+            event['function'] = name
+        events.append(event)
+        seen.add((slot, phase))
+        if len(events) == _LIFECYCLE_EVENT_LIMIT:
+            break
+    return events
+
+
 _PLUGIN_SOURCE = '''
 import json
 import os
 
 STATE = {"nodes": [], "skipped": [], "deselected": [], "passed": 0,
          "failed": 0, "setup_errors": 0, "teardown_errors": 0}
+LIFECYCLE = os.environ.get("LANES_LIFECYCLE_REPORT") == "1"
+if LIFECYCLE:
+    STATE["lifecycle_failure_slots"] = []
 
 
 def pytest_collection_finish(session):
@@ -352,6 +408,14 @@ def pytest_deselected(items):
 
 
 def pytest_runtest_logreport(report):
+    if (LIFECYCLE and report.failed and report.when in ("setup", "call", "teardown")
+            and len(STATE["lifecycle_failure_slots"]) < 8):
+        try:
+            slot = STATE["nodes"].index(report.nodeid)
+        except ValueError:
+            pass
+        else:
+            STATE["lifecycle_failure_slots"].append([slot, report.when])
     if report.failed and report.when in ("setup", "teardown"):
         STATE[report.when + "_errors"] += 1
     if report.when != "call" and not report.skipped:
@@ -387,6 +451,9 @@ def _run_pytest(paths, report_path, workdir, collect_only=False, *, hosted=False
     argv.extend(paths if isinstance(paths, list) else [paths])
     env = dict(os.environ)
     env['LANES_REPORT_PATH'] = str(report_path)
+    env.pop('LANES_LIFECYCLE_REPORT', None)
+    if hosted and not collect_only and paths == [_LIFECYCLE_MODULE]:
+        env['LANES_LIFECYCLE_REPORT'] = '1'
     # This selector is private to the hosted compiler workers. Never
     # inherit it from the shell or expose it to a later ordinary lane.
     env.pop('MOJOBPF_CI_PRODUCER', None)
@@ -485,6 +552,10 @@ def run_tests(paths, report, *, hosted=False):
             'teardown_errors': state['teardown_errors'],
             'pytest_exit': state['proc_returncode'],
         }
+        if hosted and paths == [_LIFECYCLE_MODULE]:
+            events = _public_lifecycle_failures(state)
+            if events:
+                outcome['diagnostics']['lifecycle_failures'] = events
     with open(report, 'w', encoding='utf-8') as handle:
         json.dump(outcome, handle)
     return outcome
