@@ -197,9 +197,20 @@ def test_publish_uses_existing_draft_and_single_owner_review(
                              "skipped": 0, "failed": 0} for lane in release.HOST_LANES}}
     quick = {"schema": "mojobpf-guest-quickstart/v1", "commit": COMMIT,
              "profile_sha256": PROFILE, "runner_environment": "github-hosted",
-             "checks": {mode: {"exit_code": 0, "observed_accelerator": mode,
-                               "packets_observed": 2, "kernel_verified": True}
-                        for mode in ("kvm", "tcg")}}
+             "checks": {
+                 "kvm": {"exit_code": 0, "observed_accelerator": "kvm",
+                         "kernel_verified": True,
+                         "kernel_release": release.QUICKSTART_KERNEL_RELEASE,
+                         "load_verified": True, "unload_verified": True,
+                         "cleanup_verified": True, "packets_observed": 8,
+                         "packet_runs": [
+                             {"repeat": 3, "map": "mojobpf_map0", "value": 3},
+                             {"repeat": 5, "map": "mojobpf_map0", "value": 8}]},
+                 "tcg": {"exit_code": 0, "observed_accelerator": "tcg",
+                         "kernel_verified": True,
+                         "kernel_release": release.QUICKSTART_KERNEL_RELEASE,
+                         "load_verified": True, "unload_verified": True,
+                         "cleanup_verified": True}}}
     qualifications = {"matrix-report.json": good_board(), "host.json": host,
                       "guest-quickstart.json": quick}
     env_seed = {"schema": "mojobpf-release-qualification/v1", "commit": COMMIT,

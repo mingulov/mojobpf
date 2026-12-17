@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import json
+import re
 import stat
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
@@ -105,6 +106,9 @@ def test_stage_exact_flat_assets_and_detect_mutation(tmp_path):
     assert release.checked_assets(VERSION, staged) == [
         staged / name for name in release.asset_names(VERSION)
     ]
+    for line in (staged / "SHA256SUMS").read_bytes().decode("ascii").splitlines():
+        digest, name = line.split("  ")
+        assert re.fullmatch(r"[0-9a-f]{64}", digest) and "/" not in name, line
     manifest = staged / "SHA256SUMS"
     expected = manifest.read_bytes()
     manifest.write_bytes(expected + expected.splitlines(keepends=True)[0])

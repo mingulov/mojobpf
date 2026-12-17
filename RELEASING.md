@@ -131,7 +131,8 @@ Keep the protected qualification ref at the reviewed commit until
 admission and draft verification are complete.
 
 The owner creates the SSH-signed tag and verifies it in a candidate
-checkout (replace `vX.Y.Z` with the reviewed version):
+checkout (replace `vX.Y.Z` with the reviewed version). Signing uses
+SSH (`gpg.format=ssh`) with the owner's key:
 
 ```bash
 git config gpg.format ssh

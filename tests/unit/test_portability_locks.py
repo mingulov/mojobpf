@@ -892,7 +892,7 @@ def _read_release_workflow():
 
 def test_release_verify_steps():
     text = _read_release_workflow()
-    for marker in ("verify the sdist rebuilds the wheel", "write SHA256SUMS"):
+    for marker in ("verify the sdist rebuilds the wheel", "stage the canonical release assets"):
         assert marker in text, "release.yml step: " + marker
     lines = text.splitlines()
 
@@ -902,22 +902,21 @@ def test_release_verify_steps():
     assert _at("verify the sdist rebuilds the wheel") < _at("verify wheel contents"), (
         "sdist proof runs before the contents check"
     )
-    assert "sha256sum" in text and "SHA256SUMS" in text
-    assert "docs/checksums-${{ env.MOJOBPF_RELEASE_VERSION }}.md" in text
-    assert "docs/evidence-${{ env.MOJOBPF_RELEASE_VERSION }}.md" in text
+    assert "ci/release_attestation.py stage" in text, "staged assets come from the checked stager"
+    assert "MOJOBPF_RELEASE_VERSION: ${{ needs.admit.outputs.version }}" in text, (
+        "the build pins the admitted version, never the raw tag"
+    )
     assert text.count("set -euo pipefail") >= 5, "every new run block fails closed"
     assert "generate the SBOM" in text, "release.yml step: generate the SBOM"
-    assert _at("verify the sdist rebuilds the wheel") < _at("generate the SBOM") < _at("write SHA256SUMS"), (
-        "SBOM lands between the sdist proof and the manifest"
+    assert _at("verify the sdist rebuilds the wheel") < _at("generate the SBOM") < _at("stage the canonical release assets"), (
+        "SBOM lands between the sdist proof and the staged manifest"
     )
     assert "ci/release_sbom.py" in text and "cyclonedx" in text
     assert "python3 -m json.tool" in text
-    assert "sha256sum dist/" in text, "manifest paths are root-relative for one-command verify"
-    assert "sha256sum -c" in text
-    assert _at("write SHA256SUMS") < _at("attest the artifacts"), (
-        "the manifest is complete before attestation covers dist/*"
+    assert _at("stage the canonical release assets") < _at("generate SLSA build provenance"), (
+        "the staged set is complete before provenance covers release-assets/*"
     )
-    assert "subject-path: dist/*" in text
+    assert "subject-path: release-assets/*" in text
     derive = "\n".join(lines[_at("derive the version"):_at("provision the pinned build backend")])
     for record in ("checksums", "evidence", "release-notes"):
         assert ('docs/%s-${version}.md" ||' % record) in derive, (
@@ -943,13 +942,12 @@ def _run_release_preflight(root, version):
     text = _read_release_workflow()
     step = text.split("      - name: derive the version from the tag\n", 1)[1]
     step = step.split("      - name:", 1)[0].split("        run: |\n", 1)[1]
-    marker = root / "github-env"
     result = subprocess.run(
         ["bash", "-s"], input=textwrap.dedent(step), text=True, cwd=root,
-        env={**os.environ, "GITHUB_REF_NAME": f"v{version}", "GITHUB_ENV": str(marker)},
+        env={**os.environ, "MOJOBPF_RELEASE_VERSION": version},
         capture_output=True, timeout=30,
     )
-    return result, marker
+    return result
 
 
 def test_release_preflight_refuses_inconsistent_versions():
@@ -962,33 +960,64 @@ def test_release_preflight_refuses_inconsistent_versions():
             path = root / name
             valid = path.read_text()
             path.write_text(valid.replace(version, "9.4.1"))
-            result, marker = _run_release_preflight(root, version)
+            result = _run_release_preflight(root, version)
             assert result.returncode != 0, (name, result.stdout, result.stderr)
             assert name in result.stderr, result.stderr
             assert "9.4.1" in result.stderr and version in result.stderr, result.stderr
-            assert not marker.exists()
             path.write_text(valid)
+
+
+def _release_identity_script(signers_sha):
+    import re
+
+    with open(os.path.join(REPO_ROOT, "ci", "release_attestation.sh"), encoding="utf-8") as handle:
+        text = handle.read()
+    parts = ["set -euo pipefail", "repo=mingulov/mojobpf", f"ownersigners={signers_sha}"]
+    for name in ("fail", "check_sha", "release_context", "release_identity"):
+        match = (
+            re.search(rf"^({name}\(\) \{{.*?\n\}})$", text, re.M | re.S)
+            or re.search(rf"^({name}\(\) \{{.*?\}})$", text, re.M)
+        )
+        assert match, "attestation driver must define " + name
+        parts.append(match.group(1))
+    parts.append("release_identity")
+    return "\n".join(parts) + "\n"
 
 
 def test_release_preflight_refuses_unsigned_tag():
     from pathlib import Path
+    import hashlib
 
     with tempfile.TemporaryDirectory(prefix="release-tag-") as directory:
         root = Path(directory)
         version = _release_preflight_fixture(root)
         def git(*args):
-            subprocess.run(
+            return subprocess.run(
                 ["git", "-c", "user.name=Release Fixture", "-c",
                  "user.email=fixture@localhost.invalid", "-c", "core.hooksPath=/dev/null",
-                 *args], cwd=root, check=True, capture_output=True, timeout=30,
+                 *args], cwd=root, check=True, capture_output=True, timeout=30, text=True,
             )
         git("init", "--quiet")
         git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture")
         git("-c", "tag.gpgsign=false", "tag", "-a", f"v{version}", "-m", "unsigned")
-        result, marker = _run_release_preflight(root, version)
+        head = git("rev-parse", "HEAD").stdout.strip()
+        signers = (Path(REPO_ROOT) / "docs/allowed_signers").read_bytes()
+        (root / "docs/allowed_signers").write_bytes(signers)
+        script = _release_identity_script(hashlib.sha256(signers).hexdigest())
+        result = subprocess.run(
+            ["bash", "-s"], input=script, text=True, cwd=root,
+            env={**os.environ,
+                 "GITHUB_REPOSITORY": "mingulov/mojobpf",
+                 "GITHUB_EVENT_NAME": "push",
+                 "GITHUB_ACTOR": "mingulov",
+                 "GITHUB_TRIGGERING_ACTOR": "mingulov",
+                 "GITHUB_REF": f"refs/tags/v{version}",
+                 "GITHUB_SHA": head,
+                 "REVIEWED_COMMIT": head},
+            capture_output=True, timeout=60,
+        )
         assert result.returncode != 0, (result.stdout, result.stderr)
-        assert "release tag signature" in result.stderr, result.stderr
-        assert not marker.exists()
+        assert "signature" in result.stderr, result.stderr
 
 
 def test_release_sbom_emitter(tmp_path):
