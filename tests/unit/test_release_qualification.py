@@ -82,13 +82,18 @@ def test_actions_are_pinned():
 
 def test_host_lanes_are_canonical():
     text = _text()
-    assert "ci/test_lanes.py --lane unit --guard-tools" in text
+    # All three host jobs provision the identical canonical
+    # .venv so every lane run passes --canonical drift checks.
+    assert text.count("mkdir .venv") == 3
+    assert text.count("setuptools==84.2.1") == 3
+    unit = _job(text, "host-unit")
+    assert ".venv/python/bin/python3 ci/test_lanes.py --lane unit --guard-tools --canonical" in unit
     package = _job(text, "host-package")
     assert "PIP_NO_INDEX: '1'" in package
-    assert "ci/test_lanes.py --lane package" in package
+    assert ".venv/python/bin/python3 ci/test_lanes.py --lane package --canonical" in package
     toolchain = _job(text, "toolchain")
-    assert "ci/test_lanes.py --lane compiler" in toolchain
-    assert "ci/test_lanes.py --lane smoke" in toolchain
+    assert "ci/test_lanes.py --lane compiler --canonical" in toolchain
+    assert "ci/test_lanes.py --lane smoke --canonical" in toolchain
     assert "bash ci/hosted_compiler.sh provision" in toolchain
     assert "bash ci/hosted_compiler.sh install" in toolchain
     # The receipt needs the canonical compiler lane: the
@@ -127,9 +132,20 @@ def test_merge_binds_commit_board_and_profile():
     assert "needs: [admit, host-unit, host-package, toolchain, guest-evidence]" in merge
     assert "--workflow vm-matrix.yml" in merge
     assert '"success"' in merge and "headSha" in merge
-    assert "--name vm-matrix-report" in merge
-    assert "find vm-board -name matrix-report.json" in merge
-    assert "cp ./matrix-report.json qual-set/matrix-report.json" in merge
+    assert '--name "vm-matrix-shard-$lane"' in merge
+    for lane in ("v6.12-kvm", "v6.6-kvm", "v7.0.14-kvm", "v7.2-kvm", "v7.4-rc4-kvm"):
+        assert lane in merge, lane
+    assert "vm-matrix-report" not in merge
+    assert "ci/run_vm_tests.py --merge" in merge
+    assert '"${reports[@]}"' in merge
+    assert "--expect-lanes" in merge and "--expect-suites" in merge
+    assert "assert len(LANES)==5" in merge
+    assert "assert len(SUITES)==28" in merge
+    assert "test -s merge-out/matrix-report.json" in merge
+    assert "cp merge-out/matrix-report.json qual-set/matrix-report.json" in merge
+    # The artifact holds exactly the envelope plus its three
+    # payloads; checksums stay in the log only.
+    assert "SHA256SUMS" not in text
     assert "ci/qualification_producer.py host-json" in merge
     assert "ci/qualification_producer.py quickstart-json" in merge
     assert "ci/qualification_producer.py envelope" in merge
