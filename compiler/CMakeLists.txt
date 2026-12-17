@@ -2,9 +2,32 @@
 cmake_minimum_required(VERSION 3.20)
 project(MojoBPFCompiler LANGUAGES C CXX)
 
-# This reader/API combination is qualified against captured Mojo output.
-# Changing the dependency requires a new producer compatibility check.
-find_package(LLVM 22.1.8 EXACT REQUIRED CONFIG)
+# Pin the release tool identities in the release lock, not in CMake. Never
+# search another prefix when the caller supplied a specific config directory.
+if(NOT DEFINED LLVM_DIR AND DEFINED ENV{LLVM_DIR})
+    set(LLVM_DIR "$ENV{LLVM_DIR}")
+endif()
+if(DEFINED LLVM_DIR)
+    if(NOT EXISTS "${LLVM_DIR}/LLVMConfig.cmake")
+        message(FATAL_ERROR "LLVM_DIR='${LLVM_DIR}' has no LLVMConfig.cmake. Set LLVM_DIR to the output of the intended LLVM 22.1.x llvm-config --cmakedir.")
+    endif()
+    file(REAL_PATH "${LLVM_DIR}" requested_llvm_dir)
+    find_package(LLVM REQUIRED CONFIG PATHS "${requested_llvm_dir}" NO_DEFAULT_PATH)
+    file(REAL_PATH "${LLVM_DIR}" selected_llvm_dir)
+    if(NOT selected_llvm_dir STREQUAL requested_llvm_dir)
+        message(FATAL_ERROR "LLVM_DIR was not honored: ${requested_llvm_dir} != ${selected_llvm_dir}")
+    endif()
+else()
+    find_package(LLVM 22.1 REQUIRED CONFIG)
+endif()
+if(NOT "${LLVM_VERSION_MAJOR}.${LLVM_VERSION_MINOR}" STREQUAL "22.1")
+    message(FATAL_ERROR "LLVM_DIR='${LLVM_DIR}' selects LLVM ${LLVM_PACKAGE_VERSION}; this lowerer requires 22.1.x. Select the intended llvm-config --cmakedir.")
+endif()
+if(NOT "BPF" IN_LIST LLVM_TARGETS_TO_BUILD)
+    message(FATAL_ERROR "LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR} has no BPF target. Select a BPF-enabled build with LLVM_DIR.")
+endif()
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/mojobpf-llvm.txt"
+     CONTENT "${LLVM_PACKAGE_VERSION}\n${LLVM_DIR}\n${LLVM_TOOLS_BINARY_DIR}\n$<TARGET_FILE:LLVM>\n${LLVM_INCLUDE_DIRS}\n")
 
 add_library(mojobpf-compiler STATIC lib/TargetModel.cpp lib/Audit.cpp
     lib/HelperLowering.cpp lib/MapMetadata.cpp lib/IsaLowering.cpp)

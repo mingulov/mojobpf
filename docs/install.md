@@ -367,6 +367,37 @@ informational: it can exit 0 with missing tools. The strict check
 only gates tools and their pins. Use `mojobpf check --manifest mojobpf.toml
 --lockfile "$lock"` to compile without keeping the outputs.
 
+### Portable source build
+
+The source archive includes a separate frozen Pixi environment for a
+first counter build. Start in its extracted root and run
+`sh quickstart/counter`. The wheel still supplies only the Python
+driver, adapter and Mojo SDK; the frozen environment supplies the
+compilers, Linux sysroot, development headers, linker and archiver.
+The host needs a POSIX shell and [Pixi](https://pixi.sh/latest/installation/),
+not Git, Python, a virtual environment, or a compiler. Target: x86-64
+Linux with glibc (the solver targets glibc 2.28+, kernel 4.18+).
+Those numbers describe the package resolution, not a qualification of
+every kernel, CPU or distribution. Initial download needs network and
+writable space for the Pixi cache, local environment and native build.
+
+The default selects LLVM 22.1.8; `MOJOBPF_QUICKSTART_ENV=llvm7` selects
+the separate 22.1.7 lock resolution. The selected CMake package, C++
+headers, shared library loaded by the lowerer, llvm-config, opt and
+BPF-enabled llc must agree. Set `LLVM_DIR` only if deliberately supplying
+another coherent LLVM 22.1.x install. The release identity checks do not
+change. A successful developer build and clean ELF inspection are not a
+kernel verifier result or a release qualification.
+
+| What failed? | What to do |
+|---|---|
+| `pixi` missing | Install Pixi for Linux, reopen the shell if needed, and run `sh quickstart/counter`. |
+| Unsupported platform | Use x86-64 glibc Linux. The environment is not solved for macOS, arm64 or musl. |
+| Download failed | Restore access to the locked Modular and conda-forge channels. Rerun the same command; no system package changes are needed. |
+| Wrong LLVM or missing BPF backend | `unset LLVM_DIR` and rerun `sh quickstart/counter` to select the frozen LLVM. Do not copy individual tools between installations. |
+| No network after the first build | Run `PIXI_OFFLINE=true sh quickstart/counter` with the original project environment and cache intact. |
+| Mojo source error | Fix the reported source location and rerun. Older good artifacts may still exist; require a successful exit before using them. |
+
 **Compiler-only local lock.** A separate schema-1 local lock may set
 `"purpose": "compile-only"` and leave `bpftool` out of its `tools` table.
 With that lock, `check` and `build` admit the pinned Mojo frontend, LLVM
