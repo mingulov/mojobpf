@@ -496,8 +496,8 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
             )
         )
     else:
-        document, lockfile_status, lock_diags = _load_lock(
-            config.lockfile_path
+        document, lockfile_status, lock_diags = load_toolchain_lock(
+            config.lockfile_path, entire_document=True
         )
         tools_table = document["tools"] if document is not None else None
         lock_diagnostics.extend(lock_diags)
@@ -1012,7 +1012,7 @@ def _pins_from_entry(lock_entry: dict) -> ExecutionPins:
 
 
 def load_toolchain_lock(
-    lockfile_path: str,
+    lockfile_path: str, *, entire_document: bool = False,
 ) -> tuple[dict | None, str, tuple[Diagnostic, ...]]:
     """Load a toolchain lockfile's tools table (no probing).
 
@@ -1021,14 +1021,9 @@ def load_toolchain_lock(
     or ``LOCKFILE_UNSUPPORTED_VERSION`` on load failure, else
     ``LOCKFILE_MATCHED`` as a neutral "loaded" marker (callers
     compute the real match verdict per tool). Lockfile entries for
-    tools outside the gated set stay informational.
+    tools outside the gated set stay informational. Requesting the entire
+    document binds the purpose and the tool pins to the same capped read.
     """
-    doc, status, diagnostics = _load_lock(lockfile_path)
-    return doc["tools"] if doc is not None else None, status, diagnostics
-
-
-def _load_lock(lockfile_path: str) -> tuple[dict | None, str, tuple[Diagnostic, ...]]:
-    """Read the purpose and the tool pins from one validated document."""
     diagnostics: list[Diagnostic] = []
     try:
         raw = read_capped(
@@ -1088,7 +1083,7 @@ def _load_lock(lockfile_path: str) -> tuple[dict | None, str, tuple[Diagnostic, 
             )
         )
         return None, LOCKFILE_UNREADABLE, tuple(diagnostics)
-    return data, LOCKFILE_MATCHED, tuple(diagnostics)
+    return data if entire_document else entries, LOCKFILE_MATCHED, tuple(diagnostics)
 
 
 def _parse_lock_document(raw: str) -> dict:
@@ -1324,7 +1319,7 @@ def admit_tools(
             )
         )
         return {}, tuple(diagnostics)
-    document, _status, lock_diags = _load_lock(lockfile_path)
+    document, _status, lock_diags = load_toolchain_lock(lockfile_path, entire_document=True)
     if document is None:
         diagnostics.extend(lock_diags)
         return {}, tuple(diagnostics)

@@ -12,7 +12,11 @@ proof-table row). The installed build driver retains its existing
 route. Kernel/verifier, runtime and installed-consumer qualification
 are separate requirements.
 
-Build with CMake 3.20+, C++17 and the exact LLVM 22.1.8 development package.
+The release route uses CMake 3.20+, C++17 and the exact LLVM 22.1.8
+development package. The separate [developer build](install.md#portable-source-build)
+can use another BPF-enabled LLVM 22.1.x patch. If supplied, `LLVM_DIR`
+must name the requested package configuration; an invalid selection is an
+error, not permission to search for another installation.
 Python 3.11+ and pytest are required for tests; genuine captures and native
 controls also need the admitted Mojo 1.2.0 compiler environment and Clang
 22.1.8. The frozen executable, stdlib and dynamic closure identities are

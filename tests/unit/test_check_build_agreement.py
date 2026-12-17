@@ -158,6 +158,29 @@ def test_compile_only_lock_ignores_only_an_unpinned_loader(tmp_path):
         record["tools"]["bpftool"] = {"version": "bad", "sha256": "0" * 64}
 
 
+def test_portable_bootstrap_does_not_repin_a_changed_compiler(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    import pytest
+
+    script = Path(__file__).resolve().parents[2] / "quickstart/counter.py"
+    spec = importlib.util.spec_from_file_location("first_user_counter", script)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    monkeypatch.setattr(driver, "command", lambda *args, **kwargs: "test compiler\n")
+    paths = {name: tmp_path / name for name in ("llc", "llvm-config", "opt", "lib", "header", "lower", "mojo")}
+    for path in paths.values():
+        path.write_bytes(b"first measured build")
+    selected = ("22.1.8", {n: paths[n] for n in ("llc", "llvm-config", "opt")},
+                paths["lib"], paths["header"], paths["lower"])
+    lock = driver.local_lock(tmp_path, paths["mojo"], selected)
+    original = lock.read_bytes()
+    paths["llc"].write_bytes(b"an unreviewed replacement")
+    with pytest.raises(driver.SetupError, match="differs"):
+        driver.local_lock(tmp_path, paths["mojo"], selected)
+    assert lock.read_bytes() == original
+
+
 def test_back_to_back_mojo_mismatch_refuses_identically():
     parent = tempfile.mkdtemp(prefix="agree-mismatch-")
     manifest_path, out_dir = write_project(parent)

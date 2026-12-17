@@ -2885,6 +2885,7 @@ def _build_stages(
             spawn_unset=spawn_unset,
             snapshot=snapshot,
             adapter_route=adapter_route,
+            local_scalar_counter=("bpftool" not in tool_executions and seal.native_bundle is None),
         )
         if gate is not None:
             diagnostics.append(gate)
@@ -3510,6 +3511,34 @@ def _adapted_shape(adapted_text: str,
 TRACEPOINT_GATE_SECTION = b"tracepoint/syscalls/sys_enter_getpid"
 XDP_GATE_SECTION = b"xdp"
 UPROBE_GATE_SECTION = b"uprobe"
+
+
+def _local_counter_delta(code: bytes) -> int | None:
+    """Distinguish the editable counter's *value* increment from stack math.
+
+    Only the compiled straight-line value update is editable: the result of
+    map_lookup is null-checked, the u64 value is read into r1, r1 receives
+    the positive immediate, then r1 is stored at fp-16. Check the decoded
+    operands and the entire remaining instruction stream independently. The
+    normalized digest is the XDP section of the genuine distributed +1
+    source, not a template used to generate or replace a user's code.
+    """
+    if len(code) != 22 * 8:
+        return None
+    insns = list(struct.iter_unpack("<BBhi", code))
+    if insns[6:10] != [(0x85, 0, 0, 1), (0x15, 0, 12, 0),
+                        (0x79, 1, 0, 0), (0x63, 0x6a, -4, 0)]:
+        return None
+    op, reg, offset, delta = insns[10]
+    if (op, reg, offset) != (0x07, 1, 0) or not 1 <= delta <= 255:
+        return None
+    if insns[11] != (0x7b, 0x1a, -16, 0):
+        return None
+    canonical = bytearray(code)
+    struct.pack_into("<i", canonical, 10 * 8 + 4, 1)
+    if hashlib.sha256(canonical).hexdigest() != "ed6bf40c0149e07354c23868c82b5504fed644da74c30b78243990a4d52168ac":
+        return None
+    return delta
 
 
 def _section_add_immediates(
@@ -4524,6 +4553,7 @@ def _spill_gate_outcome(
     spawn_unset: tuple[str, ...] | None = None,
     snapshot: BuildSnapshot | None = None,
     adapter_route: str = "lane-a",
+    local_scalar_counter: bool = False,
 ) -> Diagnostic | None:
     """Enforce stack ownership on map-mode programs.
 
@@ -4770,6 +4800,19 @@ def _spill_gate_outcome(
     if imms != want_imms and (
         parsed_imms is None or imms != parsed_imms
     ):
+        # A compiler-only lock can distinguish this one scalar from address
+        # arithmetic. No exception for other code, full/native/release locks,
+        # arbitrary offsets, unseen stack slots or unrecognized object shapes.
+        if local_scalar_counter and (family, entries, entry) == ("map", 1, "xdp_entry"):
+            from .elf_reader import ElfError, parse_elf, section_bytes
+            try:
+                elf = parse_elf(image, staged_obj)
+                sections = [s for s in elf.sections if s.name == "xdp"]
+                delta = _local_counter_delta(section_bytes(elf, sections[0])) if len(sections) == 1 else None
+            except ElfError:
+                delta = None
+            if delta is not None and imms == sorted([-16, -4, -4, delta]):
+                return None
         if parsed_imms is None:
             expected = "expected %r" % (want_imms,)
         else:

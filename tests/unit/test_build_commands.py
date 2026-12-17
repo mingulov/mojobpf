@@ -3319,6 +3319,30 @@ def test_adapter_and_driver_contracts_agree():
     assert tuple(service.SUPPORTED_DIAGNOSTIC_MODES) == ("text",)
 
 
+def test_local_counter_delta_is_scalar_not_an_address():
+    # Disassembly of the bundled counter. The loaded scalar flows r0 -> r1
+    # -> the value slot. The negative control moves the same immediate to a
+    # stack-address register: an add-immediate multiset cannot distinguish it.
+    import struct
+    insns = [
+        (0xb4, 6, 0, 0), (0x63, 0x6a, -4, 0), (0xbf, 0xa2, 0, 0), (7, 2, 0, -4),
+        (0x18, 1, 0, 0), (0, 0, 0, 0), (0x85, 0, 0, 1), (0x15, 0, 12, 0),
+        (0x79, 1, 0, 0), (0x63, 0x6a, -4, 0), (7, 1, 0, 2), (0x7b, 0x1a, -16, 0),
+        (0xbf, 0xa2, 0, 0), (7, 2, 0, -4), (0xbf, 0xa3, 0, 0), (7, 3, 0, -16),
+        (0x18, 1, 0, 0), (0, 0, 0, 0), (0xb7, 4, 0, 0), (0x85, 0, 0, 2),
+        (0xb4, 0, 0, 2), (0x95, 0, 0, 0),
+    ]
+    def checked(changes):
+        return build_module._local_counter_delta(b"".join(
+            struct.pack("<BBhi", *changes.get(i, row)) for i, row in enumerate(insns)))
+    assert checked({}) == 2
+    assert checked({10: (7, 1, 0, 7)}) == 7
+    for changed in ({10: (7, 2, 0, 2)}, {13: (7, 2, 0, 2), 10: (7, 1, 0, -4)},
+                    {7: (0x15, 0, 8, 0)}, {8: (0x79, 1, 8, 0)}, {11: (0x7b, 0x1a, -8, 0)},
+                    {19: (0x85, 0, 0, 1)}, {10: (7, 1, 0, -2)}):
+        assert checked(changed) is None
+
+
 def run_cli(argv, path=None):
     out, err = io.StringIO(), io.StringIO()
     context = (
