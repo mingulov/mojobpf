@@ -13,7 +13,8 @@
 # vm-matrix run under the reviewed lane and suite scope, joins
 # the four host lane logs and the guest legs, and binds the
 # four-file qualification set; verify re-checks the uploaded
-# set; status gates the run.
+# set; attest signs qualification.json after validation;
+# status gates the run.
 # tests/unit/test_release_qualification.py pins this shape.
 #
 # Dispatch-only: the owner dispatches from
@@ -625,9 +626,12 @@ jobs:
           sha256sum qual-set/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qualification-set
+          name: release-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: qual-set/
           if-no-files-found: error
+          archive: true
+          overwrite: false
+          retention-days: 90
 
   verify:
     name: verify the qualification set
@@ -651,7 +655,8 @@ jobs:
       - name: download the qualification set
         run: |
           set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" --name qualification-set --dir qual-set
+          set_name="release-qualification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh run download "$GITHUB_RUN_ID" --name "$set_name" --dir qual-set
           gh run download "$GITHUB_RUN_ID" --name qualification-guest --dir qual-guest
           qual=$(find qual-set -name qualification.json -print)
           test "$(printf '%s\n' "$qual" | grep -c .)" = "1"
@@ -662,8 +667,9 @@ jobs:
       - name: verify the bound set
         run: |
           set -euo pipefail
+          set_name="release-qualification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           artifact=$(gh api "repos/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID/artifacts" \
-            --jq '[.artifacts[] | select(.name == "qualification-set" and .expired == false)] | sort_by(.created_at) | last | .id')
+            --arg name "$set_name" --jq '[.artifacts[] | select(.name == $name and .expired == false)] | sort_by(.created_at) | last | .id')
           test -n "$artifact" && test "$artifact" != "null"
           profile=$(cat "$QUAL_PROFILE")
           python3 ci/qualification_producer.py verify \
@@ -679,10 +685,35 @@ jobs:
             sha256sum "$QUAL_SET_DIR"/* | sed 's/^/  /'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  attest:
+    name: attest the validated envelope
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: download the qualification set
+        run: |
+          set -euo pipefail
+          set_name="release-qualification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh run download "$GITHUB_RUN_ID" --name "$set_name" --dir qual-set
+          qual=$(find qual-set -name qualification.json -print)
+          test "$(printf '%s\n' "$qual" | grep -c .)" = "1"
+          mkdir -p subject
+          cp "$qual" subject/qualification.json
+      - name: generate SLSA build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: subject/qualification.json
+          create-storage-record: false
+
   status:
     name: qualification status
     if: always()
-    needs: [admit, host-unit, host-package, toolchain, guest-evidence, merge, verify]
+    needs: [admit, host-unit, host-package, toolchain, guest-evidence, merge, verify, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -691,9 +722,9 @@ jobs:
         # cancelled leg fails the run. No partial set ever
         # counts as qualified.
         run: |
-          echo "admit=${{ needs.admit.result }} host-unit=${{ needs.host-unit.result }} host-package=${{ needs.host-package.result }} toolchain=${{ needs.toolchain.result }} guest-evidence=${{ needs.guest-evidence.result }} merge=${{ needs.merge.result }} verify=${{ needs.verify.result }}"
+          echo "admit=${{ needs.admit.result }} host-unit=${{ needs.host-unit.result }} host-package=${{ needs.host-package.result }} toolchain=${{ needs.toolchain.result }} guest-evidence=${{ needs.guest-evidence.result }} merge=${{ needs.merge.result }} verify=${{ needs.verify.result }} attest=${{ needs.attest.result }}"
           fail=0
-          for result in "${{ needs.admit.result }}" "${{ needs.host-unit.result }}" "${{ needs.host-package.result }}" "${{ needs.toolchain.result }}" "${{ needs.guest-evidence.result }}" "${{ needs.merge.result }}" "${{ needs.verify.result }}"; do
+          for result in "${{ needs.admit.result }}" "${{ needs.host-unit.result }}" "${{ needs.host-package.result }}" "${{ needs.toolchain.result }}" "${{ needs.guest-evidence.result }}" "${{ needs.merge.result }}" "${{ needs.verify.result }}" "${{ needs.attest.result }}"; do
             if [ "$result" != "success" ]; then
               fail=1
             fi
@@ -710,6 +741,7 @@ jobs:
             echo "guest-evidence: ${{ needs.guest-evidence.result }}"
             echo "merge: ${{ needs.merge.result }}"
             echo "verify: ${{ needs.verify.result }}"
+            echo "attest: ${{ needs.attest.result }}"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$fail" != "0" ]; then
             echo "Qualification failed: see the job results above"
