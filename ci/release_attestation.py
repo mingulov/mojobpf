@@ -1,0 +1,394 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""Fail-closed local checks for the GitHub-hosted release pipeline.
+
+Qualification data is not trustworthy from its shape alone. The caller must
+verify its manifest's GitHub artifact attestation and signed tag pointer before
+asking this module to interpret any qualification contents.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import stat
+import sys
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+REPO = "mingulov/mojobpf"
+QUALIFICATION_WORKFLOW = ".github/workflows/release-qualification.yml"
+QUALIFICATION_REF = "refs/heads/release/qualification"
+QUALIFICATION_FILES = {
+    "qualification.json", "matrix-report.json", "host.json", "guest-quickstart.json"
+}
+ARCHIVE_LIMIT = 48 * 1024 * 1024
+JSON_LIMIT = 8 * 1024 * 1024
+SHA256 = r"[0-9a-f]{64}"
+COMMIT_ID = r"[0-9a-f]{40}"
+ID = r"[1-9][0-9]{0,17}"
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+HOST_LANES = ("unit", "compiler", "package", "smoke")
+
+# This is the explicitly reviewed release slice, not all suites or any TCG
+# cells. Changing it is a release-policy review, not runtime auto-detection.
+LANES = {
+    "v6.12-kvm": "6.12.0-061200-generic",
+    "v6.6-kvm": "6.6.0-060600-generic",
+    "v7.0.14-kvm": "7.0.14-070014-generic",
+    "v7.2-kvm": "7.2.0-070200-generic",
+    "v7.4-rc4-kvm": "7.4.0-070400rc4-generic",
+}
+SUITES = frozenset("""
+    kernel-xdp kernel-isa-cpu kernel-map kernel-packet kernel-parse kernel-array
+    kernel-percpu kernel-accounting kernel-generalized kernel-mojopercpu
+    kernel-tracepoint kernel-events kernel-tracing-lifecycle verifier-subset
+    verifier-licenses packaging-consumer packaging-hash-consumer
+    packaging-reserve-consumer packaging-subprog-consumer packaging-uprobe-consumer
+    kernel-core-layouts kernel-hash kernel-ringbuf kernel-subprog kernel-uprobe
+    kernel-cleanup kernel-net kernel-lru
+""".split())
+
+
+class Refusal(ValueError):
+    """The supplied release records do not satisfy the published policy."""
+
+
+def need(condition, reason: str) -> None:
+    if not condition:
+        raise Refusal(reason)
+
+
+def matches(pattern: str, value) -> bool:
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def integer(value, expected: int | None = None) -> bool:
+    return type(value) is int and (value == expected if expected is not None else value > 0)
+
+
+def parsed_json(path: Path):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            need(key not in result, "duplicate JSON member")
+            result[key] = value
+        return result
+
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size <= JSON_LIMIT,
+         "JSON record missing, oversized or nonregular")
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle, object_pairs_hook=unique)
+
+
+def document(path: Path) -> dict:
+    return mapping(parsed_json(path), "expected JSON object")
+
+
+def mapping(value, reason: str) -> dict:
+    need(isinstance(value, dict), reason)
+    return value
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def pointer(message: str) -> tuple[int, int, int, str, str]:
+    field = "Qualification-v1:"
+    occurrences = [line for line in message.splitlines() if line.startswith(field)]
+    need(len(occurrences) == 1, "signed tag must select exactly one qualification")
+    match = re.fullmatch(f"{field} ({ID}) ({ID}) ({ID}) ({SHA256}) ({SHA256})", occurrences[0])
+    need(match, "invalid signed qualification selector")
+    run, attempt, artifact, sha, profile = match.groups()
+    return int(run), int(attempt), int(artifact), sha, profile
+
+
+def qualification_run(run: dict, selection: tuple, commit: str) -> int:
+    run_id, attempt, _, _, _ = selection
+    repo = mapping(run.get("repository"), "qualification repository missing")
+    head_repo = mapping(run.get("head_repository"), "qualification source repository missing")
+    repo_id = repo.get("id")
+    need(
+        matches(COMMIT_ID, commit)
+        and integer(run.get("id"), run_id) and integer(run.get("run_attempt"), attempt)
+        and run.get("event") == "workflow_dispatch"
+        and run.get("status") == "completed" and run.get("conclusion") == "success"
+        and run.get("path") == QUALIFICATION_WORKFLOW
+        and run.get("head_branch") == QUALIFICATION_REF.removeprefix("refs/heads/")
+        and run.get("head_sha") == commit
+        and integer(repo_id) and integer(head_repo.get("id"), repo_id)
+        and repo.get("full_name") == head_repo.get("full_name") == REPO,
+        "qualification run is not the selected successful first-party run at this commit",
+    )
+    for actor in ("actor", "triggering_actor"):
+        need(mapping(run.get(actor), "qualification actor missing").get("login") == "mingulov",
+             "qualification was not owner-dispatched")
+    return repo_id
+
+
+def artifact_size(artifact: dict, artifact_id: int, sha: str, run_id: int,
+                  commit: str, name: str, repo_id: int | None) -> int:
+    run = mapping(artifact.get("workflow_run"), "artifact run identity missing")
+    size = artifact.get("size_in_bytes")
+    need(
+        matches(SHA256, sha) and matches(COMMIT_ID, commit)
+        and integer(artifact.get("id"), artifact_id) and artifact.get("name") == name
+        and artifact.get("expired") is False and artifact.get("digest") == f"sha256:{sha}"
+        and integer(size) and size <= ARCHIVE_LIMIT
+        and integer(run.get("id"), run_id) and run.get("head_sha") == commit
+        and integer(run.get("repository_id"))
+        and integer(run.get("head_repository_id"), run["repository_id"])
+        and (repo_id is None or run["repository_id"] == repo_id),
+        "artifact is expired, oversized, unbound, or not the exact run/artifact digest",
+    )
+    return size
+
+
+def extract_zip(source: Path, destination: Path, names: set[str], sha: str, size: int) -> None:
+    need(integer(size) and size <= ARCHIVE_LIMIT
+         and source.is_file() and not source.is_symlink() and source.stat().st_size == size
+         and matches(SHA256, sha) and digest(source) == sha, "artifact ZIP size/digest mismatch")
+    with ZipFile(source) as archive:
+        members = archive.infolist()
+        need(len(members) == len(names) and {member.filename for member in members} == names,
+             "artifact ZIP does not have the exact unique flat file set")
+        need(sum(member.file_size for member in members) <= ARCHIVE_LIMIT,
+             "artifact uncompressed size exceeds limit")
+        for member in members:
+            mode = stat.S_IFMT(member.external_attr >> 16)
+            need(member.orig_filename == member.filename and not member.is_dir()
+                 and mode in (0, stat.S_IFREG) and not member.flag_bits & 1,
+                 "artifact member is not a plain unencrypted file")
+        destination.mkdir(mode=0o700)
+        for member in members:
+            with archive.open(member) as content, (destination / member.filename).open("xb") as out:
+                shutil.copyfileobj(content, out, length=64 * 1024)
+
+
+def asset_names(version: str, *, checksums: bool = True) -> tuple[str, ...]:
+    need(matches(VERSION, version), "expected exact stable X.Y.Z version")
+    names = (
+        f"mojobpf-{version}-py3-none-any.whl", f"mojobpf-{version}.tar.gz",
+        f"mojobpf-{version}.cyclonedx.json", f"mojobpf-{version}-sdist.cyclonedx.json",
+        f"checksums-{version}.md", f"evidence-{version}.md",
+    )
+    return names + ("SHA256SUMS",) if checksums else names
+
+
+def manifest(entries: list[Path]) -> str:
+    return "".join(f"{digest(path)}  {path.name}\n" for path in sorted(entries))
+
+
+def regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= ARCHIVE_LIMIT
+
+
+def stage(version: str, dist: Path, docs: Path, destination: Path) -> None:
+    sources = [(docs if name.endswith(".md") else dist) / name
+               for name in asset_names(version, checksums=False)]
+    need(all(regular(path) for path in sources), "missing or nonregular build asset")
+    needed_dist = {path.name for path in sources if path.parent == dist}
+    need({path.name for path in dist.iterdir()} == needed_dist, "unexpected distribution file")
+    destination.mkdir(mode=0o700)
+    for path in sources:
+        shutil.copyfile(path, destination / path.name)
+    (destination / "SHA256SUMS").write_text(
+        manifest([destination / path.name for path in sources]), encoding="ascii", newline="\n"
+    )
+    checked_assets(version, destination)
+
+
+def checked_assets(version: str, directory: Path) -> list[Path]:
+    names = asset_names(version)
+    need(directory.is_dir() and not directory.is_symlink()
+         and {path.name for path in directory.iterdir()} == set(names),
+         "staged assets do not match exact release set")
+    paths = [directory / name for name in names]
+    need(all(regular(path) for path in paths), "release asset is empty, oversized or nonregular")
+    need(paths[-1].read_bytes() == manifest(paths[:-1]).encode("ascii"),
+         "release checksum manifest does not match all six peer assets")
+    return paths
+
+
+
+def draft_record(version: str, directory: Path, record: dict) -> None:
+    expected = {path.name: path for path in checked_assets(version, directory)}
+    assets = record.get("assets")
+    need(record.get("tag_name") == f"v{version}" and record.get("draft") is True
+         and isinstance(assets, list) and len(assets) == len(expected),
+         "GitHub did not report the complete unpublished draft")
+    for item in assets:
+        asset = mapping(item, "invalid GitHub release asset")
+        name = asset.get("name")
+        need(isinstance(name, str) and name in expected, "unexpected or repeated draft asset")
+        path = expected.pop(name)
+        need(asset.get("state") == "uploaded" and integer(asset.get("size"), path.stat().st_size)
+             and asset.get("digest") == f"sha256:{digest(path)}",
+             "GitHub draft asset did not retain verified bytes")
+    need(not expected, "GitHub draft is missing verified assets")
+
+
+
+def check_board(board: dict, commit: str) -> None:
+    lanes, cells, scope = (board.get(key) for key in ("lanes", "results", "scope"))
+    merged = board.get("merged_from")
+    need(
+        board.get("tool") == "run_vm_tests" and board.get("commit") == commit
+        and isinstance(board.get("runner"), dict) and bool(board["runner"])
+        and isinstance(board.get("python"), dict) and bool(board["python"])
+        and isinstance(board.get("consumer_path"), list) and bool(board["consumer_path"])
+        and isinstance(merged, list) and len(merged) == len(LANES)
+        and all(isinstance(item, str) and item for item in merged)
+        and len(set(merged)) == len(merged)
+        and scope == sorted(SUITES)
+        and isinstance(lanes, list) and len(lanes) == len(LANES)
+        and isinstance(cells, list) and len(cells) == len(LANES) * len(SUITES),
+        "qualification board is not the exact scoped merged board",
+    )
+    remaining_lanes = dict(LANES)
+    for item in lanes:
+        lane = mapping(item, "invalid lane")
+        name = lane.get("id")
+        need(isinstance(name, str) and name in remaining_lanes,
+             "unexpected or repeated qualification lane")
+        need(lane.get("accelerator") == "kvm"
+             and lane.get("release") == name.removesuffix("-kvm")
+             and lane.get("kernel_release") == remaining_lanes.pop(name),
+             "qualification lane has wrong kernel/accelerator")
+    remaining_cells = {(lane, suite) for lane in LANES for suite in SUITES}
+    for item in cells:
+        cell = mapping(item, "invalid board cell")
+        lane, suite = cell.get("lane"), cell.get("suite")
+        need(isinstance(lane, str) and isinstance(suite, str)
+             and (lane, suite) in remaining_cells, "unexpected or repeated qualification cell")
+        remaining_cells.remove((lane, suite))
+        need(
+            cell.get("commit") == commit and cell.get("release") == lane.removesuffix("-kvm")
+            and cell.get("outcome") == "pass" and cell.get("verdict") == "PASS"
+            and integer(cell.get("exit_code"), 0) and integer(cell.get("passes"))
+            and integer(cell.get("failures"), 0) and integer(cell.get("envfailures"), 0)
+            and cell.get("timed_out") is False and cell.get("kill_residue") == []
+            and isinstance(cell.get("run_id"), str) and bool(cell["run_id"])
+            and matches(SHA256, cell.get("plan_hash")),
+            "qualification contains a nonpassing, mismatched or unsealed cell",
+        )
+    need(not remaining_lanes and not remaining_cells, "partial qualification board")
+
+
+def qualification_files(directory: Path, selection: tuple, commit: str) -> None:
+    run, attempt, _, _, profile = selection
+    envelope = document(directory / "qualification.json")
+    files = mapping(envelope.get("files"), "qualification payload hashes missing")
+    need(
+        envelope.get("schema") == "mojobpf-release-qualification/v1"
+        and envelope.get("commit") == commit and envelope.get("profile_sha256") == profile
+        and envelope.get("protected_ref") is True
+        and integer(envelope.get("run_id"), run) and integer(envelope.get("run_attempt"), attempt)
+        and files.keys() == QUALIFICATION_FILES - {"qualification.json"},
+        "attested qualification does not match the selected commit/profile/run",
+    )
+    for name, sha in files.items():
+        path = directory / name
+        need(regular(path) and matches(SHA256, sha) and digest(path) == sha,
+             "qualification payload digest mismatch")
+    check_board(document(directory / "matrix-report.json"), commit)
+    host = document(directory / "host.json")
+    quickstart = document(directory / "guest-quickstart.json")
+    for receipt, schema in (
+        (host, "mojobpf-host-qualification/v1"),
+        (quickstart, "mojobpf-guest-quickstart/v1"),
+    ):
+        need(receipt.get("schema") == schema and receipt.get("commit") == commit
+             and receipt.get("profile_sha256") == profile
+             and receipt.get("runner_environment") == "github-hosted",
+             "canonical host or guest quickstart receipt identity mismatch")
+    host_lanes = mapping(host.get("lanes"), "missing canonical host qualification")
+    need(host_lanes.keys() == set(HOST_LANES), "canonical host lanes incomplete")
+    for name, value in host_lanes.items():
+        lane = mapping(value, "bad host record")
+        need(lane.get("task") == f"test-{name}" and integer(lane.get("exit_code"), 0)
+             and integer(lane.get("passed")) and integer(lane.get("failed"), 0)
+             and integer(lane.get("skipped"), 0), "canonical host lane is not green")
+    checks = mapping(quickstart.get("checks"), "missing separate guest quickstart receipts")
+    need(checks.keys() == {"tcg", "kvm"}, "guest quickstart requires separate KVM and TCG")
+    for mode, value in checks.items():
+        lane = mapping(value, "bad guest quickstart record")
+        need(lane.get("observed_accelerator") == mode and integer(lane.get("exit_code"), 0)
+             and lane.get("kernel_verified") is True and integer(lane.get("packets_observed")),
+             "guest quickstart lacks observed accelerator, kernel or packet proof")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    tag = commands.add_parser("pointer")
+    tag.add_argument("message", type=Path)
+    prepare = commands.add_parser("stage")
+    prepare.add_argument("version")
+    prepare.add_argument("dist", type=Path)
+    prepare.add_argument("docs", type=Path)
+    prepare.add_argument("destination", type=Path)
+    verify = commands.add_parser("assets")
+    verify.add_argument("version")
+    verify.add_argument("directory", type=Path)
+    check_draft = commands.add_parser("draft-record")
+    check_draft.add_argument("version")
+    check_draft.add_argument("directory", type=Path)
+    check_draft.add_argument("record", type=Path)
+    for command in ("qualification-envelope", "qualification-files", "release-transfer"):
+        sub = commands.add_parser(command)
+        sub.add_argument("commit")
+        if command.startswith("qualification"):
+            sub.add_argument("message", type=Path)
+        else:
+            sub.add_argument("version")
+            sub.add_argument("artifact_id", type=int)
+            sub.add_argument("run_id", type=int)
+            sub.add_argument("attempt", type=int)
+            sub.add_argument("sha")
+        if command == "qualification-envelope":
+            sub.add_argument("run", type=Path)
+        if command != "qualification-files":
+            sub.add_argument("artifact", type=Path)
+            sub.add_argument("archive", type=Path)
+        sub.add_argument("directory", type=Path)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "pointer":
+            print(*pointer(args.message.read_text(encoding="utf-8")))
+        elif args.command == "stage":
+            stage(args.version, args.dist, args.docs, args.destination)
+        elif args.command == "assets":
+            for entry in checked_assets(args.version, args.directory):
+                print(entry)
+        elif args.command == "draft-record":
+            draft_record(args.version, args.directory, document(args.record))
+        elif args.command.startswith("qualification"):
+            selection = pointer(args.message.read_text(encoding="utf-8"))
+            if args.command == "qualification-files":
+                qualification_files(args.directory, selection, args.commit)
+            else:
+                repo_id = qualification_run(document(args.run), selection, args.commit)
+                run, attempt, artifact, sha, _ = selection
+                size = artifact_size(document(args.artifact), artifact, sha, run, args.commit,
+                                     f"release-qualification-{run}-{attempt}", repo_id)
+                extract_zip(args.archive, args.directory, QUALIFICATION_FILES, sha, size)
+        else:
+            size = artifact_size(document(args.artifact), args.artifact_id, args.sha,
+                                 args.run_id, args.commit,
+                                 f"release-assets-{args.run_id}-{args.attempt}", None)
+            extract_zip(args.archive, args.directory, set(asset_names(args.version)), args.sha, size)
+            checked_assets(args.version, args.directory)
+    except (OSError, ValueError, BadZipFile, RecursionError, RuntimeError) as error:
+        # External JSON and archive names are not trusted workflow commands.
+        print(f"release refused: {ascii(str(error))}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

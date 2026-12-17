@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+set -euo pipefail
+readonly repo=mingulov/mojobpf
+readonly api="repos/$repo"
+readonly qual_ref=refs/heads/release/qualification
+readonly qual_workflow=.github/workflows/release-qualification.yml
+readonly release_workflow=.github/workflows/release.yml
+readonly ownersigners=f3d8f50ad805a04b92870152be983be3e84e8d6dd77ca91d046f58dbf307be0e
+readonly cli_version=2.108.0
+readonly cli_archive_sha256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+readonly cli_archive_bytes=15257291
+
+fail() { printf '%s\n' "release refused: $1" >&2; exit 2; }
+check_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]] || fail "expected exact commit/tag object"; }
+check_id() { [[ $1 =~ ^[1-9][0-9]{0,17}$ ]] || fail "expected numeric Actions identity"; }
+
+release_context() {
+  [[ $GITHUB_REPOSITORY == "$repo" && $GITHUB_EVENT_NAME == push &&
+     $GITHUB_ACTOR == mingulov && $GITHUB_TRIGGERING_ACTOR == mingulov ]] ||
+    fail "expected authorized first-party owner tag event"
+  [[ $GITHUB_REF =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+    fail "expected stable signed release tag"
+  version=${GITHUB_REF#refs/tags/v}
+  tag=${GITHUB_REF#refs/tags/}
+  check_sha "$REVIEWED_COMMIT"
+}
+
+release_identity() {
+  release_context
+  printf '%s  docs/allowed_signers\n' "$ownersigners" | sha256sum --strict --check - >/dev/null
+  tag_oid=$(git rev-parse --verify "$GITHUB_REF^{tag}")
+  commit=$(git rev-parse --verify "$GITHUB_REF^{commit}")
+  event_commit=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+  check_sha "$tag_oid"
+  check_sha "$commit"
+  [[ $commit == "$event_commit" && $commit == "$REVIEWED_COMMIT" &&
+     $commit == "$(git rev-parse --verify HEAD)" ]] || fail "tag, event, reviewed checkout differ"
+  git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "$tag_oid"
+  remote_tag_lease "$tag_oid"
+  default_branch_lease
+}
+
+default_branch_lease() {
+  local head
+  head=$(git ls-remote --exit-code --symref https://github.com/mingulov/mojobpf.git HEAD)
+  [[ $head == 'ref: refs/heads/main'$'\tHEAD\n'"$commit"$'\tHEAD' ]] ||
+    fail "the release commit must still be the exact live default-branch tip"
+}
+
+remote_tag_lease() {
+  local live
+  live=$(git ls-remote --exit-code --refs https://github.com/mingulov/mojobpf.git "$GITHUB_REF")
+  [[ $live == "$1"$'\t'"$GITHUB_REF" ]] || fail "remote annotated tag does not match reviewed object"
+}
+
+bootstrap_cli() {
+  [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail "expected Linux amd64"
+  local folder stem archive
+  folder=$(mktemp -d "$RUNNER_TEMP/mojobpf-release-gh.XXXXXXXX")
+  stem=gh_${cli_version}_linux_amd64
+  archive="$folder/$stem.tar.gz"
+  curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
+    --max-time 120 --max-filesize "$cli_archive_bytes" --output "$archive" \
+    "https://github.com/cli/cli/releases/download/v$cli_version/$stem.tar.gz"
+  [[ $(wc -c <"$archive") -eq $cli_archive_bytes ]] || fail "pinned CLI archive size mismatch"
+  printf '%s  %s\n' "$cli_archive_sha256" "$archive" | sha256sum --strict --check - >/dev/null
+  mkdir -m 0700 "$folder/bin"
+  tar -xzOf "$archive" "$stem/bin/gh" >"$folder/bin/gh"
+  chmod 0500 "$folder/bin/gh"
+  "$folder/bin/gh" --version
+  printf '%s\n' "$folder/bin" >> "$GITHUB_PATH"
+}
+
+github_api() {
+  timeout 90s gh api --hostname github.com -H 'X-GitHub-Api-Version: 2026-03-10' "$@"
+}
+
+fetch_artifact() {
+  local id="$1" folder="$2"
+  check_id "$id"
+  (ulimit -f 8192; github_api "$api/actions/artifacts/$id" >"$folder/artifact.json")
+  (ulimit -f 49152; github_api "$api/actions/artifacts/$id/zip" >"$folder/artifact.zip")
+}
+
+verify_attested_file() {
+  local file="$1" workflow="$2" ref="$3" commit="$4" run="$5" attempt="$6" expected verified
+  check_sha "$commit"
+  check_id "$run"
+  check_id "$attempt"
+  expected="https://github.com/$repo/actions/runs/$run/attempts/$attempt"
+  # The run URI comes from the verified OIDC certificate, not a mutable
+  # summary, attachment caption, or caller-generated provenance predicate.
+  verified=$(timeout 90s gh attestation verify "$file" \
+    --repo "$repo" \
+    --signer-workflow "$repo/$workflow" \
+    --signer-digest "$commit" \
+    --source-ref "$ref" --source-digest "$commit" \
+    --deny-self-hosted-runners --predicate-type 'https://slsa.dev/provenance/v1' \
+    --format json \
+    --jq "any(.[]; .verificationResult.signature.certificate.runInvocationURI == \"$expected\")")
+  [[ $verified == true ]] || fail "no valid attestation from the selected Actions run and attempt"
+}
+
+qualified_candidate() {
+  local folder="$1" selection run attempt artifact digest profile protected_head
+  git for-each-ref --format='%(contents:subject)%0a%(contents:body)' "$GITHUB_REF" >"$folder/tag-message"
+  selection=$(python3 ci/release_attestation.py pointer "$folder/tag-message")
+  read -r run attempt artifact digest profile <<< "$selection"
+  check_id "$run"
+  check_id "$attempt"
+  (ulimit -f 8192; github_api "$api/actions/runs/$run" >"$folder/run.json")
+  fetch_artifact "$artifact" "$folder"
+  python3 ci/release_attestation.py qualification-envelope \
+    "$commit" "$folder/tag-message" "$folder/run.json" "$folder/artifact.json" \
+    "$folder/artifact.zip" "$folder/qualification"
+  verify_attested_file "$folder/qualification/qualification.json" "$qual_workflow" "$qual_ref" \
+    "$commit" "$run" "$attempt"
+  python3 ci/release_attestation.py qualification-files \
+    "$commit" "$folder/tag-message" "$folder/qualification"
+  protected_head=$(github_api "$api/branches/release%2Fqualification" \
+    --jq 'select(.protected == true) | .commit.sha')
+  [[ $protected_head == "$commit" ]] || fail "qualified source is not the protected qualification ref"
+}
+
+admit() {
+  release_identity
+  local folder
+  folder=$(mktemp -d "$RUNNER_TEMP/mojobpf-release-admit.XXXXXXXX")
+  trap "rm -rf -- $(printf '%q' "$folder")" EXIT
+  qualified_candidate "$folder"
+  remote_tag_lease "$tag_oid"
+  printf 'version=%s\ncommit=%s\ntag_oid=%s\n' "$version" "$commit" "$tag_oid" >> "$GITHUB_OUTPUT"
+  printf '%s\n' 'Qualification accepted: exact canonical host lanes, 140 KVM cells, separate guest quickstart.'
+}
+
+draft_assets() {
+  release_identity
+  [[ $commit == "$ADMITTED_COMMIT" && $tag_oid == "$ADMITTED_TAG_OID" ]] ||
+    fail "promotion checkout no longer matches admission"
+  local folder raw_assets path existing digest created
+  local -a assets
+  check_id "$RELEASE_ARTIFACT_ID"
+  [[ $RELEASE_ARTIFACT_DIGEST =~ ^(sha256:)?[0-9a-f]{64}$ ]] || fail "malformed transfer digest"
+  digest=${RELEASE_ARTIFACT_DIGEST#sha256:}
+  folder=$(mktemp -d "$RUNNER_TEMP/mojobpf-release-promote.XXXXXXXX")
+  trap "rm -rf -- $(printf '%q' "$folder")" EXIT
+  fetch_artifact "$RELEASE_ARTIFACT_ID" "$folder"
+  python3 ci/release_attestation.py release-transfer "$commit" "$version" \
+    "$RELEASE_ARTIFACT_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$digest" \
+    "$folder/artifact.json" "$folder/artifact.zip" "$folder/assets"
+  raw_assets=$(python3 ci/release_attestation.py assets "$version" "$folder/assets")
+  mapfile -t assets <<< "$raw_assets"
+  for path in "${assets[@]}"; do
+    verify_attested_file "$path" "$release_workflow" "$GITHUB_REF" "$commit" \
+      "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+  done
+  # gh release create --draft does not check for a pre-existing draft.
+  # An API error is not evidence of absence; require a successful listing.
+  existing=$(github_api "$api/releases?per_page=100" --paginate \
+    --jq ".[] | select(.tag_name == \"$tag\") | .id")
+  [[ -z $existing ]] || fail "there is already a release or draft for this tag; no overwrite"
+  remote_tag_lease "$tag_oid"
+  default_branch_lease
+  # Explicit caller-supplied file list came solely from checked_assets.
+  gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag --draft \
+    --target "$commit" --title "MojoBPF $tag" --notes-file "docs/release-notes-$version.md"
+  created=$(github_api "$api/releases?per_page=100" --paginate \
+    --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+  check_id "$created"
+  (ulimit -f 8192; github_api "$api/releases/$created" >"$folder/draft.json")
+  python3 ci/release_attestation.py draft-record "$version" "$folder/assets" "$folder/draft.json"
+  remote_tag_lease "$tag_oid"
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    {
+      printf '## Verified release draft\n\n'
+      printf 'Draft ID: `%s`\n\nBuild run: `%s`, attempt `%s`\n\n' \
+        "$created" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      printf 'SHA256SUMS digest: `%s`\n' "$(sha256sum "$folder/assets/SHA256SUMS" | cut -d' ' -f1)"
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+
+case "${1:-}" in
+  bootstrap) bootstrap_cli ;;
+  admit) admit ;;
+  draft) draft_assets ;;
+  *) fail "expected bootstrap, admit or draft" ;;
+esac
