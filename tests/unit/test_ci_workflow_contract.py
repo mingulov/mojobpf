@@ -193,6 +193,10 @@ def test_private_compiler_provisioning():
     assert len(packages) == len(set(packages)) == 14
     assert ('cd6c958ff06a3b6c687f7cf28c597891617b7ba40d42cac0e321663be322b360',
             'gcc15-15.3.1-1.fc44.x86_64.rpm') in packages
+    glibc = 'glibc-2.43-9.fc44.x86_64.rpm'
+    assert ('594ef5114f0713bdba2a819b70e662e67321755889247ffec2bed31ad6ca4d9f',
+            glibc) in packages
+    assert 'https://kojipkgs.fedoraproject.org/packages/glibc/2.43/9.fc44/data/signed/6d9f90a6/x86_64/' in script
     assert script.index('fetch "$rpm" "$sha"') < script.index('signature "$rpm"') < script.index('bsdtar -xf ')
     assert '064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551' in script
     assert 'pixi install --frozen' in script
