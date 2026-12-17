@@ -249,6 +249,20 @@ def test_profile_digest_is_deterministic_and_sensitive(tmp_path):
     assert three.stdout != one.stdout
 
 
+def test_profile_ignores_volatile_disk_observation(tmp_path):
+    first = tmp_path / "one"
+    second = tmp_path / "two"
+    _write_receipts(first, "kernel.line=abc123")
+    _write_receipts(second, "kernel.line=abc123")
+    (first / "kvm.env").write_text("seed=1\ndisk.avail_kb=111\n")
+    (second / "kvm.env").write_text("seed=1\ndisk.avail_kb=999\n")
+    one = run_script("profile", env={"HOSTED_PREFIX": str(first)})
+    two = run_script("profile", env={"HOSTED_PREFIX": str(second)})
+    assert one.returncode == 0, one.stderr
+    assert two.returncode == 0, two.stderr
+    assert one.stdout == two.stdout
+
+
 def test_profile_refuses_missing_receipt(tmp_path):
     prefix = tmp_path / "prefix"
     _write_receipts(prefix, "kernel.line=abc123")
