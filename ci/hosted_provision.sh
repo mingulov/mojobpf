@@ -246,7 +246,10 @@ step_profile() {
         echo "repo.commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
         echo "runner.image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
         for receipt in kvm.env qemu.env vng.env kernels.env consumer.env; do
-            sort "$HOSTED_PREFIX/$receipt"
+            # Volatile observations stay in the receipt for humans but
+            # never enter the digest: every lane must reproduce the
+            # same profile from the same provisioned inputs.
+            grep -v '^disk\.avail_kb=' "$HOSTED_PREFIX/$receipt" | sort
         done
     } >"$HOSTED_PREFIX/profile.txt"
     printf 'profile_sha256=%s\n' "$(sha256sum "$HOSTED_PREFIX/profile.txt" | cut -d' ' -f1)"
