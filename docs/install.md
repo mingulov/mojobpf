@@ -367,6 +367,16 @@ informational: it can exit 0 with missing tools. The strict check
 only gates tools and their pins. Use `mojobpf check --manifest mojobpf.toml
 --lockfile "$lock"` to compile without keeping the outputs.
 
+**Compiler-only local lock.** A separate schema-1 local lock may set
+`"purpose": "compile-only"` and leave `bpftool` out of its `tools` table.
+With that lock, `check` and `build` admit the pinned Mojo frontend, LLVM
+backend and adapter, produce the usual evidence, and never search for or
+probe a loader. If the lock *does* name `bpftool`, its pin must match.
+Omitting the purpose does not opt in. Locks with a VM record, native
+candidate locks and `doctor --strict` retain their full requirements.
+Do not edit a reviewed release lock to make a local build pass. Compiling
+and inspecting a file does not establish that a kernel accepts it.
+
 Without `--adapter`, `build` uses the packaged adapter, and the
 SDK import path resolves through the installed package, so
 installed builds need no repository-relative paths. The

@@ -99,6 +99,16 @@ REQUIRED_TOOLS = ("mojo", "llc", "bpftool", "python")
 # default instead of silently unexamined.
 GATED_TOOLS = tuple(name for name in REQUIRED_TOOLS if name != "python")
 
+
+def _build_tools(document: dict | None) -> tuple[str, ...]:
+    """Only an explicitly local compilation lock can omit an unpinned loader."""
+    if (document is not None and document["schema_version"] == 1
+            and document.get("purpose") == "compile-only"
+            and "vm" not in document and "bpftool" not in document["tools"]):
+        return tuple(name for name in GATED_TOOLS if name != "bpftool")
+    return GATED_TOOLS
+
+
 DISCOVERY_ARGV = {
     "mojo": ("mojo", "--version"),
     "llc": ("llc", "--version"),
@@ -200,6 +210,7 @@ class ToolchainConfig:
     lockfile_path: str | None = None
     profile_id: str | None = None
     search_paths: tuple[str, ...] = ()
+    for_build: bool = False  # check may accept a local compile-only lock; doctor never does
 
     def __post_init__(self) -> None:
         if not is_int(self.schema_version) or (
@@ -471,6 +482,7 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
     match_diagnostics: list[Diagnostic] = []
     lockfile_status = LOCKFILE_NOT_CHECKED
     tools_table: dict | None = None
+    document: dict | None = None
     trust_root = ""
     if config.lockfile_path is None:
         lock_diagnostics.append(
@@ -484,9 +496,10 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
             )
         )
     else:
-        tools_table, lockfile_status, lock_diags = load_toolchain_lock(
+        document, lockfile_status, lock_diags = _load_lock(
             config.lockfile_path
         )
+        tools_table = document["tools"] if document is not None else None
         lock_diagnostics.extend(lock_diags)
         if tools_table is not None:
             trust_root = "lock:%s" % (config.lockfile_path,)
@@ -496,7 +509,6 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
         if dist_diag is not None:
             lock_diagnostics.append(dist_diag)
             dist_ok = False
-        document = load_toolchain_document(config.lockfile_path)
         if document is not None and document.get("schema_version") == NATIVE_LOCKFILE_SCHEMA_VERSION:
             lock_diagnostics.append(Diagnostic(code="MBPF102", stage=STAGE_TOOLCHAIN_MATCH,
                 severity=SEVERITY_ERROR, explanation="native candidate probing requires explicit admitted adapter selection",
@@ -511,7 +523,10 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
     lock_invalid = (
         config.lockfile_path is not None and tools_table is None
     )
+    gated = _build_tools(document) if config.for_build else GATED_TOOLS
     for name in REQUIRED_TOOLS:
+        if name != "python" and name not in gated:
+            continue
         if name == "python":
             # Observed, never matched: the ambient interpreter is
             # reported in order but contributes neither to the
@@ -1008,6 +1023,12 @@ def load_toolchain_lock(
     compute the real match verdict per tool). Lockfile entries for
     tools outside the gated set stay informational.
     """
+    doc, status, diagnostics = _load_lock(lockfile_path)
+    return doc["tools"] if doc is not None else None, status, diagnostics
+
+
+def _load_lock(lockfile_path: str) -> tuple[dict | None, str, tuple[Diagnostic, ...]]:
+    """Read the purpose and the tool pins from one validated document."""
     diagnostics: list[Diagnostic] = []
     try:
         raw = read_capped(
@@ -1067,7 +1088,7 @@ def load_toolchain_lock(
             )
         )
         return None, LOCKFILE_UNREADABLE, tuple(diagnostics)
-    return entries, LOCKFILE_MATCHED, tuple(diagnostics)
+    return data, LOCKFILE_MATCHED, tuple(diagnostics)
 
 
 def _parse_lock_document(raw: str) -> dict:
@@ -1251,6 +1272,7 @@ def admit_tools(
     search_paths: tuple[str, ...] = (),
     names: tuple[str, ...] = ("mojo", "llc", "bpftool"),
     native_bundle=None,
+    for_build: bool = False,
 ) -> tuple[dict[str, ToolInfo], tuple[Diagnostic, ...]]:
     """Admit named build tools against a lockfile for one build.
 
@@ -1302,11 +1324,13 @@ def admit_tools(
             )
         )
         return {}, tuple(diagnostics)
-    tools_table, _status, lock_diags = load_toolchain_lock(lockfile_path)
-    if tools_table is None:
+    document, _status, lock_diags = _load_lock(lockfile_path)
+    if document is None:
         diagnostics.extend(lock_diags)
         return {}, tuple(diagnostics)
-    document = load_toolchain_document(lockfile_path)
+    tools_table = document["tools"]
+    if for_build:
+        names = _build_tools(document)
     if document is not None and document.get("schema_version") == NATIVE_LOCKFILE_SCHEMA_VERSION:
         from .native_adapter import AdmittedNativeBundle, NativeAdapterError, canonical_json
         if not isinstance(native_bundle, AdmittedNativeBundle) or native_bundle.pins_bytes != canonical_json(document["native_adapter"]):

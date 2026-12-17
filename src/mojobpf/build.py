@@ -1773,14 +1773,14 @@ def _setup_inputs(
     admitted, admission_diags = admit_tools(
         lockfile_path=request.lockfile_path,
         search_paths=request.search_paths,
-        names=REQUIRED_BUILD_TOOLS,
+        for_build=True,
         **({"native_bundle": native_bundle} if native_bundle is not None else {}),
     )
     if not admitted:
         diagnostics.extend(admission_diags)
         return None
     tool_executions: dict[str, AdmittedExecution] = {}
-    for name in REQUIRED_BUILD_TOOLS:
+    for name in admitted:
         execution = admitted[name].execution
         if execution is None:
             diagnostics.append(
@@ -1853,16 +1853,16 @@ def _setup_inputs(
     return _SetupSeal(
         tool_paths={
             name: tool_executions[name].argv_prefix[0]
-            for name in REQUIRED_BUILD_TOOLS
+            for name in admitted
         },
         tool_executions=tool_executions,
         adapter_execution=adapter_execution,
         adapter_trust=adapter_trust,
         versions={
-            name: admitted[name].version for name in REQUIRED_BUILD_TOOLS
+            name: tool.version for name, tool in admitted.items()
         },
         tool_shas={
-            name: admitted[name].sha256 for name in REQUIRED_BUILD_TOOLS
+            name: tool.sha256 for name, tool in admitted.items()
         },
         profile_sha256=snapshot.profile_sha256,
         manifest_sha=snapshot.manifest_digest,
@@ -1978,7 +1978,7 @@ def _capture_snapshot(
                 version=admitted[name].version or "unknown-version",
                 sha256=admitted[name].sha256 or "unknown-sha256",
             )
-            for name in REQUIRED_BUILD_TOOLS
+            for name in admitted
         ),
         distribution=tuple(distribution),
         lockfile_sha256=lockfile_sha,

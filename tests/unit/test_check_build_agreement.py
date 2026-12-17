@@ -128,6 +128,36 @@ def test_back_to_back_all_matched_passes():
     assert "(None)" not in build_out, build_out
 
 
+def test_compile_only_lock_ignores_only_an_unpinned_loader(tmp_path):
+    """Local compile admission is an explicit lock purpose, not a fallback."""
+    manifest, out_dir = write_project(str(tmp_path))
+    bindir = write_tool_bindir(str(tmp_path))
+    adapter = _write_adapter(str(tmp_path))
+    lock = write_lockfile(str(tmp_path), bindir, tools_pinned=("mojo", "llc"))
+    with open(lock, encoding="utf-8") as handle:
+        record = json.load(handle)
+    record["purpose"] = "compile-only"
+    marker = tmp_path / "loader-ran"
+    write_executable(os.path.join(bindir, "bpftool"),
+                     "#!/bin/sh\n: > '%s'\nexit 1\n" % marker)
+    commands = [
+        ["check", "--manifest", manifest, "--adapter", adapter],
+        ["build", "--manifest", manifest, "--adapter", adapter, "--out-dir", out_dir],
+    ]
+    for expected in [0, cli_module.EXIT_ENVIRONMENT]:
+        (tmp_path / "toolchains.lock.json").write_text(json.dumps(record))
+        for cmd in commands:
+            code, out, err = run_cli(cmd + ["--lockfile", lock], path=bindir)
+            assert code == expected, (cmd, out, err)
+            if expected == 0:
+                assert "bpftool" not in out
+            else:
+                assert "MBPF102" in err, err
+        assert not marker.exists()
+        # A supplied loader pin must be verified, even in local compile mode.
+        record["tools"]["bpftool"] = {"version": "bad", "sha256": "0" * 64}
+
+
 def test_back_to_back_mojo_mismatch_refuses_identically():
     parent = tempfile.mkdtemp(prefix="agree-mismatch-")
     manifest_path, out_dir = write_project(parent)

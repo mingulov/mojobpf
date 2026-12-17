@@ -243,7 +243,7 @@ def _command_check(args) -> int:
         None if args.lockfile is None
         else os.path.abspath(args.lockfile)
     )
-    report = probe_toolchain(ToolchainConfig(lockfile_path=lockfile))
+    report = probe_toolchain(ToolchainConfig(lockfile_path=lockfile, for_build=True))
     if args.lockfile is None and not args.json:
         # Discovery without validation must say so on every path:
         # automation must never mistake "ran fine" for "qualified".
