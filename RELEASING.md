@@ -161,10 +161,33 @@ Tags are never moved. A wrong tag is superseded by a new patch release.
    and compare the quickstart result with the evidence record. Keep the draft
    and protected qualification ref frozen. The draft workflow summary records
    the draft ID, build run/attempt and digest of `SHA256SUMS`.
-5. Stop at the verified draft. Publishing must go through a separately
-   reviewed, explicitly owner-approved GitHub Actions workflow. Do not
-   publish this draft by hand. Until that workflow and its protection
-   are in place, production publication is intentionally unavailable.
+5. The owner independently enables **immutable releases**, prepares the
+   `mojobpf-release-production` GitHub Environment with exactly the selected
+   tag as its only deployment rule (rule type Tag), requires the owner as
+   its sole reviewer, and disables bypass. Allow the owner to approve their
+   own dispatch: the approval history, separate dispatch and reviewer action
+   are each checked. Set protected environment variable
+   `MOJOBPF_RELEASE_IMMUTABILITY_REVIEWED=true` only after verifying that
+   immutable releases are enabled. Set repository variable
+   `MOJOBPF_RELEASE_PUBLISH_SHA` to the reviewed commit and
+   `MOJOBPF_RELEASE_PUBLISH_OPT_IN=true` only for this approved publication.
+6. After explicit owner approval, dispatch `release-publish.yml` on the exact
+   existing tag, selecting that draft ID, build run, build attempt and
+   verified `SHA256SUMS` digest. Do not publish by hand. After the read-only
+   preflight checks the exact Actions artifact and its attested
+   payload without requiring access to the unpublished draft. Then approve
+   the protected GitHub Environment for this run. The publishing job
+   repeats those checks and byte-compares the existing draft assets with
+   the attested build; it changes only
+   `draft` to `false` on the approved draft. It never builds, uploads,
+   creates a release/tag, or overwrites an edited draft. Do not edit a draft
+   while the workflow runs: GitHub does not offer a conditional compare-and-
+   swap for this update. The workflow verifies GitHub's returned immutable
+   status and exact asset IDs/digests. If the write succeeds but its
+   response or post-check fails, inspect the existing release; do not rerun
+   or replace the assets automatically.
+7. Disable both opt-ins after the cut. Post the announcement only after
+   independent verification of the published assets.
 
 PyPI upload happens only on a separate explicit owner decision.
 

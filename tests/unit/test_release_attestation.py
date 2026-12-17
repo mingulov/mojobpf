@@ -226,3 +226,51 @@ def test_final_draft_has_exact_server_reported_assets(tmp_path):
             release.draft_record(VERSION, tmp_path, bad)
     with pytest.raises(release.Refusal):
         release.draft_record(VERSION, tmp_path, {**metadata, "draft": False})
+
+
+def test_protected_publication_policy_requires_one_exact_owner_approval():
+    owner = 1794540
+    env = {
+        "id": 77, "name": "mojobpf-release-production",
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+        "protection_rules": [
+            {"type": "required_reviewers", "prevent_self_review": False,
+             "reviewers": [{"type": "User", "reviewer": {"id": owner, "login": "mingulov"}}]},
+        ],
+    }
+    policies = {"total_count": 1, "branch_policies": [{"name": f"v{VERSION}", "type": "tag"}]}
+    approval = {"state": "approved", "user": {"login": "mingulov", "id": owner},
+                "environments": [{"id": 77, "name": env["name"]}]}
+    assert release.protected_publish(env, policies, f"v{VERSION}") == 77
+    release.owner_approval([approval], 77)
+    for bad in ([], [{**approval, "state": "rejected"}],
+                [{**approval, "user": {"login": "other", "id": owner + 1}}],
+                [{**approval, "environments": [{"id": 78, "name": env["name"]}]}],
+                [approval, {**approval, "state": "rejected"}]):
+        with pytest.raises(release.Refusal):
+            release.owner_approval(bad, 77)
+    for bad in ({"total_count": 0, "branch_policies": []},
+                {"total_count": 1, "branch_policies": [{"name": "v*", "type": "tag"}]},
+                {"total_count": 1, "branch_policies": [{"name": f"v{VERSION}", "type": "branch"}]}):
+        with pytest.raises(release.Refusal):
+            release.protected_publish(env, bad, f"v{VERSION}")
+    with pytest.raises(release.Refusal):
+        release.protected_publish({**env, "protection_rules": []}, policies, f"v{VERSION}")
+
+
+def test_draft_metadata_rejects_reentry_and_unsealed_asset():
+    version = VERSION
+    rows = [{"id": i, "name": name, "size": i + 10, "digest": f"sha256:{HASH}",
+             "state": "uploaded"} for i, name in enumerate(release.asset_names(version), start=1)]
+    draft = {"id": 9, "draft": True, "prerelease": False, "immutable": False,
+             "tag_name": f"v{version}", "assets": rows, "author": {"login": "github-actions[bot]"}}
+    assert len(release.publication_snapshot(draft, 9, version, published=False)) == 7
+    for tweak in ({"id": 19}, {"draft": False}, {"prerelease": True}, {"tag_name": "other"},
+                  {"author": {"login": "mingulov"}}, {"assets": rows[:-1]}):
+        with pytest.raises(release.Refusal):
+            release.publication_snapshot({**draft, **tweak}, 9, version, published=False)
+    with pytest.raises(release.Refusal):
+        release.publication_snapshot({**draft, "draft": False}, 9, version, published=True)
+    assert (release.publication_snapshot({**draft, "draft": False, "immutable": True},
+                                         9, version, published=True)
+            == release.publication_snapshot(draft, 9, version, published=False))

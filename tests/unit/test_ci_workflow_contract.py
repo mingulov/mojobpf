@@ -87,6 +87,26 @@ def test_release_actions_are_pinned():
     assert "bash ci/release_attestation.sh draft" in writer
 
 
+def test_release_publication_is_manual_and_environment_gated():
+    import re
+
+    text = WORKFLOW.with_name("release-publish.yml").read_text(encoding="utf-8")
+    triggers = text.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert re.findall(r"^  ([a-z_]+):", triggers, re.M) == ["workflow_dispatch"]
+    assert "\npermissions: {}\n" in text
+    assert "github.ref_type == 'tag'" in text
+    assert "MOJOBPF_RELEASE_PUBLISH_OPT_IN == 'true'" in text
+    assert "github.run_attempt == 1" in text
+    assert "environment: mojobpf-release-production" in text
+    preflight, publish = text.split("  publish:\n", 1)
+    assert "contents: write" not in preflight
+    assert "needs: preflight" in publish and "contents: write" in publish
+    assert "id-token: write" not in text and "attestations: write" not in text
+    assert re.findall(r"uses:\s*(\S+)", text) == [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    ] * 2
+
+
 def test_dependabot_actions_only():
     import re
 
