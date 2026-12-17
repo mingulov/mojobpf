@@ -89,15 +89,73 @@ jobs:
           "${as_kvm[@]}" "$work/api" >> receipt
 
           status=fixture-provision-failed
-          # Only official signature-checked Noble packages; no repository code
-          # or guest binary is run with sudo. QEMU version is pinned on purpose.
-          qemu_pkg='1:8.2.2+ds-0ubuntu1.18'
-          sudo -n apt-get update -qq
-          sudo -n apt-get install -y --no-install-recommends \
-            "qemu-system-x86=$qemu_pkg" libarchive-tools
+          # Isolated package metadata from only the official HTTPS Noble
+          # archive, authenticated using the runner's installed Ubuntu keyring.
+          # The approved pocket chooses a security-current candidate; freeze
+          # that version and its unique signed index SHA for this experiment.
+          apt_root="$(mktemp -d /tmp/mojobpf-apt.XXXXXX)"
+          mkdir "$apt_root/lists"
+          chmod 755 "$apt_root" "$apt_root/lists"
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -s "$keyring"
+          cat > "$apt_root/noble.sources" <<'APT'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          APT
+          chmod 644 "$apt_root/noble.sources"
+          apt_options=(
+            "-o" "Dir::Etc::sourcelist=$apt_root/noble.sources"
+            "-o" "Dir::Etc::sourceparts=-"
+            "-o" "Dir::State::lists=$apt_root/lists"
+            "-o" "APT::Update::Error-Mode=any"
+            "-o" "APT::Get::AllowUnauthenticated=false"
+            "-o" "Acquire::AllowInsecureRepositories=false"
+            "-o" "Acquire::AllowDowngradeToInsecureRepositories=false"
+            "-o" "Acquire::https::Verify-Peer=true"
+            "-o" "Acquire::https::Verify-Host=true"
+            "-o" "Acquire::Languages=none"
+          )
+          sudo -n apt-get "${apt_options[@]}" update -qq
+          debs=()
+          for name in qemu-system-x86 libarchive-tools; do
+            version="$(apt-cache "${apt_options[@]}" policy "$name" | awk '/^[[:space:]]*Candidate:/ {print $2}')"
+            [[ "$version" =~ ^[0-9][A-Za-z0-9.+:~-]+$ ]]
+            if [[ "$name" == qemu-system-x86 ]]; then
+              [[ "$version" =~ ^1:8\.2\.2\+ds-0ubuntu1(\.[0-9]+)?$ ]]
+              qemu_pkg="$version"
+            fi
+            expected="$(apt-cache "${apt_options[@]}" show "$name=$version" |
+                awk '/^SHA256:/ {print $2}' | sort -u)"
+            [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+            printf 'fixture.source_index=%s version=%s sha256=%s\n' "$name" "$version" "$expected" >> receipt
+            apt-get "${apt_options[@]}" download "$name=$version"
+            candidates=("$name"_*.deb)
+            test "${#candidates[@]}" -eq 1
+            test -f "${candidates[0]}"
+            deb="$apt_root/$name.deb"
+            printf '%s  %s\n' "$expected" "${candidates[0]}" | sha256sum --strict -c -
+            test "$(dpkg-deb -f "${candidates[0]}" Package)" = "$name"
+            test "$(dpkg-deb -f "${candidates[0]}" Version)" = "$version"
+            mv -- "${candidates[0]}" "$deb"
+            chmod 644 "$deb"
+            debs+=("$deb")
+            printf 'fixture.archive=%s version=%s sha256=%s\n' "$name" "$version" "$expected" >> receipt
+          done
+          sudo -n apt-get "${apt_options[@]}" install -y --no-install-recommends "${debs[@]}"
           test "$(dpkg-query -W -f='${Version}' qemu-system-x86)" = "$qemu_pkg"
           /usr/bin/qemu-system-x86_64 --version | sed -n '1s/^/qemu.version=/p' >> receipt
-          printf 'qemu.package=%s\n' "$qemu_pkg" >> receipt
+          printf 'qemu.installed_package=%s archive=noble/noble-updates/noble-security\n' "$qemu_pkg" >> receipt
 
           # Identical separately published SHA256 on the Alpine CDN and dl-4.
           # The verified ISO is never booted: extract only its kernel.
