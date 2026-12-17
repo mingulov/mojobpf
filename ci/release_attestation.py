@@ -18,6 +18,9 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 REPO = "mingulov/mojobpf"
+OWNER_ID = 1794540
+PUBLISH_ENV = "mojobpf-release-production"
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
 QUALIFICATION_WORKFLOW = ".github/workflows/release-qualification.yml"
 QUALIFICATION_REF = "refs/heads/release/qualification"
 QUALIFICATION_FILES = {
@@ -232,6 +235,96 @@ def draft_record(version: str, directory: Path, record: dict) -> None:
 
 
 
+def publication_snapshot(record: dict, release_id: int, version: str, *,
+                         published: bool) -> list[tuple[str, int, int, str]]:
+    """Stable IDs and uploaded-byte digests, never a URL from server metadata."""
+    expected = set(asset_names(version))
+    assets = record.get("assets")
+    owner = mapping(record.get("author"), "release creator missing")
+    need(
+        integer(record.get("id"), release_id) and record.get("tag_name") == f"v{version}"
+        and record.get("draft") is (not published) and record.get("prerelease") is False
+        and (not published or record.get("immutable") is True)
+        and owner.get("login") == "github-actions[bot]"
+        and isinstance(assets, list) and len(assets) == len(expected),
+        "the exact Actions-created draft (or immutable published release) is required",
+    )
+    rows = []
+    for item in assets:
+        asset = mapping(item, "invalid release asset")
+        name, asset_id, size, digest = (asset.get(key) for key in ("name", "id", "size", "digest"))
+        need(isinstance(name, str) and name in expected and integer(asset_id)
+             and integer(size) and size <= ARCHIVE_LIMIT
+             and matches(f"sha256:{SHA256}", digest) and asset.get("state") == "uploaded",
+             "release asset identity or storage is invalid")
+        expected.remove(name)
+        rows.append((name, asset_id, size, digest))
+    need(not expected and len({row[1] for row in rows}) == len(rows),
+         "release assets are missing or duplicate")
+    return sorted(rows)
+
+
+def protected_publish(environment: dict, policies: dict, tag: str) -> int:
+    rules = environment.get("protection_rules")
+    branch = mapping(environment.get("deployment_branch_policy"), "deployment policy missing")
+    entries = policies.get("branch_policies")
+    need(
+        environment.get("name") == PUBLISH_ENV and integer(environment.get("id"))
+        and isinstance(rules, list)
+        and branch.get("protected_branches") is False and branch.get("custom_branch_policies") is True
+        and integer(policies.get("total_count"), 1) and isinstance(entries, list) and len(entries) == 1,
+        "publication environment is absent or not restricted to one exact tag",
+    )
+    policy = mapping(entries[0], "invalid deployment ref rule")
+    need(policy.get("name") == tag and policy.get("type") == "tag",
+         "publication environment must match just the exact release tag")
+    reviewers = [rule for rule in rules
+                 if mapping(rule, "invalid environment rule").get("type") == "required_reviewers"]
+    need(len(reviewers) == 1, "publication requires GitHub's environment review")
+    members = reviewers[0].get("reviewers")
+    need(isinstance(members, list) and len(members) == 1 and reviewers[0].get("prevent_self_review") is False,
+         "publication must require the sole owner as reviewer")
+    member = mapping(members[0], "invalid required reviewer")
+    reviewer = mapping(member.get("reviewer"), "invalid reviewer identity")
+    need(member.get("type") == "User" and reviewer.get("login") == "mingulov"
+         and integer(reviewer.get("id"), OWNER_ID), "unrecognized publication reviewer")
+    return environment["id"]
+
+
+def owner_approval(history, environment_id: int) -> None:
+    need(isinstance(history, list), "missing GitHub deployment review history")
+    selected = []
+    for item in history:
+        event = mapping(item, "bad deployment review record")
+        envs = event.get("environments")
+        need(isinstance(envs, list), "bad review environment list")
+        for value in envs:
+            env = mapping(value, "bad reviewed environment")
+            if integer(env.get("id"), environment_id) and env.get("name") == PUBLISH_ENV:
+                selected.append(event)
+    need(len(selected) == 1, "expected one review of this exact environment in this run")
+    reviewer = mapping(selected[0].get("user"), "environment review user missing")
+    need(selected[0].get("state") == "approved" and reviewer.get("login") == "mingulov"
+         and integer(reviewer.get("id"), OWNER_ID), "publication did not receive explicit owner approval")
+
+
+def release_run(run: dict, expected_id: int, attempt: int, commit: str, tag: str) -> None:
+    repo = mapping(run.get("repository"), "release run repository missing")
+    source = mapping(run.get("head_repository"), "release run source missing")
+    need(
+        integer(run.get("id"), expected_id) and integer(run.get("run_attempt"), attempt)
+        and run.get("path") == RELEASE_WORKFLOW and run.get("event") == "push"
+        and run.get("status") == "completed" and run.get("conclusion") == "success"
+        and run.get("head_sha") == commit and run.get("head_branch") == tag
+        and repo.get("full_name") == source.get("full_name") == REPO
+        and integer(repo.get("id")) and integer(source.get("id"), repo["id"]),
+        "the selected draft-build workflow did not succeed on the exact stable tag",
+    )
+    for key in ("actor", "triggering_actor"):
+        need(integer(mapping(run.get(key), "release run actor missing").get("id"), OWNER_ID),
+             "draft build was not owner-triggered")
+
+
 def check_board(board: dict, commit: str) -> None:
     lanes, cells, scope = (board.get(key) for key in ("lanes", "results", "scope"))
     merged = board.get("merged_from")
@@ -338,6 +431,23 @@ def main(argv: list[str] | None = None) -> int:
     check_draft.add_argument("version")
     check_draft.add_argument("directory", type=Path)
     check_draft.add_argument("record", type=Path)
+    for command in ("publish-policy", "publish-approval", "publish-draft-run", "publish-snapshot"):
+        pub = commands.add_parser(command)
+        pub.add_argument("record", type=Path)
+        if command == "publish-policy":
+            pub.add_argument("policies", type=Path)
+            pub.add_argument("tag")
+        elif command == "publish-approval":
+            pub.add_argument("environment_id", type=int)
+        elif command == "publish-draft-run":
+            pub.add_argument("run", type=int)
+            pub.add_argument("attempt", type=int)
+            pub.add_argument("commit")
+            pub.add_argument("tag")
+        else:
+            pub.add_argument("id", type=int)
+            pub.add_argument("version")
+            pub.add_argument("--published", action="store_true")
     for command in ("qualification-envelope", "qualification-files", "release-transfer"):
         sub = commands.add_parser(command)
         sub.add_argument("commit")
@@ -367,6 +477,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(entry)
         elif args.command == "draft-record":
             draft_record(args.version, args.directory, document(args.record))
+        elif args.command == "publish-policy":
+            print(protected_publish(document(args.record), document(args.policies), args.tag))
+        elif args.command == "publish-approval":
+            owner_approval(parsed_json(args.record), args.environment_id)
+        elif args.command == "publish-draft-run":
+            release_run(document(args.record), args.run, args.attempt, args.commit, args.tag)
+        elif args.command == "publish-snapshot":
+            for row in publication_snapshot(document(args.record), args.id, args.version,
+                                            published=args.published):
+                print(*row)
         elif args.command.startswith("qualification"):
             selection = pointer(args.message.read_text(encoding="utf-8"))
             if args.command == "qualification-files":

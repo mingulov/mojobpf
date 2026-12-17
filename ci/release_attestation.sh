@@ -6,6 +6,7 @@ readonly api="repos/$repo"
 readonly qual_ref=refs/heads/release/qualification
 readonly qual_workflow=.github/workflows/release-qualification.yml
 readonly release_workflow=.github/workflows/release.yml
+readonly publish_env=mojobpf-release-production
 readonly ownersigners=f3d8f50ad805a04b92870152be983be3e84e8d6dd77ca91d046f58dbf307be0e
 readonly cli_version=2.108.0
 readonly cli_archive_sha256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
@@ -16,7 +17,7 @@ check_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]] || fail "expected exact commit/tag obje
 check_id() { [[ $1 =~ ^[1-9][0-9]{0,17}$ ]] || fail "expected numeric Actions identity"; }
 
 release_context() {
-  [[ $GITHUB_REPOSITORY == "$repo" && $GITHUB_EVENT_NAME == push &&
+  [[ $GITHUB_REPOSITORY == "$repo" && $GITHUB_EVENT_NAME == "${1:-push}" &&
      $GITHUB_ACTOR == mingulov && $GITHUB_TRIGGERING_ACTOR == mingulov ]] ||
     fail "expected authorized first-party owner tag event"
   [[ $GITHUB_REF =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
@@ -27,7 +28,7 @@ release_context() {
 }
 
 release_identity() {
-  release_context
+  release_context "${1:-push}"
   printf '%s  docs/allowed_signers\n' "$ownersigners" | sha256sum --strict --check - >/dev/null
   tag_oid=$(git rev-parse --verify "$GITHUB_REF^{tag}")
   commit=$(git rev-parse --verify "$GITHUB_REF^{commit}")
@@ -181,9 +182,112 @@ draft_assets() {
   fi
 }
 
+publish_policy() {
+  local folder="$1" base="$api/environments/$publish_env"
+  (ulimit -f 8192; github_api "$base" >"$folder/environment.json")
+  (ulimit -f 8192; github_api "$base/deployment-branch-policies?per_page=100" >"$folder/ref-policy.json")
+  python3 ci/release_attestation.py publish-policy \
+    "$folder/environment.json" "$folder/ref-policy.json" "$tag"
+}
+
+draft_snapshot() {
+  local folder="$1" out="$2" only
+  only=$(github_api "$api/releases?per_page=100" --paginate \
+    --jq ".[] | select(.tag_name == \"$tag\") | .id")
+  [[ $only == "$PUBLISH_DRAFT_ID" ]] || fail "tag does not have only the approved draft"
+  (ulimit -f 8192; github_api "$api/releases/$PUBLISH_DRAFT_ID" >"$folder/release.json")
+  python3 ci/release_attestation.py publish-snapshot "$folder/release.json" \
+    "$PUBLISH_DRAFT_ID" "$version" >"$out"
+}
+
+verify_transferred_build() {
+  local folder="$1" selected id digest raw_assets file
+  local -a assets
+  mkdir -m 0700 "$folder"
+  selected=$(github_api "$api/actions/runs/$PUBLISH_BUILD_RUN/artifacts?name=release-assets-$PUBLISH_BUILD_RUN-$PUBLISH_BUILD_ATTEMPT" \
+    --jq '.artifacts[] | select(.expired == false) | "\(.id) \(.digest)"')
+  [[ $selected =~ ^([1-9][0-9]{0,17})[[:blank:]]sha256:([0-9a-f]{64})$ ]] ||
+    fail "selected draft-build attempt does not have one eligible transfer"
+  id=${BASH_REMATCH[1]}
+  digest=${BASH_REMATCH[2]}
+  transfer_binding="$id:$digest"
+  fetch_artifact "$id" "$folder"
+  python3 ci/release_attestation.py release-transfer "$commit" "$version" \
+    "$id" "$PUBLISH_BUILD_RUN" "$PUBLISH_BUILD_ATTEMPT" "$digest" "$folder/artifact.json" \
+    "$folder/artifact.zip" "$folder/assets"
+  raw_assets=$(python3 ci/release_attestation.py assets "$version" "$folder/assets")
+  mapfile -t assets <<< "$raw_assets"
+  for file in "${assets[@]}"; do
+    verify_attested_file "$file" "$release_workflow" "$GITHUB_REF" "$commit" \
+      "$PUBLISH_BUILD_RUN" "$PUBLISH_BUILD_ATTEMPT"
+  done
+  printf '%s  %s\n' "$PUBLISH_MANIFEST_SHA256" "$folder/assets/SHA256SUMS" | sha256sum --strict --check - >/dev/null
+}
+
+publish_draft() {
+  local mode="$1" folder environment_id file asset_id size sha
+  release_identity workflow_dispatch
+  [[ ${PUBLISH_OPT_IN:-false} == true ]] || fail "publication not explicitly enabled"
+  [[ $GITHUB_RUN_ATTEMPT == 1 ]] || fail "publication reruns are not authorized"
+  check_id "$GITHUB_RUN_ID"
+  check_id "$PUBLISH_DRAFT_ID"
+  check_id "$PUBLISH_BUILD_RUN"
+  check_id "$PUBLISH_BUILD_ATTEMPT"
+  [[ $PUBLISH_MANIFEST_SHA256 =~ ^[0-9a-f]{64}$ ]] || fail "expected reviewed SHA256SUMS digest"
+  folder=$(mktemp -d "$RUNNER_TEMP/mojobpf-release-publish.XXXXXXXX")
+  trap "rm -rf -- $(printf '%q' "$folder")" EXIT
+  environment_id=$(publish_policy "$folder")
+  if [[ $mode == publish ]]; then
+    [[ $PUBLISH_IMMUTABILITY_REVIEWED == true ]] || fail "owner has not confirmed immutable releases"
+    [[ $environment_id == "$PREFLIGHT_ENVIRONMENT" ]] || fail "review environment changed"
+    (ulimit -f 8192; github_api "$api/actions/runs/$GITHUB_RUN_ID/approvals" >"$folder/approval.json")
+    python3 ci/release_attestation.py publish-approval "$folder/approval.json" "$environment_id"
+  fi
+  qualified_candidate "$folder"
+  (ulimit -f 8192; github_api "$api/actions/runs/$PUBLISH_BUILD_RUN" >"$folder/build.json")
+  python3 ci/release_attestation.py publish-draft-run "$folder/build.json" \
+    "$PUBLISH_BUILD_RUN" "$PUBLISH_BUILD_ATTEMPT" "$commit" "$tag"
+  verify_transferred_build "$folder/transfer"
+  if [[ $mode == preflight ]]; then
+    # GitHub does not guarantee draft visibility to a read-only token.
+    # Verify the exact Actions artifact instead; never grant extra rights
+    # to fetch unpublished drafts before actual environment approval.
+    printf 'environment_id=%s\ntransfer=%s\n' "$environment_id" "$transfer_binding" >> "$GITHUB_OUTPUT"
+    exit 0
+  fi
+  [[ $transfer_binding == "$PREFLIGHT_TRANSFER" ]] || fail "the immutable build artifact changed"
+  draft_snapshot "$folder" "$folder/assets-pre"
+  mkdir -m 0700 "$folder/assets"
+  while read -r file asset_id size sha; do
+    check_id "$asset_id"
+    (ulimit -f 49152; github_api -H 'Accept: application/octet-stream' \
+      "$api/releases/assets/$asset_id" >"$folder/assets/$file")
+    [[ $(wc -c <"$folder/assets/$file") -eq $size ]] || fail "draft download size mismatch"
+    printf '%s  %s\n' "${sha#sha256:}" "$folder/assets/$file" | sha256sum --strict --check - >/dev/null
+    cmp -s "$folder/transfer/assets/$file" "$folder/assets/$file" ||
+      fail "draft asset does not match the exact attested build bytes"
+  done <"$folder/assets-pre"
+  draft_snapshot "$folder" "$folder/assets-current"
+  cmp -s "$folder/assets-pre" "$folder/assets-current" || fail "draft changed during verification"
+  [[ $(publish_policy "$folder") == "$environment_id" ]] || fail "review environment changed"
+  remote_tag_lease "$tag_oid"
+  default_branch_lease
+
+  # No file, note, tag, or target fields are changed. A rerun cannot overwrite
+  # the now-published release. No retry if the API outcome is ambiguous.
+  (ulimit -f 8192; github_api --method PATCH "$api/releases/$PUBLISH_DRAFT_ID" \
+    -F draft=false >"$folder/published.json")
+  python3 ci/release_attestation.py publish-snapshot "$folder/published.json" \
+    "$PUBLISH_DRAFT_ID" "$version" --published >"$folder/assets-published"
+  cmp -s "$folder/assets-pre" "$folder/assets-published" || fail "published assets do not match verified draft"
+  remote_tag_lease "$tag_oid"
+}
+
 case "${1:-}" in
   bootstrap) bootstrap_cli ;;
   admit) admit ;;
   draft) draft_assets ;;
-  *) fail "expected bootstrap, admit or draft" ;;
+  preflight) publish_draft preflight ;;
+  publish) publish_draft publish ;;
+  *) fail "expected bootstrap, admit, draft, preflight or publish" ;;
 esac
