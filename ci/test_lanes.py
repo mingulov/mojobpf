@@ -137,6 +137,7 @@ OWNERS = {
         'tests/unit/test_capability_inventory.py',
         'tests/unit/test_frontend_cfg_oracle.py',
         'tests/unit/test_guest_proc.py',
+        'tests/unit/test_hosted_provision.py',
         'tests/unit/test_lock_refresh.py',
         'tests/unit/test_native_adapter.py',
         'tests/unit/test_nm_crosscheck.py',

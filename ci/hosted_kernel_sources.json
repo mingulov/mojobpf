@@ -1,0 +1,12 @@
+{
+  "linux-image-unsigned-6.12.0-061200-generic_6.12.0-061200.202411220723_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v6.12/amd64/linux-image-unsigned-6.12.0-061200-generic_6.12.0-061200.202411220723_amd64.deb",
+  "linux-image-unsigned-6.6.0-060600-generic_6.6.0-060600.202311151808_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v6.6/amd64/linux-image-unsigned-6.6.0-060600-generic_6.6.0-060600.202311151808_amd64.deb",
+  "linux-image-unsigned-7.0.14-070014-generic_7.0.14-070014.202606271041_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v7.0.14/amd64/linux-image-unsigned-7.0.14-070014-generic_7.0.14-070014.202606271041_amd64.deb",
+  "linux-image-unsigned-7.2.0-070200-generic_7.2.0-070200.202608162350_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v7.2/amd64/linux-image-unsigned-7.2.0-070200-generic_7.2.0-070200.202608162350_amd64.deb",
+  "linux-image-unsigned-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v7.4-rc4/amd64/linux-image-unsigned-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb",
+  "linux-modules-6.12.0-061200-generic_6.12.0-061200.202411220723_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v6.12/amd64/linux-modules-6.12.0-061200-generic_6.12.0-061200.202411220723_amd64.deb",
+  "linux-modules-6.6.0-060600-generic_6.6.0-060600.202311151808_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v6.6/amd64/linux-modules-6.6.0-060600-generic_6.6.0-060600.202311151808_amd64.deb",
+  "linux-modules-7.0.14-070014-generic_7.0.14-070014.202606271041_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v7.0.14/amd64/linux-modules-7.0.14-070014-generic_7.0.14-070014.202606271041_amd64.deb",
+  "linux-modules-7.2.0-070200-generic_7.2.0-070200.202608162350_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v7.2/amd64/linux-modules-7.2.0-070200-generic_7.2.0-070200.202608162350_amd64.deb",
+  "linux-modules-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb": "https://kernel.ubuntu.com/~kernel-ppa/mainline/v7.4-rc4/amd64/linux-modules-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb"
+}
