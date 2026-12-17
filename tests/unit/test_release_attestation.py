@@ -170,6 +170,60 @@ def test_full_board_is_exact_not_just_a_count():
         release.check_board(bad, COMMIT)
 
 
+QUICKSTART_KERNEL = "6.12.0-061200-generic"
+
+
+def good_guest_checks():
+    return {
+        "kvm": {
+            "observed_accelerator": "kvm",
+            "exit_code": 0,
+            "kernel_verified": True,
+            "kernel_release": QUICKSTART_KERNEL,
+            "load_verified": True,
+            "unload_verified": True,
+            "cleanup_verified": True,
+            "packets_observed": 8,
+            "packet_runs": [
+                {"repeat": 3, "map": "mojobpf_map0", "value": 3},
+                {"repeat": 5, "map": "mojobpf_map0", "value": 8},
+            ],
+        },
+        "tcg": {
+            "observed_accelerator": "tcg",
+            "exit_code": 0,
+            "kernel_verified": True,
+            "kernel_release": QUICKSTART_KERNEL,
+            "load_verified": True,
+            "unload_verified": True,
+            "cleanup_verified": True,
+        },
+    }
+
+
+def write_qualification_files(directory, checks):
+    data = {
+        "matrix-report.json": good_board(),
+        "host.json": {"schema": "mojobpf-host-qualification/v1", "commit": COMMIT,
+                      "profile_sha256": PROFILE, "runner_environment": "github-hosted",
+                      "lanes": {lane: {"task": f"test-{lane}", "exit_code": 0,
+                                       "passed": 100, "failed": 0, "skipped": 0}
+                                for lane in release.HOST_LANES}},
+        "guest-quickstart.json": {
+            "schema": "mojobpf-guest-quickstart/v1", "commit": COMMIT,
+            "profile_sha256": PROFILE, "runner_environment": "github-hosted",
+            "checks": checks,
+        },
+    }
+    for source, value in data.items():
+        (directory / source).write_text(json.dumps(value))
+    envelope = {"schema": "mojobpf-release-qualification/v1", "commit": COMMIT,
+                "run_id": 57, "run_attempt": 2, "profile_sha256": PROFILE,
+                "protected_ref": True,
+                "files": {name: release.digest(directory / name) for name in data}}
+    (directory / "qualification.json").write_text(json.dumps(envelope))
+
+
 def test_qualification_checks_all_components_after_outer_verification(tmp_path):
     data = {
         "matrix-report.json": good_board(),
@@ -181,9 +235,7 @@ def test_qualification_checks_all_components_after_outer_verification(tmp_path):
         "guest-quickstart.json": {
             "schema": "mojobpf-guest-quickstart/v1", "commit": COMMIT,
             "profile_sha256": PROFILE, "runner_environment": "github-hosted",
-            "checks": {mode: {"observed_accelerator": mode, "exit_code": 0,
-                              "kernel_verified": True, "packets_observed": 1}
-                       for mode in ("kvm", "tcg")},
+            "checks": good_guest_checks(),
         },
     }
     for source, value in data.items():
@@ -202,6 +254,110 @@ def test_qualification_checks_all_components_after_outer_verification(tmp_path):
         if update_digest:
             envelope["files"][raw.name] = release.digest(raw)
             manifest.write_text(json.dumps(envelope))
+        with pytest.raises(release.Refusal):
+            release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_tcg_quickstart_accepts_load_unload_without_packet_execution(tmp_path):
+    write_qualification_files(tmp_path, good_guest_checks())
+    release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_tcg_quickstart_rejects_packet_claims(tmp_path):
+    for field, value in (("packets_observed", 1),
+                         ("packet_runs", [{"repeat": 3, "map": "mojobpf_map0", "value": 3}])):
+        checks = good_guest_checks()
+        checks["tcg"][field] = value
+        write_qualification_files(tmp_path, checks)
+        with pytest.raises(release.Refusal):
+            release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_kvm_quickstart_requires_exact_map_readings(tmp_path):
+    good = [
+        {"repeat": 3, "map": "mojobpf_map0", "value": 3},
+        {"repeat": 5, "map": "mojobpf_map0", "value": 8},
+    ]
+    bad_runs = [
+        [{"repeat": 8, "map": "mojobpf_map0", "value": 8}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": 3}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": 3},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 7}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": 2},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 8}],
+        [{"repeat": 4, "map": "mojobpf_map0", "value": 3},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 8}],
+        [{"repeat": "3", "map": "mojobpf_map0", "value": 3},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 8}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": "3"},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 8}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": True},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 8}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": 3},
+         {"repeat": 5, "map": "other_map", "value": 8}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": 3},
+         {"repeat": 5, "map": "mojobpf_map0"}],
+        [{"repeat": 3, "map": "mojobpf_map0", "value": 3},
+         {"repeat": 5, "map": "mojobpf_map0", "value": 8},
+         {"repeat": 1, "map": "mojobpf_map0", "value": 9}],
+        "not-a-list",
+    ]
+    for runs in bad_runs:
+        checks = good_guest_checks()
+        checks["kvm"]["packet_runs"] = runs
+        write_qualification_files(tmp_path, checks)
+        with pytest.raises(release.Refusal):
+            release.qualification_files(tmp_path, SELECTOR, COMMIT)
+    checks = good_guest_checks()
+    checks["kvm"]["packet_runs"] = good
+    write_qualification_files(tmp_path, checks)
+    release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_kvm_quickstart_requires_positive_packet_count(tmp_path):
+    for packets in (0, -1, "8", True, None):
+        checks = good_guest_checks()
+        checks["kvm"]["packets_observed"] = packets
+        write_qualification_files(tmp_path, checks)
+        with pytest.raises(release.Refusal):
+            release.qualification_files(tmp_path, SELECTOR, COMMIT)
+    checks = good_guest_checks()
+    del checks["kvm"]["packet_runs"]
+    write_qualification_files(tmp_path, checks)
+    with pytest.raises(release.Refusal):
+        release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_guest_quickstart_requires_per_mode_identity_and_lifecycle(tmp_path):
+    for mode in ("kvm", "tcg"):
+        for field, value in (("observed_accelerator", None),
+                             ("exit_code", 1),
+                             ("exit_code", "0"),
+                             ("kernel_verified", False),
+                             ("kernel_release", "6.6.0-060600-generic"),
+                             ("kernel_release", None),
+                             ("load_verified", False),
+                             ("unload_verified", False),
+                             ("cleanup_verified", False)):
+            checks = good_guest_checks()
+            checks[mode][field] = value
+            write_qualification_files(tmp_path, checks)
+            with pytest.raises(release.Refusal):
+                release.qualification_files(tmp_path, SELECTOR, COMMIT)
+        for field in ("kernel_release", "load_verified", "unload_verified",
+                      "cleanup_verified"):
+            checks = good_guest_checks()
+            del checks[mode][field]
+            write_qualification_files(tmp_path, checks)
+            with pytest.raises(release.Refusal):
+                release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_guest_quickstart_rejects_swapped_modes(tmp_path):
+    for mode, claimed in (("kvm", "tcg"), ("tcg", "kvm")):
+        checks = good_guest_checks()
+        checks[mode]["observed_accelerator"] = claimed
+        write_qualification_files(tmp_path, checks)
         with pytest.raises(release.Refusal):
             release.qualification_files(tmp_path, SELECTOR, COMMIT)
 

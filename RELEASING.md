@@ -107,6 +107,13 @@ receipt schemas and checks are in `ci/release_attestation.py`. Attest only
 after checking original outputs; no signing or release job can stand in
 for qualifying the candidate.
 
+Each guest-quickstart check (`tcg`, `kvm`) records the observed
+accelerator, a zero exit, `kernel_verified`, the v6.12 guest kernel
+release, and verified load, unload and cleanup. TCG carries no packet
+fields: it only loads and unloads. KVM additionally records a positive
+`packets_observed` count and the two same-map readings after three then
+five runs, values 3 then 8. A single final count never qualifies.
+
 The owner freezes `MOJOBPF_RELEASE_DRAFT_SHA` at the reviewed commit
 and opts in with `MOJOBPF_RELEASE_DRAFT_OPT_IN=true` only after reviewing
 the workflow and evidence. The signed annotated tag binds the exact

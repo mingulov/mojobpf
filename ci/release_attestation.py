@@ -34,6 +34,12 @@ ID = r"[1-9][0-9]{0,17}"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 HOST_LANES = ("unit", "compiler", "package", "smoke")
 
+# The guest quickstart runs the counter on the v6.12 guest in both modes.
+# TCG only loads and unloads; only KVM executes packets and reads the map
+# after three runs and five further runs, observing 3 then 8.
+QUICKSTART_KERNEL_RELEASE = "6.12.0-061200-generic"
+QUICKSTART_PACKET_RUNS = ((3, 3), (5, 8))
+
 # This is the explicitly reviewed release slice, not all suites or any TCG
 # cells. Changing it is a release-policy review, not runtime auto-detection.
 LANES = {
@@ -410,8 +416,29 @@ def qualification_files(directory: Path, selection: tuple, commit: str) -> None:
     for mode, value in checks.items():
         lane = mapping(value, "bad guest quickstart record")
         need(lane.get("observed_accelerator") == mode and integer(lane.get("exit_code"), 0)
-             and lane.get("kernel_verified") is True and integer(lane.get("packets_observed")),
-             "guest quickstart lacks observed accelerator, kernel or packet proof")
+             and lane.get("kernel_verified") is True
+             and lane.get("kernel_release") == QUICKSTART_KERNEL_RELEASE
+             and lane.get("load_verified") is True
+             and lane.get("unload_verified") is True
+             and lane.get("cleanup_verified") is True,
+             "guest quickstart lacks observed accelerator, kernel identity, load, unload or cleanup proof")
+        if mode == "tcg":
+            need("packets_observed" not in lane and "packet_runs" not in lane,
+                 "tcg quickstart must not claim packet execution")
+            continue
+        need(integer(lane.get("packets_observed")), "kvm quickstart lacks packet proof")
+        runs = lane.get("packet_runs")
+        need(isinstance(runs, list) and len(runs) == len(QUICKSTART_PACKET_RUNS),
+             "kvm quickstart must read the map after three then five runs")
+        names = set()
+        for run, (repeat, reading) in zip(runs, QUICKSTART_PACKET_RUNS):
+            entry = mapping(run, "bad kvm packet reading")
+            need(integer(entry.get("repeat"), repeat)
+                 and integer(entry.get("value"), reading)
+                 and isinstance(entry.get("map"), str) and entry["map"],
+                 "kvm quickstart lacks the exact 3 then 8 map readings")
+            names.add(entry["map"])
+        need(len(names) == 1, "kvm quickstart must read the same map twice")
 
 
 def main(argv: list[str] | None = None) -> int:
