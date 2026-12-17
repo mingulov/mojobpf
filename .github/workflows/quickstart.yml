@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+name: First user compile and inspect
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  first-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - family: Ubuntu 24.04 checkout
+            image: ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+            environment: default
+            source: checkout
+          - family: Fedora 44 source archive
+            image: fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0
+            environment: llvm7
+            source: archive
+    name: ${{ matrix.family }}
+    env:
+      IMAGE: ${{ matrix.image }}
+      MOJOBPF_QUICKSTART_ENV: ${{ matrix.environment }}
+      SOURCE_FORM: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Prepare source and verified bootstrap (host only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir bootstrap home stage cache
+          curl --proto '=https' --retry 3 -fsSL https://github.com/prefix-dev/pixi/releases/download/v0.83.0/pixi-x86_64-unknown-linux-musl.tar.gz -o pixi.tar.gz
+          echo '064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551  pixi.tar.gz' | sha256sum -c -
+          tar -xf pixi.tar.gz -C bootstrap pixi
+          if [[ "$SOURCE_FORM" == archive ]]; then
+            python3 -m venv "$RUNNER_TEMP/sdist-env"
+            echo 'setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2' > backend.txt
+            sdist-env/bin/pip install --only-binary=:all: --require-hashes -r backend.txt
+            (cd "$GITHUB_WORKSPACE" && "$RUNNER_TEMP/sdist-env/bin/python" setup.py sdist --dist-dir "$RUNNER_TEMP")
+            tar -xf mojobpf-*.tar.gz -C stage --strip-components=1
+            test ! -e stage/.git
+          else
+            git clone --local "$GITHUB_WORKSPACE" stage/checkout
+            git -C stage/checkout checkout --detach "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          fi
+          docker pull --platform linux/amd64 "$IMAGE"
+      - name: Cold user build, then repeat disconnected
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/stage"
+          if [[ "$SOURCE_FORM" == checkout ]]; then source+="/checkout"; fi
+          common=(--rm --platform linux/amd64 --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges
+            --read-only --tmpfs /tmp:rw,mode=1777 -v "$source:/src" -w /src
+            -v "$RUNNER_TEMP/bootstrap:/bootstrap:ro" -v "$RUNNER_TEMP/home:/home/newuser"
+            -v "$RUNNER_TEMP/cache:/cache" -e HOME=/home/newuser -e PIXI_CACHE_DIR=/cache
+            -e PATH=/bootstrap:/usr/bin:/bin -e MOJOBPF_QUICKSTART_ENV)
+          echo "source=$(git rev-parse HEAD) format=$SOURCE_FORM image=$IMAGE env=$MOJOBPF_QUICKSTART_ENV"
+          time docker run "${common[@]}" "$IMAGE" sh -ec '
+            cat /etc/os-release; uname -m; getconf GNU_LIBC_VERSION; pixi --version; id
+            test ! -e "$HOME/.pixi"; test ! -e quickstart/.pixi
+            for name in mojo llc bpftool cmake ninja gcc g++; do
+              if command -v "$name"; then echo "unexpected preinstalled development tool: $name" >&2; exit 1; fi
+            done
+            sh quickstart/counter
+            du -sh /cache quickstart/.pixi
+            pixi list --manifest-path quickstart/pixi.toml --environment "$MOJOBPF_QUICKSTART_ENV"
+          '
+          time docker run "${common[@]}" --network none -e PIXI_OFFLINE=true "$IMAGE" sh -ec '
+            pixi run --manifest-path quickstart/pixi.toml --environment "$MOJOBPF_QUICKSTART_ENV" --frozen --executable python -I quickstart/acceptance.py
+          '

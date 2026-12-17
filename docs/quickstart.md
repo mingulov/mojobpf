@@ -2,6 +2,11 @@
 
 # MojoBPF quickstart
 
+**First time here?** From this checkout or unpacked source archive run
+`sh quickstart/counter`. [Portable source build](install.md#portable-source-build)
+uses a project-local compiler; the instructions below describe the
+separate historical wheel and release environment.
+
 Build a Mojo XDP counter into a standard BPF object, then inspect
 the result. **Steps 1–6 run unprivileged on the host** and stop at
 the object and its evidence file. Only steps 7–8 use a disposable

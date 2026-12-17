@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+set -eu
+case "$0" in */*) dir=${0%/*};; *) dir=.;; esac
+dir=$(CDPATH= cd -- "$dir" && pwd -P)
+if ! command -v pixi >/dev/null 2>&1; then
+    echo "Install Pixi for Linux: https://pixi.sh/latest/installation/ ; then rerun this command." >&2
+    exit 3
+fi
+# An ad-hoc Pixi task may change its working directory. Carry the original
+# one explicitly, including spaces, without relying on shell activation.
+exec pixi run --manifest-path "$dir/pixi.toml" --environment "${MOJOBPF_QUICKSTART_ENV:-default}" \
+    --frozen --executable python -I "$dir/counter.py" --invoked-from "$PWD" "$@"

@@ -14,6 +14,34 @@ doesn't bundle Mojo, LLVM or the native lowering tool.
 
 ## Start with a counter
 
+From **this source tree** (or its unpacked source distribution), install
+[Pixi](https://pixi.sh/latest/installation/) on x86-64 Linux, then run:
+
+```sh
+sh quickstart/counter
+```
+
+Pixi provisions Mojo 1.2.0, its standard library, LLVM, C/C++, binutils,
+CMake and Ninja. The command builds the native lowerer locally, compiles
+the Mojo source and inspects the actual object. Look for
+`ELF inspection OK:` followed by the path to `out/xdp_counter.bpf.o`,
+the reported helper IDs `1, 2` and `out/xdp_counter.evidence.json`.
+No root, system compiler, bpftool, kernel headers or KVM is required.
+It never loads the program. This command is not in the published 1.0.2 archive.
+
+Now edit the program and build again, reusing the toolchain:
+
+```sh
+cp -r examples/xdp_counter my-counter
+sed -i 's/old + 1/old + 2/' my-counter/counter.mojo
+sh quickstart/counter --manifest my-counter/mojobpf.toml --out-dir out/mine
+```
+
+Compare the two printed object digests. Relative paths start in your
+current directory; an existing checkout of another project isn't needed.
+See the [portable toolchain notes](docs/install.md#portable-source-build)
+for prerequisites, offline use and troubleshooting.
+
 The [XDP counter](examples/xdp_counter/counter.mojo) increments
 entry 0 of an array map and returns `XDP_PASS` (2). It counts
 invocations without reading packet bytes. Here's the Mojo entry
