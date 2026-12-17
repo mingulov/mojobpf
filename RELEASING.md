@@ -85,60 +85,95 @@ wheel-content diff vs the checksums table must be empty.
 
 ## 5. Tag
 
-The owner creates the signed tag at the final candidate.
-Signing uses SSH (`gpg.format=ssh`) with the owner's key,
-configured once per checkout (values below are the 1.0.1
-cut's):
+### Qualification selector
+
+Run the reviewed qualification workflow on the protected
+`refs/heads/release/qualification` ref, at exactly the reviewed release
+commit. Check the owner-dispatched successful run, protected ref,
+explicitly approved hosted profile, exact 140 KVM cells, all four canonical
+host lanes, and separate KVM/TCG quickstart. The TCG spot is not a KVM cell.
+An observation-only run, old report, potential runner capability, or an
+ordinary green PR does not qualify a release. If the protected producer
+or any required evidence is unavailable, stop without tagging.
+
+The qualification job uploads a flat `release-qualification-<run>-<attempt>`
+Actions artifact and attests `qualification.json` using the same revision
+as the run. Its schema `mojobpf-release-qualification/v1` binds `commit`,
+`run_id`, `run_attempt`, `profile_sha256`, `protected_ref: true` and the
+literal SHA-256 digests of `matrix-report.json`, `host.json`, and
+`guest-quickstart.json`. The matrix is the original scoped merge output,
+not a normalized summary or a VMM preflight. The host and quickstart
+receipt schemas and checks are in `ci/release_attestation.py`. Attest only
+after checking original outputs; no signing or release job can stand in
+for qualifying the candidate.
+
+The owner freezes `MOJOBPF_RELEASE_DRAFT_SHA` at the reviewed commit
+and opts in with `MOJOBPF_RELEASE_DRAFT_OPT_IN=true` only after reviewing
+the workflow and evidence. The signed annotated tag binds the exact
+external qualification; it does not require a tracked file to include
+the SHA-256 of evidence that itself names the source commit. Include
+exactly one line in the annotation, replacing each placeholder:
+
+```text
+Qualification-v1: <run-id> <run-attempt> <artifact-id> <zip-sha256> <approved-profile-sha256>
+```
+
+The two digests are lowercase hex with no `sha256:` prefix. The artifact
+must belong to that exact latest completed attempt and not be expired.
+Keep the protected qualification ref at the reviewed commit until
+admission and draft verification are complete.
+
+The owner creates the SSH-signed tag and verifies it in a candidate
+checkout (replace `vX.Y.Z` with the reviewed version):
 
 ```bash
 git config gpg.format ssh
 git config user.signingkey ~/.ssh/id_ed25519.pub
 git config gpg.ssh.allowedSignersFile ~/.config/mojobpf/allowed_signers
-git tag -s v<ver> -m "MojoBPF <ver>"
-git verify-tag v<ver>
+git tag -s vX.Y.Z -F /path/to/reviewed-tag-annotation.txt
+git verify-tag vX.Y.Z
 ```
 
-Anyone can check a tag against the committed
-`docs/allowed_signers` (principal `denis@mingulov.com`,
-ED25519 key `SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo`):
-
-```bash
-git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag v<ver>
-```
-
-Tags are never moved. A wrong tag is superseded by a new
-patch release, never re-pointed.
+The committed `docs/allowed_signers` identifies the trusted maintainer
+key; independently confirm its ED25519 fingerprint
+`SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo`.
+Tags are never moved. A wrong tag is superseded by a new patch release.
 
 ## 6. Publish (owner)
 
-1. Push `main`, then the tag (no force-push; existing tags
-   untouched).
-2. The tag-triggered workflow (`.github/workflows/release.yml`)
-   checks the tag signature, checkout and three version
-   fields before building. It proves the sdist rebuilds the
-   same wheel, compares extracted contents against the
-   recorded local build, and opens a DRAFT release with
-   wheel + sdist + SBOMs + SHA256SUMS + checksums record +
-   evidence record + attestation. The attestation covers
-   `dist/*` only; the two attached docs records ride outside
-   the SLSA subject set (their hashes are pinned inside the
-   attested `SHA256SUMS`).
-   Publish itself is a human click after the checks below.
-3. Verify from a second machine/account view: download per
-   the README, verify checksums/signature, build
-   `xdp_counter`, compare its SHA-256 with the evidence record.
-4. Post the announcement only after the assets verify.
+1. After separate release approval, push `main`, then the signed tag
+   (no force-push; existing tags untouched). Keep the exact candidate
+   at the live default branch tip until publication: GitHub's built-in
+   token cannot create or update a release on a revision that changes
+   workflow files relative to the current default branch.
+2. GitHub Actions `.github/workflows/release.yml` checks the checkout,
+   signed tag, reviewed commit, and exact attested release qualification.
+   It then verifies package versions and wheel contents, rebuilds the wheel
+   from the sdist, and attests all seven finalized assets. `SHA256SUMS`
+   lists flat release-download names and is itself an attested subject.
+3. A separate GitHub-hosted job checks the immutable Actions artifact ID,
+   transfer digest and each asset's GitHub attestation before creating a
+   draft. It cannot overwrite an existing release or draft. If creating
+   the draft was interrupted, do not publish the partial draft or rerun to
+   overwrite it. Resolve it with the owner first.
+4. From a second machine/account, follow [Verify release provenance](docs/install.md#verify-release-provenance)
+   and compare the quickstart result with the evidence record. Keep the draft
+   and protected qualification ref frozen. The draft workflow summary records
+   the draft ID, build run/attempt and digest of `SHA256SUMS`.
+5. Stop at the verified draft. Publishing must go through a separately
+   reviewed, explicitly owner-approved GitHub Actions workflow. Do not
+   publish this draft by hand. Until that workflow and its protection
+   are in place, production publication is intentionally unavailable.
 
-PyPI upload happens only on a separate explicit owner
-decision (owner credentials).
+PyPI upload happens only on a separate explicit owner decision.
 
 ## 7. Post-publish verification
 
-The oracle from a clean environment: obtain per README,
-verify checksums/signature, build `xdp_counter`, sha256
-matches the evidence record. Provenance attestation (if any)
-proves origin only; qualification is checked against the
-board cells in the evidence record.
+[Verify release provenance](docs/install.md#verify-release-provenance)
+authenticates the asset bytes, workflow and source revision. The
+qualification and coverage claims are separate; inspect the evidence
+record and its signed tag selector for the actual release gates.
+The GitHub-generated “Source code” links are not the attested sdist.
 
 ## 8. Yank and errata
 

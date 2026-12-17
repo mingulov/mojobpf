@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""Pure release checks: no signatures, deployments, or runner execution."""
+import copy
+import importlib.util
+import json
+import stat
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo
+
+import pytest
+
+SPEC = importlib.util.spec_from_file_location(
+    "release_attestation", Path(__file__).resolve().parents[2] / "ci/release_attestation.py"
+)
+release = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(release)
+
+COMMIT = "a" * 40
+HASH = "b" * 64
+PROFILE = "c" * 64
+VERSION = "1.0.3"
+SELECTOR = (57, 2, 91, HASH, PROFILE)
+
+
+def test_select_exactly_one_authenticated_trailer():
+    line = f"MojoBPF\n\nQualification-v1: 57 2 91 {HASH} {PROFILE}\n"
+    assert release.pointer(line) == SELECTOR
+    for bad in (line + line, line.replace(" 57 ", " 057 "),
+                line.replace(" 91 ", " 0 "), line.replace(HASH, "url"),
+                line.rstrip() + " extra", line + "\nQualification-v1: malformed"):
+        with pytest.raises(release.Refusal):
+            release.pointer(bad)
+
+
+def test_strict_envelope_and_selected_producer():
+    run = {
+        "id": 57, "run_attempt": 2, "event": "workflow_dispatch",
+        "status": "completed", "conclusion": "success",
+        "path": release.QUALIFICATION_WORKFLOW,
+        "head_branch": release.QUALIFICATION_REF.removeprefix("refs/heads/"),
+        "head_sha": COMMIT, "actor": {"login": "mingulov"},
+        "triggering_actor": {"login": "mingulov"},
+        "repository": {"id": 9, "full_name": release.REPO},
+        "head_repository": {"id": 9, "full_name": release.REPO},
+    }
+    artifact = {
+        "id": 91, "name": "release-qualification-57-2", "expired": False,
+        "digest": "sha256:" + HASH, "size_in_bytes": 100,
+        "workflow_run": {"id": 57, "head_sha": COMMIT,
+                         "repository_id": 9, "head_repository_id": 9},
+    }
+    release.qualification_run(run, SELECTOR, COMMIT)
+    assert release.artifact_size(artifact, 91, HASH, 57, COMMIT,
+                                 "release-qualification-57-2", 9) == 100
+    for field, value in (("actor", {"login": "somebody"}), ("run_attempt", 1),
+                         ("head_sha", "d" * 40), ("event", "pull_request"),
+                         ("conclusion", "failure"), ("path", ".github/workflows/other.yml"),
+                         ("triggering_actor", {"login": "somebody"})):
+        with pytest.raises(release.Refusal):
+            release.qualification_run({**run, field: value}, SELECTOR, COMMIT)
+    for field, value in (("expired", True), ("digest", "sha256:" + PROFILE),
+                         ("id", 1), ("size_in_bytes", release.ARCHIVE_LIMIT + 1),
+                         ("workflow_run", {**artifact["workflow_run"], "id": 58})):
+        with pytest.raises(release.Refusal):
+            release.artifact_size({**artifact, field: value}, 91, HASH, 57,
+                                  COMMIT, "release-qualification-57-2", 9)
+
+
+def test_flat_zip_extraction_checks_transport_before_use(tmp_path):
+    archive = tmp_path / "input.zip"
+    with ZipFile(archive, "w") as file:
+        file.writestr("a.txt", "a")
+        file.writestr("b.txt", "b")
+    actual = release.digest(archive)
+    with pytest.raises(release.Refusal):
+        release.extract_zip(archive, tmp_path / "wrong-digest", {"a.txt", "b.txt"},
+                            PROFILE, archive.stat().st_size)
+    assert not (tmp_path / "wrong-digest").exists()
+    release.extract_zip(archive, tmp_path / "ok", {"a.txt", "b.txt"},
+                        actual, archive.stat().st_size)
+    assert (tmp_path / "ok/a.txt").read_text() == "a"
+
+    for filename, mode in (("../a.txt", stat.S_IFREG),
+                           ("nested/a.txt", stat.S_IFREG),
+                           ("a.txt", stat.S_IFLNK)):
+        with ZipFile(archive, "w") as file:
+            item = ZipInfo(filename)
+            item.create_system = 3
+            item.external_attr = (mode | 0o600) << 16
+            file.writestr(item, "a")
+        with pytest.raises(release.Refusal):
+            release.extract_zip(archive, tmp_path / "bad-path", {"a.txt"},
+                                release.digest(archive), archive.stat().st_size)
+        assert not (tmp_path / "bad-path").exists()
+
+
+def test_stage_exact_flat_assets_and_detect_mutation(tmp_path):
+    dist, docs, staged = (tmp_path / name for name in ("dist", "docs", "staged"))
+    for directory in (dist, docs):
+        directory.mkdir()
+    for name in release.asset_names(VERSION, checksums=False):
+        root = docs if name.endswith(".md") else dist
+        (root / name).write_bytes(name.encode())
+    release.stage(VERSION, dist, docs, staged)
+    assert release.checked_assets(VERSION, staged) == [
+        staged / name for name in release.asset_names(VERSION)
+    ]
+    manifest = staged / "SHA256SUMS"
+    expected = manifest.read_bytes()
+    manifest.write_bytes(expected + expected.splitlines(keepends=True)[0])
+    with pytest.raises(release.Refusal):
+        release.checked_assets(VERSION, staged)
+    manifest.write_bytes(expected)
+    wheel = staged / release.asset_names(VERSION)[0]
+    wheel.write_bytes(b"not the verified wheel")
+    with pytest.raises(release.Refusal):
+        release.checked_assets(VERSION, staged)
+    wheel.write_bytes(wheel.name.encode())
+    (staged / "unexpected.txt").touch()
+    with pytest.raises(release.Refusal):
+        release.checked_assets(VERSION, staged)
+
+
+def good_board():
+    return {
+        "tool": "run_vm_tests", "commit": COMMIT, "consumer_path": ["/test-sdk"],
+        "runner": {"identity": "fixture"}, "python": {"sha256": HASH},
+        "elapsed_secs": 14, "merged_from": [f"{i}.json" for i in range(5)],
+        "scope": sorted(release.SUITES),
+        "lanes": [{"id": lane, "accelerator": "kvm", "kernel_release": kernel,
+                   "release": lane.removesuffix("-kvm")}
+                  for lane, kernel in release.LANES.items()],
+        "results": [
+            {"lane": lane, "suite": suite, "commit": COMMIT, "outcome": "pass",
+             "exit_code": 0, "verdict": "PASS", "passes": 1,
+             "failures": 0, "envfailures": 0, "timed_out": False, "kill_residue": [],
+             "release": lane.removesuffix("-kvm"), "run_id": "test-run",
+             "plan_hash": HASH}
+            for lane in release.LANES for suite in sorted(release.SUITES)
+        ],
+    }
+
+
+def test_full_board_is_exact_not_just_a_count():
+    board = good_board()
+    release.check_board(board, COMMIT)
+    for field, value in (("accelerator", "tcg"), ("kernel_release", "other")):
+        bad = copy.deepcopy(board)
+        bad["lanes"][0][field] = value
+        with pytest.raises(release.Refusal):
+            release.check_board(bad, COMMIT)
+    for field, value in (("passes", 0), ("envfailures", 1), ("exit_code", False),
+                         ("outcome", "skip"), ("kill_residue", ["fixture"]),
+                         ("timed_out", True), ("commit", "d" * 40)):
+        bad = copy.deepcopy(board)
+        bad["results"][0][field] = value
+        with pytest.raises(release.Refusal):
+            release.check_board(bad, COMMIT)
+    bad = copy.deepcopy(board)
+    bad["results"][0] = bad["results"][1]
+    with pytest.raises(release.Refusal):
+        release.check_board(bad, COMMIT)
+    bad = copy.deepcopy(board)
+    bad["results"].pop()
+    with pytest.raises(release.Refusal):
+        release.check_board(bad, COMMIT)
+
+
+def test_qualification_checks_all_components_after_outer_verification(tmp_path):
+    data = {
+        "matrix-report.json": good_board(),
+        "host.json": {"schema": "mojobpf-host-qualification/v1", "commit": COMMIT,
+                      "profile_sha256": PROFILE, "runner_environment": "github-hosted",
+                      "lanes": {lane: {"task": f"test-{lane}", "exit_code": 0,
+                                       "passed": 100, "failed": 0, "skipped": 0}
+                                for lane in release.HOST_LANES}},
+        "guest-quickstart.json": {
+            "schema": "mojobpf-guest-quickstart/v1", "commit": COMMIT,
+            "profile_sha256": PROFILE, "runner_environment": "github-hosted",
+            "checks": {mode: {"observed_accelerator": mode, "exit_code": 0,
+                              "kernel_verified": True, "packets_observed": 1}
+                       for mode in ("kvm", "tcg")},
+        },
+    }
+    for source, value in data.items():
+        (tmp_path / source).write_text(json.dumps(value))
+    envelope = {"schema": "mojobpf-release-qualification/v1", "commit": COMMIT,
+                "run_id": 57, "run_attempt": 2, "profile_sha256": PROFILE,
+                "protected_ref": True,
+                "files": {name: release.digest(tmp_path / name) for name in data}}
+    manifest = tmp_path / "qualification.json"
+    manifest.write_text(json.dumps(envelope))
+    release.qualification_files(tmp_path, SELECTOR, COMMIT)
+    data["guest-quickstart.json"]["checks"]["kvm"]["observed_accelerator"] = "tcg"
+    for update_digest in (False, True):
+        raw = tmp_path / "guest-quickstart.json"
+        raw.write_text(json.dumps(data["guest-quickstart.json"]))
+        if update_digest:
+            envelope["files"][raw.name] = release.digest(raw)
+            manifest.write_text(json.dumps(envelope))
+        with pytest.raises(release.Refusal):
+            release.qualification_files(tmp_path, SELECTOR, COMMIT)
+
+
+def test_final_draft_has_exact_server_reported_assets(tmp_path):
+    names = release.asset_names(VERSION)
+    for name in names[:-1]:
+        (tmp_path / name).write_text(name)
+    (tmp_path / "SHA256SUMS").write_text(release.manifest(
+        [tmp_path / name for name in names[:-1]]))
+    metadata = {"tag_name": f"v{VERSION}", "draft": True, "assets": [
+        {"name": name, "state": "uploaded", "digest": f"sha256:{release.digest(tmp_path / name)}",
+         "size": (tmp_path / name).stat().st_size}
+        for name in names
+    ]}
+    release.draft_record(VERSION, tmp_path, metadata)
+    for field, value in (("digest", "sha256:" + HASH), ("state", "starter"),
+                         ("size", -1), ("name", "unexpected")):
+        bad = copy.deepcopy(metadata)
+        bad["assets"][0][field] = value
+        with pytest.raises(release.Refusal):
+            release.draft_record(VERSION, tmp_path, bad)
+    with pytest.raises(release.Refusal):
+        release.draft_record(VERSION, tmp_path, {**metadata, "draft": False})

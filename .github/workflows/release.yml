@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# MojoBPF tag-triggered draft release.
-#
-# On tag push (v*.*.*): rebuilds wheel+sdist from the tag,
-# proves the sdist rebuilds the same wheel, verifies the
-# extracted wheel contents against docs/checksums-<ver>.md,
-# emits SBOMs, writes SHA256SUMS, attests the artifacts, and
-# opens a DRAFT GitHub release with wheel + sdist + SBOMs +
-# SHA256SUMS + checksums + evidence. Publish
-# itself stays a human click after out-of-band verification
-# (see RELEASING.md). Trust floor: the signed tag (verified
-# with `git verify-tag`) plus this workflow's attestation.
-#
-# Supply chain: every Action pinned to a full commit SHA (the
-# trailing comment names the major tag it resolves).
+# Only an owner-created, reviewed, signed stable tag can reach this workflow.
+# No jobs have both an OIDC attestation grant and release write permission.
 name: release-draft
 
 on:
@@ -20,25 +8,73 @@ on:
     tags:
       - "v*.*.*"
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
+
+concurrency:
+  group: release-draft-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GH_HOST: github.com
+  GH_PROMPT_DISABLED: "1"
+  REVIEWED_COMMIT: ${{ vars.MOJOBPF_RELEASE_DRAFT_SHA }}
 
 jobs:
-  draft:
-    name: build, verify, and draft the release
+  admit:
+    name: Verify signed tag and canonical qualification
+    if: >-
+      github.repository == 'mingulov/mojobpf' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted && !github.event.forced &&
+      github.actor == 'mingulov' && github.triggering_actor == 'mingulov' &&
+      vars.MOJOBPF_RELEASE_DRAFT_OPT_IN == 'true' &&
+      vars.MOJOBPF_RELEASE_DRAFT_SHA != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      commit: ${{ steps.admitted.outputs.commit }}
+      version: ${{ steps.admitted.outputs.version }}
+      tag_oid: ${{ steps.admitted.outputs.tag_oid }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Provision the verified GitHub CLI
+        run: bash ci/release_attestation.sh bootstrap
+      - name: Admit the exact qualified revision
+        id: admitted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/release_attestation.sh admit
+
+  build-and-attest:
+    name: Build and attest the seven canonical assets
+    needs: admit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      artifact_id: ${{ steps.transfer.outputs.artifact-id }}
+      artifact_digest: ${{ steps.transfer.outputs.artifact-digest }}
+    env:
+      MOJOBPF_RELEASE_VERSION: ${{ needs.admit.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.admit.outputs.commit }}
+          persist-credentials: false
       - name: derive the version from the tag
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          version="${tag#v}"
-          test "$version" != "$tag" || { echo "tag is not v<ver>: $tag"; exit 2; }
+          version="$MOJOBPF_RELEASE_VERSION"
           test -f "docs/checksums-${version}.md" || { echo "missing docs/checksums-${version}.md"; exit 2; }
           test -f "docs/evidence-${version}.md" || { echo "missing docs/evidence-${version}.md"; exit 2; }
           test -f "docs/release-notes-${version}.md" || { echo "missing docs/release-notes-${version}.md"; exit 2; }
@@ -69,18 +105,6 @@ jobs:
               if version != expected:
                   sys.exit(f"{path}: version {version!r} does not match tag {expected!r}")
           PYEOF
-          ref="refs/tags/${tag}"
-          git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "$ref" || {
-            echo "release tag signature verification failed: $tag" >&2
-            exit 2
-          }
-          tag_commit=$(git rev-parse --verify "${ref}^{commit}")
-          head=$(git rev-parse --verify HEAD)
-          test "$head" = "$tag_commit" || {
-            echo "release checkout $head does not match $tag ($tag_commit)" >&2
-            exit 2
-          }
-          echo "MOJOBPF_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
       - name: provision the pinned build backend
         # The wheel's WHEEL/METADATA rows name the setuptools
         # version that built them, so the backend is pinned by
@@ -197,35 +221,48 @@ jobs:
           python3 ci/release_sbom.py dist/mojobpf-*.tar.gz "$version" "dist/mojobpf-${version}-sdist.cyclonedx.json"
           python3 -m json.tool "dist/mojobpf-${version}.cyclonedx.json" > /dev/null
           python3 -m json.tool "dist/mojobpf-${version}-sdist.cyclonedx.json" > /dev/null
-      - name: write SHA256SUMS
-        # Release-asset manifest: container hashes of every
-        # attached artifact plus the versioned records, all
-        # paths relative to the checkout root so one
-        # `sha256sum -c dist/SHA256SUMS` verifies the manifest.
-        # The SBOM glob matches nothing on trees predating the
-        # SBOM step; the wheel+sdist lines are required.
+      - name: stage the canonical release assets
         run: |
           set -euo pipefail
-          rm -f dist/SHA256SUMS
-          sha256sum dist/mojobpf-*.whl dist/mojobpf-*.tar.gz > dist/SHA256SUMS
-          for sbom in dist/*.cyclonedx.json; do
-            [ -e "$sbom" ] || continue
-            sha256sum "$sbom" >> dist/SHA256SUMS
-          done
-          sha256sum "docs/checksums-${MOJOBPF_RELEASE_VERSION}.md" "docs/evidence-${MOJOBPF_RELEASE_VERSION}.md" >> dist/SHA256SUMS
-          cat dist/SHA256SUMS
-      - name: attest the artifacts
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+          python3 ci/release_attestation.py stage "$MOJOBPF_RELEASE_VERSION" dist docs release-assets
+      - name: generate SLSA build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*
-      - name: open the draft release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+          subject-path: release-assets/*
+          create-storage-record: false
+      - name: transfer the exact attested build assets
+        id: transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          draft: true
-          prerelease: false
-          fail_on_unmatched_files: true
-          files: |
-            dist/*
-            docs/checksums-${{ env.MOJOBPF_RELEASE_VERSION }}.md
-            docs/evidence-${{ env.MOJOBPF_RELEASE_VERSION }}.md
-          body_path: docs/release-notes-${{ env.MOJOBPF_RELEASE_VERSION }}.md
+          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-assets/
+          if-no-files-found: error
+          archive: true
+          overwrite: false
+          retention-days: 14
+
+  verify-and-draft:
+    name: Verify transferred bytes and create the draft
+    needs: [admit, build-and-attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.admit.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provision the verified GitHub CLI
+        run: bash ci/release_attestation.sh bootstrap
+      - name: Verify and draft without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADMITTED_COMMIT: ${{ needs.admit.outputs.commit }}
+          ADMITTED_TAG_OID: ${{ needs.admit.outputs.tag_oid }}
+          RELEASE_ARTIFACT_ID: ${{ needs.build-and-attest.outputs.artifact_id }}
+          RELEASE_ARTIFACT_DIGEST: ${{ needs.build-and-attest.outputs.artifact_digest }}
+        run: bash ci/release_attestation.sh draft

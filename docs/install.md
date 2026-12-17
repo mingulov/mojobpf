@@ -79,6 +79,44 @@ build from the exact release sources with that backend version.
 Compare extracted contents; wheel timestamps can change the container
 hash. A later checkout's README also changes the wheel metadata.
 
+## Verify release provenance
+
+For a release whose notes say it was built by the attested GitHub Actions
+pipeline, use [GitHub CLI](https://cli.github.com/) 2.102.0 or later (the
+release workflow pins 2.108.0). Older releases use their original checksum
+verification above; absence of an attestation is not a successful check.
+
+Run this from a trusted source checkout. Replace `vX.Y.Z` and confirm the
+maintainer ED25519 fingerprint
+`SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo` independently before
+trusting `docs/allowed_signers`. Authenticate `gh` for GitHub if necessary.
+
+```bash
+set -euo pipefail
+repo=mingulov/mojobpf
+tag=vX.Y.Z
+version="${tag#v}"
+git fetch https://github.com/"$repo".git "refs/tags/$tag:refs/tags/$tag"
+git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "refs/tags/$tag"
+commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+dl=$(mktemp -d)
+gh release download "$tag" --repo "$repo" --dir "$dl"
+for asset in "mojobpf-$version-py3-none-any.whl" "mojobpf-$version.tar.gz" \
+    "mojobpf-$version.cyclonedx.json" "mojobpf-$version-sdist.cyclonedx.json" \
+    "checksums-$version.md" "evidence-$version.md" SHA256SUMS; do
+  gh attestation verify "$dl/$asset" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --signer-digest "$commit" --source-ref "refs/tags/$tag" --source-digest "$commit" \
+    --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1
+done
+(cd "$dl" && sha256sum --strict --check SHA256SUMS)
+```
+
+Only the named release assets are covered, not GitHub's automatically
+generated source snapshots. A valid attestation proves where the file
+was built and binds its digest; it does not by itself prove behavior
+or supported kernel coverage. See the attached evidence record for that.
+
 ## Requirements
 
 To compile the [bundled counter](#build-the-bundled-counter), start

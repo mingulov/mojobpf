@@ -64,29 +64,27 @@ def test_ci_actions_are_pinned():
 
 def test_release_actions_are_pinned():
     import re
+    from collections import Counter
 
     text = WORKFLOW.with_name("release.yml").read_text(encoding="utf-8")
-    assert re.search(r"[a-z0-9-]+/[a-z0-9-]+@v\d", text) is None, (
-        "release.yml: floating major"
-    )
-    pinned = re.findall(
-        r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})\s+#\s*(v[\d.]+)",
-        text,
-    )
-    assert ("actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1") in pinned, (
-        "release.yml: checkout"
-    )
-    assert ("actions/attest-build-provenance", "4d101475d8b20a2381f78447822ac1eab6504dd8", "v4.2.2") in pinned, (
-        "release.yml: attest"
-    )
-    assert ("softprops/action-gh-release", "8a0cd651e5b2365bd640854a3fa5dfc70e4875f3", "v3.0.4") in pinned, (
-        "release.yml: gh-release"
-    )
-    assert "fail_on_unmatched_files: true" in text, (
-        "release.yml: a missing draft asset must fail the step, not silently attach nothing"
-    )
     uses = re.findall(r"uses:\s*(\S+)", text)
-    assert len(uses) == 3, uses
+    assert Counter(uses) == {
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": 3,
+        "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6": 1,
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9": 1,
+    }
+    trigger = text.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert trigger.strip() == 'push:\n    tags:\n      - "v*.*.*"'
+    assert "\npermissions: {}\n" in text
+    assert "MOJOBPF_RELEASE_DRAFT_OPT_IN == 'true'" in text
+    assert text.count("persist-credentials: false") == 3
+    attest, writer = text.split("  build-and-attest:\n", 1)[1].split("  verify-and-draft:\n", 1)
+    assert "if-no-files-found: error" in attest and "overwrite: false" in attest
+    assert "id-token: write" in attest and "attestations: write" in attest
+    assert "contents: write" not in attest
+    assert "id-token: write" not in writer and "attestations: write" not in writer
+    assert "contents: write" in writer and "needs: [admit, build-and-attest]" in writer
+    assert "bash ci/release_attestation.sh draft" in writer
 
 
 def test_dependabot_actions_only():
