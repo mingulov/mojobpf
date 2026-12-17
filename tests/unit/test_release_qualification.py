@@ -16,6 +16,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release-qualification.yml"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+ATTEST = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 
 
 def _text():
@@ -53,15 +54,26 @@ def test_permissions_are_minimal():
     text = _text()
     assert "\npermissions: {}\n" in text
     assert "contents: write" not in text
-    assert "id-token" not in text and "attestations:" not in text
     assert "pull-requests:" not in text
     for job in ("admit", "host-unit", "host-package", "toolchain", "guest-evidence"):
         block = _job(text, job)
         assert "contents: read" in block, job
         assert "actions: read" not in block, job
+        assert "id-token" not in block, job
+        assert "attestations:" not in block, job
     for job in ("merge", "verify"):
         block = _job(text, job)
         assert "contents: read" in block and "actions: read" in block, job
+        assert "id-token" not in block, job
+        assert "attestations:" not in block, job
+    # Attestation holds the OIDC grants alone in its own job,
+    # separate from every testing and assembly job, with no
+    # checkout and no write access beyond attestations.
+    attest = _job(text, "attest")
+    assert "id-token: write" in attest
+    assert "attestations: write" in attest
+    assert "actions: read" in attest
+    assert "contents:" not in attest
     assert "permissions:" not in _job(text, "status")
 
 
@@ -69,7 +81,7 @@ def test_actions_are_pinned():
     text = _text()
     assert re.search(r"[a-z0-9-]+/[a-z0-9-]+@v\d", text) is None, "floating major action reference"
     uses = re.findall(r"uses:\s*(\S+)", text)
-    assert len(uses) == 17, uses
+    assert len(uses) == 18, uses
     for reference in uses:
         _action, _, revision = reference.partition("@")
         assert len(revision) == 40, reference
@@ -77,6 +89,7 @@ def test_actions_are_pinned():
     assert uses.count(CHECKOUT) == 7, uses
     assert uses.count(UPLOAD) == 6, uses
     assert uses.count(DOWNLOAD) == 4, uses
+    assert uses.count(ATTEST) == 1, uses
     assert text.count("persist-credentials: false") == 7
 
 
@@ -154,24 +167,37 @@ def test_merge_binds_commit_board_and_profile():
     assert '"$GITHUB_RUN_ID"' in merge and '"$GITHUB_RUN_ATTEMPT"' in merge
     for log in ("unit.log", "package.log", "compiler.log", "smoke.log"):
         assert log in merge, log
-    assert "name: qualification-set" in merge
+    assert "name: release-qualification-${{ github.run_id }}-${{ github.run_attempt }}" in merge
+    assert "archive: true" in merge
+    assert "overwrite: false" in merge
     verify = _job(text, "verify")
     assert "needs: merge" in verify
     assert "ci/qualification_producer.py verify" in verify
-    assert '"qualification-set"' in verify
+    assert 'set_name="release-qualification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in verify
+    assert "qualification-set" not in verify
     assert '--artifact-id "$artifact"' in verify
     assert "find qual-set -name qualification.json" in verify
     assert "find qual-guest -name profile.sha" in verify
     assert '--dir "$QUAL_SET_DIR"' in verify
 
 
+def test_attest_signs_the_validated_envelope():
+    text = _text()
+    attest = _job(text, "attest")
+    assert "needs: verify" in attest
+    assert ATTEST in attest
+    assert "subject-path: subject/qualification.json" in attest
+    assert "create-storage-record: false" in attest
+    assert "actions/checkout" not in attest
+
+
 def test_status_gates_every_job():
     text = _text()
     status = _job(text, "status")
-    assert "needs: [admit, host-unit, host-package, toolchain, guest-evidence, merge, verify]" in status
+    assert "needs: [admit, host-unit, host-package, toolchain, guest-evidence, merge, verify, attest]" in status
     assert "if: always()" in status
     for job in ("admit", "host-unit", "host-package", "toolchain",
-                "guest-evidence", "merge", "verify"):
+                "guest-evidence", "merge", "verify", "attest"):
         assert ("${{ needs.%s.result }}" % job) in status, job
     assert status.count('!= "success"') == 1
     assert "exit 1" in status
