@@ -24,9 +24,15 @@ fetch() {
         bpftool-*|fedora-gpg-keys-*) base+=/releases/44/Everything/x86_64/os/Packages ;;
         *) base+=/updates/44/Everything/x86_64/Packages ;;
     esac
+    local url="$base/${rpm:0:1}/$rpm"
+    # This build has rotated out of updates. Use its signed Koji copy,
+    # not the unsigned build output or a newer glibc.
+    if [[ "$rpm" == glibc-2.43-9.fc44.x86_64.rpm ]]; then
+        url="https://kojipkgs.fedoraproject.org/packages/glibc/2.43/9.fc44/data/signed/6d9f90a6/x86_64/$rpm"
+    fi
     if [[ ! -f "$cache/$rpm" ]]; then
         curl -fsSL --proto '=https' --retry 3 --max-time 240 \
-            "$base/${rpm:0:1}/$rpm" -o "$cache/$rpm"
+            "$url" -o "$cache/$rpm"
     fi
     printf '%s  %s\n' "$sha" "$cache/$rpm" | sha256sum --check -
 }
