@@ -12,6 +12,10 @@ ships a CLI, SDK 1.8 and [12 examples](examples/). The release
 includes a wheel, a source archive, checksums and SBOMs. The wheel
 doesn't bundle Mojo, LLVM or the native lowering tool.
 
+This tree is the **unreleased 1.0.3 candidate**. See its
+[developer-build results and remaining gates](docs/evidence-1.0.3.md);
+the published 1.0.2 support record is unchanged.
+
 ## Start with a counter
 
 From **this source tree** (or its unpacked source distribution), install

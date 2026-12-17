@@ -107,6 +107,34 @@ def local_lock(build, mojo, selected_llvm):
     # Keep upstream packaged-adapter trust independent of this machine's
     # compiler observations. Use the reviewed service and sibling identities.
     adapter = json.loads((ROOT / "toolchains.lock.json").read_bytes())["adapter"]
+    # Key the receipt by the *declared inputs*, not by the binaries being
+    # checked. Otherwise replacing a tool would silently generate a new pin
+    # on every warm invocation. Editing the user's Mojo program does not
+    # change this key; a reviewed compiler source or SDK update can.
+    epoch = hashlib.sha256(inputs)
+    epoch.update(json.dumps(adapter, sort_keys=True).encode())
+    compiler = ROOT / "compiler"
+    sources = [compiler / "CMakeLists.txt", compiler / "tools/mojobpf-lower.cpp"]
+    sources += sorted((compiler / "lib").glob("*.cpp"))
+    sources += sorted((compiler / "include").rglob("*.h"))
+    for src in sources:
+        epoch.update(str(src.relative_to(compiler)).encode() + b"\0")
+        epoch.update(hashlib.sha256(src.read_bytes()).digest())
+    dest = build / "locks" / epoch.hexdigest()
+    files = {name: {"path": str(path), "sha256": sha256_file(str(path))}
+             for name, path in {**tools, "library": library, "header": header, "lower": lower}.items()}
+    mojo_sha = sha256_file(str(mojo))
+    cached = dest / "compiler.json"
+    if cached.exists():
+        try:
+            old = json.loads(cached.read_bytes())
+            same = (old["selected_llvm"] == {"version": version, "files": files}
+                    and old["tools"]["mojo"]["sha256"] == mojo_sha
+                    and old["tools"]["llc"]["sha256"] == files["llc"]["sha256"])
+        except (ValueError, KeyError, TypeError):
+            same = False
+        if not same:
+            raise SetupError(f"installed compiler differs from {cached}; restore the locked environment before proceeding")
     record = {
         "schema_version": 1, "purpose": "compile-only", "adapter": adapter,
         "distribution": {"kind": "pixi-lock", "file": "pixi.lock",
@@ -114,12 +142,9 @@ def local_lock(build, mojo, selected_llvm):
         "tools": {name: {"version": command([path, "--version"], capture=True).splitlines()[0].strip(),
                          "sha256": sha256_file(str(path))}
                   for name, path in (("mojo", mojo), ("llc", tools["llc"]))},
-        "selected_llvm": {"version": version, "files": {
-            name: {"path": str(path), "sha256": sha256_file(str(path))}
-            for name, path in {**tools, "library": library, "header": header, "lower": lower}.items()}},
+        "selected_llvm": {"version": version, "files": files},
     }
     data = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
-    dest = build / "locks" / hashlib.sha256(data).hexdigest()
     immutable(dest / "pixi.lock", inputs)
     immutable(dest / "compiler.json", data)
     return dest / "compiler.json"

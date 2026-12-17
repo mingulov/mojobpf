@@ -7,6 +7,10 @@ and what it does not claim. Supported here means observed in
 the release test runs, not merely untested; every row cites its
 proof.
 
+The [development source build](install.md#portable-source-build) maintains
+its own compiler-only evidence for real LLVM 22.1.7 and 22.1.8 packages.
+It does not replace the exact release toolchain or add a supported kernel.
+
 ## Supported profiles
 
 Two target profiles are stable in this release:

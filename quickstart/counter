@@ -7,6 +7,15 @@ if ! command -v pixi >/dev/null 2>&1; then
     echo "Install Pixi for Linux: https://pixi.sh/latest/installation/ ; then rerun this command." >&2
     exit 3
 fi
+# Minimal images can genuinely have no OS CA bundle. Use Pixi's maintained,
+# verified Mozilla roots in that case, never --tls-no-verify. Explicit operator
+# trust configuration (including corporate interception CAs) takes priority.
+if [ -z "${PIXI_TLS_ROOT_CERTS:-}${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ] &&
+   [ ! -s /etc/ssl/certs/ca-certificates.crt ] &&
+   [ ! -s /etc/pki/tls/certs/ca-bundle.crt ] && [ ! -s /etc/ssl/cert.pem ]; then
+    PIXI_TLS_ROOT_CERTS=webpki
+    export PIXI_TLS_ROOT_CERTS
+fi
 # An ad-hoc Pixi task may change its working directory. Carry the original
 # one explicitly, including spaces, without relying on shell activation.
 exec pixi run --manifest-path "$dir/pixi.toml" --environment "${MOJOBPF_QUICKSTART_ENV:-default}" \

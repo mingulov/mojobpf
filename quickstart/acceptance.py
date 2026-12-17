@@ -67,6 +67,8 @@ def run():
             assert (res.returncode == 0) == ok
             assert ("ELF inspection OK:" in res.stdout) == ok
             assert not marker.exists()
+        replay(True)
+        assert validated(dest)[0] == original[0], "offline unchanged rebuild changed ELF"
         src.write_bytes(initial.replace(b"old + 1", b"old + 2"))
         replay(True)
         edited = validated(dest)
@@ -79,6 +81,17 @@ def run():
         replay(False)
         assert validated(dest) == restored, "failed build replaced previous good artifacts"
         assert cache == {p: p.stat().st_mtime_ns for p in cache}, "unchanged lowerer rebuilt"
+        # An explicit bad config is an error even when working LLVM is
+        # installed in the same Pixi environment and available on PATH.
+        bad = work / "wrong-llvm"
+        for expected in ("has no LLVMConfig.cmake", "requires 22.1.x"):
+            result = subprocess.run(cmd, cwd=work, env=dict(env, LLVM_DIR=str(bad)),
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            assert result.returncode != 0 and expected in result.stdout, result.stdout
+            assert "ELF inspection OK:" not in result.stdout
+            bad.mkdir(exist_ok=True)
+            (bad / "LLVMConfig.cmake").write_text(
+                "set(LLVM_VERSION_MAJOR 21)\nset(LLVM_VERSION_MINOR 1)\nset(LLVM_PACKAGE_VERSION 21.1.8)\n")
     print("Verified original/edited/restored ELF SHA-256:", original[0], edited[0], restored[0])
 
 

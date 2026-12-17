@@ -37,8 +37,8 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           mkdir bootstrap home stage cache
-          curl --proto '=https' --retry 3 -fsSL https://github.com/prefix-dev/pixi/releases/download/v0.83.0/pixi-x86_64-unknown-linux-musl.tar.gz -o pixi.tar.gz
-          echo '064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551  pixi.tar.gz' | sha256sum -c -
+          curl --proto '=https' --retry 3 -fsSL https://github.com/prefix-dev/pixi/releases/download/v0.87.0/pixi-x86_64-unknown-linux-musl.tar.gz -o pixi.tar.gz
+          echo '8b101f60fcd7a3792e5788f92477f9e5d77ab7aa57f30ab25e244fbf7bac6aa7  pixi.tar.gz' | sha256sum -c -
           tar -xf pixi.tar.gz -C bootstrap pixi
           if [[ "$SOURCE_FORM" == archive ]]; then
             python3 -m venv "$RUNNER_TEMP/sdist-env"

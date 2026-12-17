@@ -8,6 +8,10 @@ the compilers.** You can try the Python decoder immediately. To build
 an object, you also need the matching source tree and external tools.
 Neither path loads a program or needs root.
 
+For **this 1.0.3 candidate**, start with the
+[portable source build](#portable-source-build). The tagged downloads
+below refer to the published 1.0.2 release, not to this candidate.
+
 ## Obtain
 
 Use the [v1.0.2 GitHub Release](https://github.com/mingulov/mojobpf/releases/tag/v1.0.2).
@@ -67,7 +71,7 @@ python3 -m venv build/install-env
 source build/install-env/bin/activate
 python3 -m pip install "setuptools==80.10.2"
 python3 -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
-python3 -m pip install --no-index dist/mojobpf-1.0.2-py3-none-any.whl
+python3 -m pip install --no-index dist/mojobpf-*-py3-none-any.whl
 ```
 
 For a comparison with the [release checksums](checksums-1.0.2.md),
@@ -91,7 +95,7 @@ in the source directory with the install environment still active.
   Put `llvm-config` and BPF-enabled `llc` on `PATH`. The adapter
   also needs the matching `opt` in `llvm-config --bindir` to
   verify the compiler's IR.
-* `bpftool` must be on `PATH` even for a host build. MojoBPF checks
+* With a full release lock, `bpftool` must be on `PATH` even for a host build. MojoBPF checks
   its version and hash alongside Mojo and `llc`. The reference run
   used `bpftool` 7.6.0 with libbpf 1.6. Object inspection itself
   uses Python. See [compatibility](compatibility.md).
@@ -380,6 +384,11 @@ Linux with glibc (the solver targets glibc 2.28+, kernel 4.18+).
 Those numbers describe the package resolution, not a qualification of
 every kernel, CPU or distribution. Initial download needs network and
 writable space for the Pixi cache, local environment and native build.
+Budget 6 GiB free: the measured Fedora archive run used 2.5 GiB for
+the cache and 2.5 GiB for the environment. The two lock resolutions
+list about 592 MB of compressed packages apiece. For minimal images
+without system CA certificates, use [Pixi 0.87.0](https://github.com/prefix-dev/pixi/releases/tag/v0.87.0)
+or later; 0.83.0 can panic before downloading a package.
 
 The default selects LLVM 22.1.8; `MOJOBPF_QUICKSTART_ENV=llvm7` selects
 the separate 22.1.7 lock resolution. The selected CMake package, C++
@@ -389,11 +398,19 @@ another coherent LLVM 22.1.x install. The release identity checks do not
 change. A successful developer build and clean ELF inspection are not a
 kernel verifier result or a release qualification.
 
+The edit example changes the value increment from one to two, not a
+stack offset. For the emitted one-slot counter instruction layout, the
+loader-free path can distinguish a scalar increment (1–255) from
+pointer arithmetic and requires all other instruction bytes to match
+the reviewed counter. Other instruction layouts still face the normal
+spill/shape checks; this is not support for arbitrary Mojo programs.
+
 | What failed? | What to do |
 |---|---|
 | `pixi` missing | Install Pixi for Linux, reopen the shell if needed, and run `sh quickstart/counter`. |
 | Unsupported platform | Use x86-64 glibc Linux. The environment is not solved for macOS, arm64 or musl. |
 | Download failed | Restore access to the locked Modular and conda-forge channels. Rerun the same command; no system package changes are needed. |
+| Unknown certificate issuer behind a proxy | Supply your organization's verified CA bundle with `SSL_CERT_FILE=/path/to/bundle.pem PIXI_TLS_ROOT_CERTS=system sh quickstart/counter`. Never disable TLS verification. |
 | Wrong LLVM or missing BPF backend | `unset LLVM_DIR` and rerun `sh quickstart/counter` to select the frozen LLVM. Do not copy individual tools between installations. |
 | No network after the first build | Run `PIXI_OFFLINE=true sh quickstart/counter` with the original project environment and cache intact. |
 | Mojo source error | Fix the reported source location and rerun. Older good artifacts may still exist; require a successful exit before using them. |
