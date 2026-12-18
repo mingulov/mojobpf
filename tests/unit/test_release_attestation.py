@@ -67,6 +67,67 @@ def test_strict_envelope_and_selected_producer():
                                   COMMIT, "release-qualification-57-2", 9)
 
 
+def _beta_run(path, **overrides):
+    run = {
+        "id": 71, "event": "push", "status": "completed",
+        "conclusion": "success", "path": path,
+        "head_branch": release.BETA_BRANCH, "head_sha": COMMIT,
+        "repository": {"id": 9, "full_name": release.REPO},
+        "head_repository": {"id": 9, "full_name": release.REPO},
+    }
+    run.update(overrides)
+    return run
+
+
+def _beta_response(runs):
+    return {"total_count": len(runs), "workflow_runs": runs}
+
+
+def test_beta_pointer_selects_exactly_one_commit():
+    line = f"MojoBPF\n\nBeta-Host-Lanes-v1: {COMMIT}\n"
+    assert release.beta_pointer(line) == COMMIT
+    for bad in (line + line, line.replace(COMMIT, COMMIT[:39]),
+                line.replace(COMMIT, "xyz"), line.rstrip() + " extra",
+                line + "\nBeta-Host-Lanes-v1: malformed",
+                "MojoBPF\n\nno selector here\n"):
+        with pytest.raises(release.Refusal):
+            release.beta_pointer(bad)
+
+
+def test_beta_scope_requires_all_green_main_runs():
+    runs = [_beta_run(path) for path in release.BETA_WORKFLOWS]
+    release.beta_scope(_beta_response(runs), COMMIT)
+    release.beta_scope(_beta_response(runs + [_beta_run(".github/workflows/other.yml")]), COMMIT)
+    with pytest.raises(release.Refusal):
+        release.beta_scope(_beta_response(runs[:-1]), COMMIT)
+    for field, value in (("event", "pull_request"), ("event", "workflow_dispatch"),
+                         ("head_branch", "feature"), ("head_sha", "d" * 40),
+                         ("status", "in_progress"), ("conclusion", "failure"),
+                         ("conclusion", "cancelled"),
+                         ("repository", {"id": 9, "full_name": "somebody/mojobpf"}),
+                         ("head_repository", {"id": 10, "full_name": release.REPO})):
+        bad = [_beta_run(path) if path != release.BETA_WORKFLOWS[0]
+               else _beta_run(path, **{field: value})
+               for path in release.BETA_WORKFLOWS]
+        with pytest.raises(release.Refusal):
+            release.beta_scope(_beta_response(bad), COMMIT)
+    with pytest.raises(release.Refusal):
+        release.beta_scope({"workflow_runs": {}}, COMMIT)
+    with pytest.raises(release.Refusal):
+        release.beta_scope(_beta_response(runs), "d" * 40)
+
+
+def test_beta_notes_require_exact_scope_title():
+    release.beta_notes(f"# MojoBPF {VERSION} Beta\n\nBody.\n", VERSION)
+    for bad in (f"# MojoBPF {VERSION} Beta candidate (not released)\n",
+                f"# MojoBPF {VERSION}\n", "# MojoBPF 9.9.9 Beta\n", "",
+                f"# MojoBPF {VERSION} Beta\n".replace("# ", "## ")):
+        with pytest.raises(release.Refusal):
+            release.beta_notes(bad, VERSION)
+    with pytest.raises(release.Refusal):
+        release.beta_notes(f"# MojoBPF {VERSION} Beta\n", "not-a-version")
+
+
 def test_flat_zip_extraction_checks_transport_before_use(tmp_path):
     archive = tmp_path / "input.zip"
     with ZipFile(archive, "w") as file:

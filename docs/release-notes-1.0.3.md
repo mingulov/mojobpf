@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
-# MojoBPF 1.0.3 Beta candidate (not released)
+# MojoBPF 1.0.3 Beta
 
 The source archive now includes a compiler environment separate from the
 wheel and release pins. Run `sh quickstart/counter` to compile the real
