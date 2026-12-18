@@ -23,6 +23,13 @@ PUBLISH_ENV = "mojobpf-release-production"
 RELEASE_WORKFLOW = ".github/workflows/release.yml"
 QUALIFICATION_WORKFLOW = ".github/workflows/release-qualification.yml"
 QUALIFICATION_REF = "refs/heads/release/qualification"
+BETA_FIELD = "Beta-Host-Lanes-v1:"
+BETA_BRANCH = "main"
+BETA_WORKFLOWS = (
+    ".github/workflows/vm-matrix.yml",
+    ".github/workflows/quickstart.yml",
+    ".github/workflows/scorecard.yml",
+)
 QUALIFICATION_FILES = {
     "qualification.json", "matrix-report.json", "host.json", "guest-quickstart.json"
 }
@@ -136,6 +143,56 @@ def qualification_run(run: dict, selection: tuple, commit: str) -> int:
         need(mapping(run.get(actor), "qualification actor missing").get("login") == "mingulov",
              "qualification was not owner-dispatched")
     return repo_id
+
+
+def beta_pointer(message: str) -> str:
+    occurrences = [line for line in message.splitlines() if line.startswith(BETA_FIELD)]
+    need(len(occurrences) == 1, "signed tag must select exactly one beta commit")
+    match = re.fullmatch(f"{BETA_FIELD} ({COMMIT_ID})", occurrences[0])
+    need(match, "invalid signed beta selector")
+    return match.group(1)
+
+
+def beta_scope(response: dict, commit: str) -> None:
+    """Require green first-party main runs of the host lanes at the commit.
+
+    Every required host workflow (matrix orchestrator, first-use
+    build, scorecard) must show at least one completed successful
+    push run at exactly this commit on main, from this repository
+    only: no forks, no other branch, no other event. The guest
+    board is NOT re-verified here -- a Beta ships host-lane
+    evidence plus the scope declaration in its notes, never guest
+    claims. ``response`` is the raw workflow-runs API document.
+    """
+    need(matches(COMMIT_ID, commit), "beta commit is not a commit id")
+    runs = mapping(response, "beta workflow runs are not a document").get("workflow_runs")
+    need(isinstance(runs, list), "beta workflow runs are not a list")
+    for workflow in BETA_WORKFLOWS:
+        found = False
+        for run in runs:
+            if not isinstance(run, dict) or run.get("path") != workflow:
+                continue
+            repo = run.get("repository")
+            head_repo = run.get("head_repository")
+            if (
+                isinstance(repo, dict) and isinstance(head_repo, dict)
+                and integer(repo.get("id")) and head_repo.get("id") == repo.get("id")
+                and repo.get("full_name") == head_repo.get("full_name") == REPO
+                and run.get("event") == "push" and run.get("head_branch") == BETA_BRANCH
+                and run.get("head_sha") == commit
+                and run.get("status") == "completed" and run.get("conclusion") == "success"
+            ):
+                found = True
+                break
+        need(found, "no green first-party main run of %s at this commit" % workflow)
+
+
+def beta_notes(notes: str, version: str) -> None:
+    """Require the exact Beta scope title on the published notes."""
+    need(matches(VERSION, version), "beta version is not a version")
+    lines = notes.splitlines()
+    need(lines and lines[0] == f"# MojoBPF {version} Beta",
+         "beta release notes must carry the exact beta scope title")
 
 
 def artifact_size(artifact: dict, artifact_id: int, sha: str, run_id: int,
@@ -475,6 +532,12 @@ def main(argv: list[str] | None = None) -> int:
             pub.add_argument("id", type=int)
             pub.add_argument("version")
             pub.add_argument("--published", action="store_true")
+    beta = commands.add_parser("beta-scope")
+    beta.add_argument("message", type=Path)
+    beta.add_argument("commit")
+    beta.add_argument("runs", type=Path)
+    beta.add_argument("version")
+    beta.add_argument("notes", type=Path)
     for command in ("qualification-envelope", "qualification-files", "release-transfer"):
         sub = commands.add_parser(command)
         sub.add_argument("commit")
@@ -514,6 +577,12 @@ def main(argv: list[str] | None = None) -> int:
             for row in publication_snapshot(document(args.record), args.id, args.version,
                                             published=args.published):
                 print(*row)
+        elif args.command == "beta-scope":
+            selected = beta_pointer(args.message.read_text(encoding="utf-8"))
+            need(selected == args.commit,
+                 "signed beta commit does not match the tag commit")
+            beta_scope(document(args.runs), args.commit)
+            beta_notes(args.notes.read_text(encoding="utf-8"), args.version)
         elif args.command.startswith("qualification"):
             selection = pointer(args.message.read_text(encoding="utf-8"))
             if args.command == "qualification-files":

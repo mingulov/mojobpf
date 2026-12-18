@@ -85,6 +85,26 @@ wheel-content diff vs the checksums table must be empty.
 
 ## 5. Tag
 
+### Beta selector
+
+A Beta ships host-lane evidence only: green first-party `push`
+runs of the matrix orchestrator, the first-use build, and the
+scorecard, all at exactly the tag commit on `main`. No guest
+board is re-verified, so the notes must carry the exact
+`# MojoBPF <version> Beta` title and claim no guest results.
+The draft is marked a GitHub pre-release, and the beta consumes
+the version tag (a later stable release takes a new version;
+tags are never moved). Include exactly one line in the signed
+annotation:
+
+```text
+Beta-Host-Lanes-v1: <full-commit-sha>
+```
+
+The commit must equal the tag commit. A tag carrying both a
+beta and a qualification selector is refused. The guest-board
+gate stays mandatory for stable releases.
+
 ### Qualification selector
 
 Run the reviewed qualification workflow on the protected

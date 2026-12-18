@@ -103,9 +103,22 @@ verify_attested_file() {
   [[ $verified == true ]] || fail "no valid attestation from the selected Actions run and attempt"
 }
 
+beta_candidate() {
+  local folder="$1"
+  (ulimit -f 8192; github_api "$api/actions/runs?head_sha=$commit&per_page=100" >"$folder/runs.json")
+  python3 ci/release_attestation.py beta-scope "$folder/tag-message" "$commit" \
+    "$folder/runs.json" "$version" "docs/release-notes-$version.md"
+}
+
 qualified_candidate() {
   local folder="$1" selection run attempt artifact digest profile protected_head
   git for-each-ref --format='%(contents:subject)%0a%(contents:body)' "$GITHUB_REF" >"$folder/tag-message"
+  if grep -q '^Beta-Host-Lanes-v1:' "$folder/tag-message"; then
+    grep -q '^Qualification-v1:' "$folder/tag-message" &&
+      fail "tag selects both a beta and a qualification"
+    beta_candidate "$folder"
+    return
+  fi
   selection=$(python3 ci/release_attestation.py pointer "$folder/tag-message")
   read -r run attempt artifact digest profile <<< "$selection"
   check_id "$run"
@@ -132,7 +145,11 @@ admit() {
   qualified_candidate "$folder"
   remote_tag_lease "$tag_oid"
   printf 'version=%s\ncommit=%s\ntag_oid=%s\n' "$version" "$commit" "$tag_oid" >> "$GITHUB_OUTPUT"
-  printf '%s\n' 'Qualification accepted: exact canonical host lanes, 140 KVM cells, separate guest quickstart.'
+  if grep -q '^Beta-Host-Lanes-v1:' "$folder/tag-message"; then
+    printf '%s\n' 'Beta accepted: green first-party main host lanes at this commit; guest claims out of scope.'
+  else
+    printf '%s\n' 'Qualification accepted: exact canonical host lanes, 140 KVM cells, separate guest quickstart.'
+  fi
 }
 
 draft_assets() {
@@ -164,8 +181,17 @@ draft_assets() {
   remote_tag_lease "$tag_oid"
   default_branch_lease
   # Explicit caller-supplied file list came solely from checked_assets.
-  gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag --draft \
-    --target "$commit" --title "MojoBPF $tag" --notes-file "docs/release-notes-$version.md"
+  # A beta tag marks the GitHub release as a pre-release. The beta
+  # consumes the version tag, so a later stable release takes a new
+  # version; tags are never moved.
+  if git for-each-ref --format='%(contents:subject)%0a%(contents:body)' "$GITHUB_REF" |
+      grep -q '^Beta-Host-Lanes-v1:'; then
+    gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag --draft --prerelease \
+      --target "$commit" --title "MojoBPF $tag Beta" --notes-file "docs/release-notes-$version.md"
+  else
+    gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag --draft \
+      --target "$commit" --title "MojoBPF $tag" --notes-file "docs/release-notes-$version.md"
+  fi
   created=$(github_api "$api/releases?per_page=100" --paginate \
     --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
   check_id "$created"
