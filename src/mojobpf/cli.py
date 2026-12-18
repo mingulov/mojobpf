@@ -645,6 +645,7 @@ def _command_verify(args) -> int:
             timeout=args.timeout,
             kernels_lock=args.kernels_lock,
             keep_evidence=args.keep_evidence,
+            local_run=args.local_run,
         )
     except VerifyError as exc:
         sys.stderr.write("mojobpf verify: %s\n" % exc)
@@ -1057,6 +1058,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="keep the owned stage and PATH farm instead of "
         "removing them (default: remove on success, failure "
         "and interruption)",
+    )
+    verify.add_argument(
+        "--local-run",
+        action="store_true",
+        help="observe the local vng/virtme-run/QEMU chain "
+        "without enforcing the kernels-lock pins; the result "
+        "records admission_mode local-run-unverified and never "
+        "qualifies for release",
     )
     verify.add_argument(
         "--pin-path",

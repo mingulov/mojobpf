@@ -1250,6 +1250,51 @@ def test_check_runner_rejects_arbitrary_vng():
         shutil.rmtree(tree["root"], ignore_errors=True)
 
 
+def test_check_runner_local_run_observes_without_pins():
+    """A substituted vng admits under local-run, marked local."""
+    runner = _load_runner()
+    tree = _runner_tree()
+    saved_path = os.environ.get("PATH", "")
+    lock = _pinned_runner_lock(tree)
+    _write_executable(
+        tree["entry"],
+        "#!/bin/sh\necho '%s'\n" % (_VNG_FIXTURE_VERSION,),
+    )
+    os.environ["PATH"] = tree["root"] + os.pathsep + saved_path
+    try:
+        record = runner.check_runner(
+            lock, farm_parent=tree["root"], local_run=True
+        )
+        try:
+            assert record["admission_mode"] == (
+                runner.LOCAL_RUN_ADMISSION_MODE
+            ), record
+            roots = {
+                record[key].trust_root
+                for key in (
+                    "execution",
+                    "virtme_run_execution",
+                    "qemu_execution",
+                )
+            }
+            assert roots == {runner.LOCAL_RUN_TRUST_ROOT}, roots
+            report = runner.runner_report(record)
+            import json as _json
+
+            _json.dumps(report)
+            assert report["admission_mode"] == (
+                runner.LOCAL_RUN_ADMISSION_MODE
+            ), report
+            assert report["admission"]["trust_root"] == (
+                runner.LOCAL_RUN_TRUST_ROOT
+            ), report
+        finally:
+            shutil.rmtree(record["farm"], ignore_errors=True)
+    finally:
+        os.environ["PATH"] = saved_path
+        shutil.rmtree(tree["root"], ignore_errors=True)
+
+
 def test_check_runner_ignores_pythonpath_shadow():
     """An ambient PYTHONPATH shadow of the runner package is
     never imported (N-3, matrix half)."""
