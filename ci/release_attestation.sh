@@ -110,12 +110,24 @@ beta_candidate() {
     "$folder/runs.json" "$version" "docs/release-notes-$version.md"
 }
 
-qualified_candidate() {
-  local folder="$1" selection run attempt artifact digest profile protected_head
-  git for-each-ref --format='%(contents:subject)%0a%(contents:body)' "$GITHUB_REF" >"$folder/tag-message"
+read_release_scope() {
+  local folder="$1"
+  # Read the message from the same immutable tag object that verify-tag checked.
+  git cat-file tag "$tag_oid" | sed '1,/^$/d' >"$folder/tag-message"
   if grep -q '^Beta-Host-Lanes-v1:' "$folder/tag-message"; then
     grep -q '^Qualification-v1:' "$folder/tag-message" &&
       fail "tag selects both a beta and a qualification"
+    release_scope=beta
+  else
+    grep -q '^Qualification-v1:' "$folder/tag-message" || fail "tag has no release selector"
+    release_scope=qualified
+  fi
+}
+
+qualified_candidate() {
+  local folder="$1" selection run attempt artifact digest profile protected_head
+  read_release_scope "$folder"
+  if [[ $release_scope == beta ]]; then
     beta_candidate "$folder"
     return
   fi
@@ -145,7 +157,7 @@ admit() {
   qualified_candidate "$folder"
   remote_tag_lease "$tag_oid"
   printf 'version=%s\ncommit=%s\ntag_oid=%s\n' "$version" "$commit" "$tag_oid" >> "$GITHUB_OUTPUT"
-  if grep -q '^Beta-Host-Lanes-v1:' "$folder/tag-message"; then
+  if [[ $release_scope == beta ]]; then
     printf '%s\n' 'Beta accepted: green first-party main host lanes at this commit; guest claims out of scope.'
   else
     printf '%s\n' 'Qualification accepted: exact canonical host lanes, 140 KVM cells, separate guest quickstart.'
@@ -184,8 +196,8 @@ draft_assets() {
   # A beta tag marks the GitHub release as a pre-release. The beta
   # consumes the version tag, so a later stable release takes a new
   # version; tags are never moved.
-  if git for-each-ref --format='%(contents:subject)%0a%(contents:body)' "$GITHUB_REF" |
-      grep -q '^Beta-Host-Lanes-v1:'; then
+  read_release_scope "$folder"
+  if [[ $release_scope == beta ]]; then
     gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag --draft --prerelease \
       --target "$commit" --title "MojoBPF $tag Beta" --notes-file "docs/release-notes-$version.md"
   else
@@ -196,7 +208,7 @@ draft_assets() {
     --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
   check_id "$created"
   (ulimit -f 8192; github_api "$api/releases/$created" >"$folder/draft.json")
-  python3 ci/release_attestation.py draft-record "$version" "$folder/assets" "$folder/draft.json"
+  python3 ci/release_attestation.py draft-record "$version" "$folder/assets" "$folder/draft.json" "$release_scope"
   remote_tag_lease "$tag_oid"
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     {
@@ -223,7 +235,7 @@ draft_snapshot() {
   [[ $only == "$PUBLISH_DRAFT_ID" ]] || fail "tag does not have only the approved draft"
   (ulimit -f 8192; github_api "$api/releases/$PUBLISH_DRAFT_ID" >"$folder/release.json")
   python3 ci/release_attestation.py publish-snapshot "$folder/release.json" \
-    "$PUBLISH_DRAFT_ID" "$version" >"$out"
+    "$PUBLISH_DRAFT_ID" "$version" "$release_scope" >"$out"
 }
 
 verify_transferred_build() {
@@ -304,7 +316,7 @@ publish_draft() {
   (ulimit -f 8192; github_api --method PATCH "$api/releases/$PUBLISH_DRAFT_ID" \
     -F draft=false >"$folder/published.json")
   python3 ci/release_attestation.py publish-snapshot "$folder/published.json" \
-    "$PUBLISH_DRAFT_ID" "$version" --published >"$folder/assets-published"
+    "$PUBLISH_DRAFT_ID" "$version" "$release_scope" --published >"$folder/assets-published"
   cmp -s "$folder/assets-pre" "$folder/assets-published" || fail "published assets do not match verified draft"
   remote_tag_lease "$tag_oid"
 }

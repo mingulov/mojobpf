@@ -287,10 +287,11 @@ def checked_assets(version: str, directory: Path) -> list[Path]:
 
 
 
-def draft_record(version: str, directory: Path, record: dict) -> None:
+def draft_record(version: str, directory: Path, record: dict, *, prerelease: bool) -> None:
     expected = {path.name: path for path in checked_assets(version, directory)}
     assets = record.get("assets")
     need(record.get("tag_name") == f"v{version}" and record.get("draft") is True
+         and record.get("prerelease") is prerelease
          and isinstance(assets, list) and len(assets) == len(expected),
          "GitHub did not report the complete unpublished draft")
     for item in assets:
@@ -306,14 +307,14 @@ def draft_record(version: str, directory: Path, record: dict) -> None:
 
 
 def publication_snapshot(record: dict, release_id: int, version: str, *,
-                         published: bool) -> list[tuple[str, int, int, str]]:
+                         published: bool, prerelease: bool) -> list[tuple[str, int, int, str]]:
     """Stable IDs and uploaded-byte digests, never a URL from server metadata."""
     expected = set(asset_names(version))
     assets = record.get("assets")
     owner = mapping(record.get("author"), "release creator missing")
     need(
         integer(record.get("id"), release_id) and record.get("tag_name") == f"v{version}"
-        and record.get("draft") is (not published) and record.get("prerelease") is False
+        and record.get("draft") is (not published) and record.get("prerelease") is prerelease
         and (not published or record.get("immutable") is True)
         and owner.get("login") == "github-actions[bot]"
         and isinstance(assets, list) and len(assets) == len(expected),
@@ -522,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
     check_draft.add_argument("version")
     check_draft.add_argument("directory", type=Path)
     check_draft.add_argument("record", type=Path)
+    check_draft.add_argument("scope", choices=("beta", "qualified"))
     for command in ("publish-policy", "publish-approval", "publish-draft-run", "publish-snapshot"):
         pub = commands.add_parser(command)
         pub.add_argument("record", type=Path)
@@ -538,6 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             pub.add_argument("id", type=int)
             pub.add_argument("version")
+            pub.add_argument("scope", choices=("beta", "qualified"))
             pub.add_argument("--published", action="store_true")
     beta = commands.add_parser("beta-scope")
     beta.add_argument("message", type=Path)
@@ -573,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
             for entry in checked_assets(args.version, args.directory):
                 print(entry)
         elif args.command == "draft-record":
-            draft_record(args.version, args.directory, document(args.record))
+            draft_record(args.version, args.directory, document(args.record), prerelease=args.scope == "beta")
         elif args.command == "publish-policy":
             print(protected_publish(document(args.record), document(args.policies), args.tag))
         elif args.command == "publish-approval":
@@ -582,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             release_run(document(args.record), args.run, args.attempt, args.commit, args.tag)
         elif args.command == "publish-snapshot":
             for row in publication_snapshot(document(args.record), args.id, args.version,
-                                            published=args.published):
+                                            published=args.published, prerelease=args.scope == "beta"):
                 print(*row)
         elif args.command == "beta-scope":
             selected = beta_pointer(args.message.read_text(encoding="utf-8"))

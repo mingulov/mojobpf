@@ -8,6 +8,22 @@ BTF array map has a four-byte key, eight-byte value and one entry, the
 license is `Apache-2.0 WITH LLVM-exception`, and helper IDs are 1 and 2.
 This describes object bytes, not runtime behavior.
 
+## Verified source quickstart at the 1.0.3 Beta tag
+
+At [`01d97cd`](https://github.com/mingulov/mojobpf/commit/01d97cd92c39f38e4ef258fd2e1b9c659965270c),
+both the [Ubuntu 24.04 checkout](https://github.com/mingulov/mojobpf/actions/runs/50313822982/job/155198629290)
+and the [Fedora 44 source distribution](https://github.com/mingulov/mojobpf/actions/runs/50313822982/job/155198630168)
+passed the first build and inspection. With networking then disabled, each job
+changed the increment to two, observed the new ELF digest, restored the
+original digest and checked that a syntax error left the last good object
+intact. The table below gives the two digests. These jobs exercised the
+compiler and ELF inspector without kernel loading.
+
+## Earlier development runs
+
+The following failures are historical and were resolved for the two
+environments above.
+
 - [Fedora 44 source-archive job](https://github.com/mingulov/mojobpf/actions/runs/50065611327/job/154347420140)
   at `e58a0010e90f124608aef4979499e1835cccb7c5`: non-root linux/amd64,
   glibc 2.43, image `sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0`,
@@ -44,7 +60,6 @@ the direct build and rebuild from the Git-free sdist matched every
 wheel reported `mojobpf 1.0.3 (sdk 1.8)`. The source archive's exact file
 inventory and documentation links also passed.
 
-The corrected clean checkout/archive matrix, mandatory host lanes, fresh
-candidate packaging checks and separate release qualification must be
-green on the final candidate before shipping. **No 1.0.3 release has
-been qualified.**
+The source quickstart checks do not qualify a guest kernel or establish
+that a release has been published. See [the releases page](https://github.com/mingulov/mojobpf/releases)
+for published assets.

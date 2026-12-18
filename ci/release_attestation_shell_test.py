@@ -26,7 +26,7 @@ good_board = fixtures.good_board
 
 
 @pytest.mark.parametrize(("mode", "expected_verifications", "expected_write"), [
-    ("good", 7, True), ("reject-one", 3, False), ("existing-draft", 7, False),
+    ("good", 7, True), ("beta", 7, True), ("reject-one", 3, False), ("existing-draft", 7, False),
     ("wrong-digest", 0, False), ("retagged", 0, False), ("wrong-event", 0, False),
     ("main-moved", 0, False),
 ])
@@ -63,7 +63,7 @@ def test_promotion_last_side_effect_is_behind_all_checks(
                          "repository_id": 9, "head_repository_id": 9},
     }))
     (tmp_path / "draft-fixture.json").write_text(json.dumps({
-        "tag_name": f"v{VERSION}", "draft": True,
+        "tag_name": f"v{VERSION}", "draft": True, "prerelease": mode == "beta",
         "assets": [{"name": p.name, "state": "uploaded", "size": p.stat().st_size,
                     "digest": f"sha256:{release.digest(p)}"} for p in real_assets],
     }))
@@ -78,6 +78,10 @@ ref = os.environ["GITHUB_REF"]
 if Path(sys.argv[0]).name == "git":
     if argv[0] == "rev-parse":
         print(oid if argv[-1].endswith("^{tag}") else commit)
+    elif argv[0] == "cat-file":
+        assert argv == ["cat-file", "tag", oid]
+        print("object " + commit + "\n\nFixture\n")
+        print("Beta-Host-Lanes-v1: " + commit if mode == "beta" else "Qualification-v1: fixture")
     elif argv[0] == "ls-remote":
         if argv[-1] == "HEAD":
             print("ref: refs/heads/main\tHEAD\n" + ("d"*40 if mode == "main-moved" else commit) + "\tHEAD")
@@ -119,6 +123,7 @@ elif argv[:2] == ["release", "create"]:
     assets = (cwd / "verifications").read_text().splitlines()
     assert {Path(path).name for path in argv[3:10]} == set(assets)
     assert "--verify-tag" in argv and "--draft" in argv
+    assert ("--prerelease" in argv) == (mode == "beta")
     assert "--clobber" not in argv
     (cwd / "created").write_text("local mock; no remote write")
 else:
@@ -154,6 +159,9 @@ else:
 @pytest.mark.parametrize(("mode", "command", "should_succeed", "should_patch"), [
     ("preflight", "preflight", True, False),
     ("good", "publish", True, True),
+    ("beta", "publish", True, True),
+    ("beta-marked-stable", "publish", False, False),
+    ("stable-marked-beta", "publish", False, False),
     ("wrong-approval", "publish", False, False),
     ("unprotected", "preflight", False, False),
     ("wrong-build-run", "publish", False, False),
@@ -184,7 +192,7 @@ def test_publish_uses_existing_draft_and_single_owner_review(
              "state": "uploaded", "digest": f"sha256:{release.digest(asset)}"}
             for i, asset in enumerate(assets, 101)]
     draft = {"id": 19, "tag_name": f"v{VERSION}", "draft": mode != "reentry",
-             "prerelease": False, "immutable": mode == "reentry",
+             "prerelease": mode in ("beta", "stable-marked-beta"), "immutable": mode == "reentry",
              "author": {"login": "github-actions[bot]"}, "assets": rows}
     transfer = tmp_path / "transfer.zip"
     with ZipFile(transfer, "w") as z:
@@ -261,6 +269,12 @@ def test_publish_uses_existing_draft_and_single_owner_review(
                                   "workflow_run": {"id": 807, "head_sha": COMMIT,
                                                    "repository_id": 9, "head_repository_id": 9}},
     }
+    if mode.startswith("beta"):
+        data["tag_message"] = f"Fixture\n\nBeta-Host-Lanes-v1: {COMMIT}\n"
+        data["host_runs"] = fixtures._beta_response([
+            fixtures._beta_run(path) for path in release.BETA_WORKFLOWS
+        ])
+        (tmp_path / f"docs/release-notes-{VERSION}.md").write_text(f"# MojoBPF {VERSION} Beta\n")
     (tmp_path / "fixture.json").write_text(json.dumps(data))
     mock = r'''
 import json, os, sys
@@ -271,8 +285,9 @@ mode, commit, tag = os.environ["TEST_MODE"], os.environ["REVIEWED_COMMIT"], os.e
 if Path(sys.argv[0]).name == "git":
     if argv[0] == "rev-parse":
         print("e"*40 if argv[-1].endswith("^{tag}") else commit)
-    elif argv[0] == "for-each-ref":
-        print(data["tag_message"], end="")
+    elif argv[0] == "cat-file":
+        assert argv == ["cat-file", "tag", "e"*40]
+        print("object " + commit + "\n\n" + data["tag_message"], end="")
     elif argv[0] == "ls-remote":
         if argv[-1] == "HEAD":
             print("ref: refs/heads/main\tHEAD\n" + commit + "\tHEAD")
@@ -294,7 +309,7 @@ elif argv[0] == "api":
         assert endpoint.endswith("/releases/19")
         assert argv[argv.index("--method") + 1] == "PATCH"
         assert argv[argv.index("-F") + 1:] == ["draft=false"]
-        assert mode == "good"
+        assert mode in ("good", "beta")
         with (here / "patches").open("x") as out:
             print("local mock only", file=out)
         print(json.dumps({**data["draft"], "draft": False, "immutable": True}))
@@ -317,6 +332,8 @@ elif argv[0] == "api":
         print(json.dumps(data["environment_policy"]))
     elif endpoint.endswith("/actions/runs/882/approvals"):
         print(json.dumps(data["approval"]))
+    elif endpoint.endswith("/actions/runs?head_sha=" + commit + "&per_page=100"):
+        print(json.dumps(data["host_runs"]))
     elif endpoint.endswith("/actions/runs/807"):
         print(json.dumps(data["qualification_run"]))
     elif endpoint.endswith("/actions/runs/57"):
@@ -360,4 +377,6 @@ else:
         cwd=tmp_path, text=True, capture_output=True, timeout=15,
     )
     assert (result.returncode == 0) == should_succeed, result.stderr
+    if mode in ("beta-marked-stable", "stable-marked-beta"):
+        assert "the exact Actions-created draft" in result.stderr
     assert (tmp_path / "patches").exists() == should_patch
