@@ -8,9 +8,11 @@ the compilers.** You can try the Python decoder immediately. To build
 an object, you also need the matching source tree and external tools.
 Neither path loads a program or needs root.
 
-For **this 1.0.3 candidate**, start with the
-[portable source build](#portable-source-build). The tagged downloads
-below refer to the published 1.0.2 release, not to this candidate.
+For **[1.0.3 Beta](https://github.com/mingulov/mojobpf/tree/v1.0.3)**,
+start with the [portable source build](#portable-source-build).
+From the root of that tag, run `sh quickstart/counter`. Pixi supplies
+Python and the compilers for this example. The wheel instructions below
+use the published 1.0.2 packages.
 
 ## Obtain
 
@@ -446,12 +448,23 @@ spill/shape checks; this is not support for arbitrary Mojo programs.
 | What failed? | What to do |
 |---|---|
 | `pixi` missing | Install Pixi for Linux, reopen the shell if needed, and run `sh quickstart/counter`. |
-| Unsupported platform | Use x86-64 glibc Linux. The environment is not solved for macOS, arm64 or musl. |
+| Unsupported platform | Use x86-64 Linux. The [Mojo SDK](https://mojolang.org/docs/requirements/) needs an x86-64-v3 CPU and glibc 2.34 or later. |
 | Download failed | Restore access to the locked Modular and conda-forge channels. Rerun the same command; no system package changes are needed. |
 | Unknown certificate issuer behind a proxy | Supply your organization's verified CA bundle with `SSL_CERT_FILE=/path/to/bundle.pem PIXI_TLS_ROOT_CERTS=system sh quickstart/counter`. Never disable TLS verification. |
 | Wrong LLVM or missing BPF backend | `unset LLVM_DIR` and rerun `sh quickstart/counter` to select the frozen LLVM. Do not copy individual tools between installations. |
 | No network after the first build | Run `PIXI_OFFLINE=true sh quickstart/counter` with the original project environment and cache intact. |
 | Mojo source error | Fix the reported source location and rerun. Older good artifacts may still exist; require a successful exit before using them. |
+
+If Linux kills `cc1plus` under memory pressure, you can finish the native
+build with one job. In a fresh checkout of `v1.0.3` with the default Pixi
+environment, run this from the source root after CMake has configured the
+build. The wildcard should match exactly one build directory.
+
+```sh
+quickstart/.pixi/envs/default/bin/cmake --build quickstart/.pixi/lower/* \
+    --target mojobpf-lower --parallel 1
+sh quickstart/counter
+```
 
 **Compiler-only local lock.** A separate schema-1 local lock may set
 `"purpose": "compile-only"` and leave `bpftool` out of its `tools` table.
