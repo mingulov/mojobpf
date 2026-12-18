@@ -5,7 +5,7 @@
 Candidate build only, using setuptools 80.10.2; not release qualification.
 Wheel timestamps can differ. Compare the extracted files below, not the container.
 
-Reference container: `mojobpf-1.0.3-py3-none-any.whl`, 522892 bytes, SHA-256 `e4369972d7f8abdc8868e60ad36b8466f65b1b3f06df10cb8f2dc4eb6c20776c`.
+Reference container: `mojobpf-1.0.3-py3-none-any.whl`, 523359 bytes, SHA-256 `1883579a67f4edfa5995fba201d50fa2a51d07f42e7383f3623ae66c052c194f`.
 
 ```text
 721e0d12697ce6d50ff700612f2bc91e1e77f56f197a8413f1091b7ccd044f44  mojobpf-1.0.3.data/data/share/mojobpf/schemas/artifact.schema.json
@@ -21,7 +21,7 @@ e48385efc38aa27616f36ba002522825718d4daf21205f4fa8ec0247a18f8af3  mojobpf-1.0.3.
 3e840d7bdf26bd91d8dcea6c3158de7bd3801a97650d4fa11502908ca98d741c  mojobpf-1.0.3.data/data/share/mojobpf/schemas/size-budget.schema.json
 d5b25ab6c67fad351e0828e8918f6f7235babfdb6a2a39d1222c1d9aaa67ba21  mojobpf-1.0.3.data/data/share/mojobpf/schemas/target.schema.json
 16db536ee83b93a697464052c03b4c32bdf0d05596521981177b88b6a33a58d7  mojobpf-1.0.3.dist-info/METADATA
-24a8ce18642c0806df01e4b84e635a031a33eaf69be7121c757e93764565b38d  mojobpf-1.0.3.dist-info/RECORD
+30790c6db0634dc3a555cd76cd8f01b8002a6ab688d11f17b498b0c0fab5143f  mojobpf-1.0.3.dist-info/RECORD
 c14c80f0e6ae95195b7f032d990b2f367806af140702f90a72f466762ce5262d  mojobpf-1.0.3.dist-info/WHEEL
 da2d8979ab63f4b4934949fb308f344c026f5786d1c61c58571fb5227c87b019  mojobpf-1.0.3.dist-info/entry_points.txt
 4244bc559163163a605d3c3135f3115d04e2bb937a37ab5fb6f13194931db8bf  mojobpf-1.0.3.dist-info/licenses/LICENSE
@@ -30,7 +30,7 @@ da2d8979ab63f4b4934949fb308f344c026f5786d1c61c58571fb5227c87b019  mojobpf-1.0.3.
 128fd4e3892307e977f353e0afd1cdbc4240aa381cfcf9cee9a4a175aa1180a6  mojobpf/__init__.py
 13e9c053c387dc7c2a1202cd1ab9f86b151fc1cb5f7c8313068dc108feb4338a  mojobpf/build.py
 7b48620032dd70cf41200ea38ad32a43fa210bbfe1dc0425dbcb757c7585cb5c  mojobpf/capabilities.py
-2105e3c27a847c002fa6142751e84efdfc66779729a51e9e0094a39a04fa70e2  mojobpf/cli.py
+4f588bb18779616054b64e6c93a09f62eeef1068ff20de71fcacf823e69fb513  mojobpf/cli.py
 48d11f8960f87cc48236fdfd9d82444f943e41a65ad71cb56c94486acb0cf618  mojobpf/diagnostics.py
 b54ac9eb3d77c1e3e895ad8245b63bfb8fa3f8aaf82b469d84684b4c9527959f  mojobpf/elf_reader.py
 2428fbaf1c4d8135009ff20f47638a148218f1cce07831a681fe25f351976884  mojobpf/events.py
@@ -64,5 +64,5 @@ a22a8b4452ffb50ecb15900c59f9d95a7cbbe8e7ba04bbe5a863763d3113bbfa  mojobpf/toolch
 4b75d0a8f68168c85b7353b482454fc7c662c55f0bce1b51830e6858de3a1883  mojobpf/validation/__init__.py
 a3b86744d6b63eab2cdf3feb768b2464c0d8f4109a3de0ac7306cd9354e038f1  mojobpf/validation/aggregate.py
 fb84c7a2f02644a21936658339f6b6a2d514c9f9957fa7619c94803aac17325f  mojobpf/validation/models.py
-c73f858250a86b8d1a9f0969c02898bb11762524ad8be2be3b27fa53afc476d7  mojobpf/verify.py
+4ffe340b1ca5e2ccffbecd981f66ac904c6e353ef8ed705a6cd63fb2c33d5d93  mojobpf/verify.py
 ```
