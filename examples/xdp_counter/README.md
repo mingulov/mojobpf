@@ -2,6 +2,61 @@
 
 # XDP counter example
 
+Build an eBPF program in Mojo, then open the compiled object from a
+second Mojo program using libbpf. Both steps run as an ordinary user.
+They do not load a program into the kernel or attach it to a network interface.
+
+Linux eBPF lets programs run in the kernel when events occur.
+An XDP program runs early in the receive path of a network interface.
+If attached, this [counter](counter.mojo) would update a map for each
+packet and let the packet continue.
+
+## 1. Build with MojoBPF
+
+Start in an empty directory on x86-64 Linux. You need Git,
+[Pixi](https://pixi.sh/latest/installation/), an x86-64-v3 CPU and
+glibc 2.34 or later. Allow about 6 GiB of free disk space for the first
+build. Pixi downloads the compiler and build tools.
+
+```sh
+git clone --depth 1 --branch v1.0.3 https://github.com/mingulov/mojobpf.git
+cd mojobpf
+sh quickstart/counter
+```
+
+Look for `ELF inspection OK` and `helper IDs observed: 1, 2`. These are
+the map lookup and update helpers. The object is `out/xdp_counter.bpf.o`.
+You can stop here or [edit the counter and rebuild](../../README.md#try-the-xdp-counter).
+See [build troubleshooting](../../docs/install.md#portable-source-build) if needed.
+
+## 2. Open the object with libbpf-mojo
+
+For this optional step, install the
+[native bridge dependencies](https://github.com/mingulov/libbpf-mojo/blob/7431c8279f09b4bf30b898683c30e38d5c8c26b1/docs/build.md#passive-inspection)
+for your distribution. Stay in the `mojobpf` directory from step 1.
+The first run builds a small C bridge to libbpf.
+
+```sh
+git clone https://github.com/mingulov/libbpf-mojo.git ../libbpf-mojo
+git -C ../libbpf-mojo checkout --detach 7431c8279f09b4bf30b898683c30e38d5c8c26b1
+../libbpf-mojo/tools/inspect out/xdp_counter.bpf.o xdp_entry
+```
+
+With the default toolchain, look for this line.
+
+```text
+program=xdp_entry type=6 instructions=22
+```
+
+Type 6 means XDP. The 22 instruction slots come from the ELF file.
+No packets have been counted. The demo ends here.
+
+## How the counter works
+
+The kernel verifier checks memory access before an eBPF program can run.
+MojoBPF supports a [small subset of Mojo](../../docs/supported-subset.md)
+that can run without the Mojo runtime.
+
 `counter.mojo` is a Mojo-authored XDP program that counts
 invocations in entry 0 of a single-entry array map. Every path
 returns `2` (`XDP_PASS`), even if lookup or update fails.
@@ -15,6 +70,9 @@ invocation instead of one (same action, different count); both exist
 for behavior-change proofs.
 
 ## Build
+
+The rest of this page covers the older wheel workflow and manual builds.
+You can skip it if you used the source demo above.
 
 From the source root, follow the [installation steps](../../docs/install.md#build-the-bundled-counter)
 to activate the installed CLI, build the lowerer and select a lock.
