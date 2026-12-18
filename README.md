@@ -5,11 +5,13 @@
 MojoBPF lets you write eBPF programs for the Linux kernel in Mojo.
 It compiles a [small subset of Mojo](docs/supported-subset.md) into
 standard eBPF ELF objects that libbpf and bpftool can open.
-The [12 examples](examples/) include XDP, tracepoints and socket filters.
+
+**[Try MojoBPF and libbpf-mojo together](examples/xdp_counter/README.md)**
+to build and inspect an XDP counter on Linux without root.
+The [12 examples](examples/) also cover tracepoints and socket filters.
 
 **[MojoBPF 1.0.3 Beta](https://github.com/mingulov/mojobpf/tree/v1.0.3)**
-is available as a Git tag. Start here to build and inspect an XDP counter
-from source. See the [build results](docs/evidence-1.0.3.md) and
+is available as a Git tag. See the [build results](docs/evidence-1.0.3.md) and
 [release notes](docs/release-notes-1.0.3.md) for the scope of this preview.
 
 ## Try the XDP counter
@@ -73,21 +75,8 @@ def xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 
 [libbpf-mojo](https://github.com/mingulov/libbpf-mojo) is a separate
 user-space library. It calls libbpf through a small C bridge.
-Install the [bridge prerequisites](https://github.com/mingulov/libbpf-mojo/blob/69eac105dd8a625877bce8ee74e5b486147114d7/docs/build.md#passive-inspection)
-and run these commands from the MojoBPF directory after the first build.
-
-```sh
-git clone https://github.com/mingulov/libbpf-mojo.git ../libbpf-mojo
-git -C ../libbpf-mojo checkout --detach 69eac105dd8a625877bce8ee74e5b486147114d7
-../libbpf-mojo/tools/inspect out/xdp_counter.bpf.o xdp_entry
-```
-
-```text
-program=xdp_entry type=6 instructions=22
-```
-
-Type 6 means XDP. The count is the number of instruction slots in this
-object. This step only reads the ELF. You can use either project on its own.
+If you built the counter above, continue with
+[step 2 of the example](examples/xdp_counter/README.md#2-open-the-object-with-libbpf-mojo).
 
 ## Read a manifest with Python
 
