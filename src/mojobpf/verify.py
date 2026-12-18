@@ -125,6 +125,15 @@ DEFAULT_PROG_TYPE = "xdp"
 
 RELEASE_ENV_VAR = "MOJOBPF_VNG_RELEASE"
 
+# Local-run admission (``--local-run``): the toolchain chain is
+# observed and recorded but the kernels-lock pins are not enforced.
+# Every receipt carries this trust root and mode, and release
+# admission only accepts ``lock:``-rooted github-hosted receipts,
+# so a local run can never qualify a release.
+LOCAL_RUN_TRUST_ROOT = "local-run:unverified-toolchain"
+LOCAL_RUN_ADMISSION_MODE = "local-run-unverified"
+LOCKED_ADMISSION_MODE = "locked"
+
 # Guest-script exit codes (distinct from the harness contract: this
 # wrapper never test-runs, so it owns its own small numbers).
 GUEST_PREFLIGHT_UNAVAILABLE = 10
@@ -544,6 +553,7 @@ class VerifyRequest:
         timeout: int = DEFAULT_TIMEOUT,
         kernels_lock: str | None = None,
         keep_evidence: bool = False,
+        local_run: bool = False,
     ) -> None:
         if accelerator not in ("tcg", "kvm"):
             raise VerifyError("accelerator must be 'tcg' or 'kvm'")
@@ -555,6 +565,8 @@ class VerifyRequest:
             raise VerifyError("kernels lock path must be a string or None")
         if not isinstance(keep_evidence, bool):
             raise VerifyError("keep_evidence must be a bool")
+        if not isinstance(local_run, bool):
+            raise VerifyError("local_run must be a bool")
         _require_pin_path(pin_path)
         # The effective release is selected first (explicit flag,
         # then the environment, then the default) and validated
@@ -590,6 +602,7 @@ class VerifyRequest:
         self.timeout = timeout
         self.kernels_lock = kernels_lock
         self.keep_evidence = keep_evidence
+        self.local_run = local_run
 
 
 def _parse_marked_block(output: str, tag: str) -> str | None:
@@ -780,6 +793,7 @@ def _probe_vng(
     kernels_lock: str | None = None,
     farm_parent: str | None = None,
     timeout: int = 60,
+    local_run: bool = False,
 ) -> dict:
     """Admit the vng runner plus its launcher and emulator.
 
@@ -795,10 +809,27 @@ def _probe_vng(
     admissions and the ``farm`` directory forcing admitted
     ``vng``/``virtme-run``/QEMU resolution; the caller owns farm
     cleanup.
+
+    With ``local_run`` the chain is only observed (empty pins,
+    no distribution checks) under the ``local-run:`` trust root
+    and the record carries ``admission_mode`` set to
+    ``local-run-unverified``; the lock still selects lanes.
     """
     lock_path = _require_lock_path(kernels_lock)
     runner, distribution = _load_runner_pins(lock_path)
-    trust_root = "lock:%s" % (lock_path,)
+    if local_run:
+        trust_root = LOCAL_RUN_TRUST_ROOT
+    else:
+        trust_root = "lock:%s" % (lock_path,)
+    locked_vng_pins = _runner_pins(runner)
+    if local_run:
+        # Search roots without hash enforcement: probes must
+        # resolve the same modules, but no pin is enforced.
+        vng_pins = ExecutionPins(
+            python_path=locked_vng_pins.python_path
+        )
+    else:
+        vng_pins = locked_vng_pins
     try:
         static_admitted = admit_execution(
             ExecutionRequest(
@@ -809,7 +840,7 @@ def _probe_vng(
                 probe_version=False,
                 trust_root=trust_root,
             ),
-            _runner_pins(runner),
+            vng_pins,
             probe_timeout=timeout,
         )
     except AdmissionError as exc:
@@ -819,18 +850,20 @@ def _probe_vng(
     # startup), so unverified content must never reach them. The
     # emulator claim is checked against the lock's pinned version
     # here; the observed version is checked again after the
-    # emulator probe below.
-    try:
-        verify_runner_dependencies(distribution, static_admitted)
-        expected_qemu = runner.get("qemu")
-        if expected_qemu is not None:
-            verify_emulator_claim(distribution, expected_qemu)
-    except ValueError as exc:
-        raise VerifyError(
-            "kernels lock distribution is malformed: %s" % (exc,)
-        )
-    except AdmissionError as exc:
-        raise VerifyError("runner distribution refused: %s" % (exc,))
+    # emulator probe below. Local runs observe without a pinned
+    # distribution, so this gate is skipped (and recorded).
+    if not local_run:
+        try:
+            verify_runner_dependencies(distribution, static_admitted)
+            expected_qemu = runner.get("qemu")
+            if expected_qemu is not None:
+                verify_emulator_claim(distribution, expected_qemu)
+        except ValueError as exc:
+            raise VerifyError(
+                "kernels lock distribution is malformed: %s" % (exc,)
+            )
+        except AdmissionError as exc:
+            raise VerifyError("runner distribution refused: %s" % (exc,))
     try:
         admitted = admit_execution(
             ExecutionRequest(
@@ -841,7 +874,7 @@ def _probe_vng(
                 probe_version=True,
                 trust_root=trust_root,
             ),
-            _runner_pins(runner),
+            vng_pins,
             probe_timeout=timeout,
         )
     except AdmissionError as exc:
@@ -851,9 +884,15 @@ def _probe_vng(
             "runner version probe printed undecodable output: %s" % (exc,)
         )
     try:
-        qemu_binary, emulator_pins = qemu_pins(runner)
+        qemu_binary, locked_emulator_pins = qemu_pins(runner)
     except ValueError as exc:
         raise VerifyError("kernels lock %s" % (exc,))
+    if local_run:
+        emulator_pins = ExecutionPins(
+            python_path=locked_emulator_pins.python_path
+        )
+    else:
+        emulator_pins = locked_emulator_pins
     try:
         qemu_admitted = admit_execution(
             ExecutionRequest(
@@ -872,7 +911,13 @@ def _probe_vng(
         raise VerifyError(
             "emulator version probe printed undecodable output: %s" % (exc,)
         )
-    launcher_name, launcher_pins = _launcher_pins(runner)
+    launcher_name, locked_launcher_pins = _launcher_pins(runner)
+    if local_run:
+        launcher_pins = ExecutionPins(
+            python_path=locked_launcher_pins.python_path
+        )
+    else:
+        launcher_pins = locked_launcher_pins
     try:
         launcher_admitted = admit_execution(
             ExecutionRequest(
@@ -893,17 +938,19 @@ def _probe_vng(
         )
     # Post-probe half: the emulator claim against the OBSERVED
     # version (dependencies were already enforced pre-probe and
-    # are re-checked here for a single final verdict).
-    try:
-        verify_runner_distribution(
-            distribution, admitted, qemu_admitted.version
-        )
-    except ValueError as exc:
-        raise VerifyError(
-            "kernels lock distribution is malformed: %s" % (exc,)
-        )
-    except AdmissionError as exc:
-        raise VerifyError("runner distribution refused: %s" % (exc,))
+    # are re-checked here for a single final verdict). Local runs
+    # skip this gate like the pre-probe half.
+    if not local_run:
+        try:
+            verify_runner_distribution(
+                distribution, admitted, qemu_admitted.version
+            )
+        except ValueError as exc:
+            raise VerifyError(
+                "kernels lock distribution is malformed: %s" % (exc,)
+            )
+        except AdmissionError as exc:
+            raise VerifyError("runner distribution refused: %s" % (exc,))
     try:
         farm = build_path_farm(
             {
@@ -957,6 +1004,9 @@ def _probe_vng(
         },
         "farm": farm,
         "digest": admitted.digest,
+        "admission_mode": (
+            LOCAL_RUN_ADMISSION_MODE if local_run else LOCKED_ADMISSION_MODE
+        ),
         "execution": admitted,
         "virtme_run_execution": launcher_admitted,
         "qemu_execution": qemu_admitted,
@@ -1590,7 +1640,10 @@ def _require_admitted_execution(execution: dict) -> dict:
     the owned PATH farm must carry exactly the expected names,
     each resolving to its admitted target. Anything else --
     including an empty farm -- is rejected before any staging or
-    spawn.
+    spawn. A record whose three admissions share the local-run
+    trust root is accepted only with the matching local-run
+    ``admission_mode`` marker, skipping the lock pin re-match;
+    digest, attestation and farm consistency still apply.
     """
     if not isinstance(execution, dict):
         raise VerifyError(
@@ -1666,42 +1719,54 @@ def _require_admitted_execution(execution: dict) -> dict:
             "unapproved runner chain: admissions carry an empty "
             "trust root"
         )
-    if not trust_root.startswith("lock:"):
+    local_run = trust_root == LOCAL_RUN_TRUST_ROOT
+    if not local_run and not trust_root.startswith("lock:"):
         raise VerifyError(
             "unapproved runner chain: admission trust root %r is "
-            "not a kernels lock" % (trust_root,)
+            "neither a kernels lock nor the local-run marker"
+            % (trust_root,)
         )
-    lock_path = trust_root[len("lock:"):]
-    try:
-        runner_lock, _distribution = _load_runner_pins(lock_path)
-    except VerifyError as exc:
-        raise VerifyError(
-            "unapproved runner chain: trust-root lock unusable: %s" % (exc,)
+    if local_run:
+        if execution.get("admission_mode") != LOCAL_RUN_ADMISSION_MODE:
+            raise VerifyError(
+                "unapproved runner chain: local-run admissions "
+                "lack the local-run marker"
+            )
+        launcher_name = records["virtme_run_execution"].name
+        qemu_binary = records["qemu_execution"].name
+    else:
+        lock_path = trust_root[len("lock:"):]
+        try:
+            runner_lock, _distribution = _load_runner_pins(lock_path)
+        except VerifyError as exc:
+            raise VerifyError(
+                "unapproved runner chain: trust-root lock unusable: %s"
+                % (exc,)
+            )
+        try:
+            vng_pins = runner_pins(runner_lock)
+            launcher_name, launcher_pins = virtme_run_pins(runner_lock)
+            qemu_binary, emulator_pins = qemu_pins(runner_lock)
+        except ValueError as exc:
+            raise VerifyError(
+                "unapproved runner chain: trust-root runner pins "
+                "malformed: %s" % (exc,)
+            )
+        _require_record_matches_pins(
+            "vng", records["execution"], vng_pins, "vng"
         )
-    try:
-        vng_pins = runner_pins(runner_lock)
-        launcher_name, launcher_pins = virtme_run_pins(runner_lock)
-        qemu_binary, emulator_pins = qemu_pins(runner_lock)
-    except ValueError as exc:
-        raise VerifyError(
-            "unapproved runner chain: trust-root runner pins "
-            "malformed: %s" % (exc,)
+        _require_record_matches_pins(
+            launcher_name,
+            records["virtme_run_execution"],
+            launcher_pins,
+            launcher_name,
         )
-    _require_record_matches_pins(
-        "vng", records["execution"], vng_pins, "vng"
-    )
-    _require_record_matches_pins(
-        launcher_name,
-        records["virtme_run_execution"],
-        launcher_pins,
-        launcher_name,
-    )
-    _require_record_matches_pins(
-        qemu_binary,
-        records["qemu_execution"],
-        emulator_pins,
-        qemu_binary,
-    )
+        _require_record_matches_pins(
+            qemu_binary,
+            records["qemu_execution"],
+            emulator_pins,
+            qemu_binary,
+        )
     _require_runner_attestation(execution, records)
     expected_farm = {
         "vng": records["execution"].entry.realpath,
@@ -2882,6 +2947,7 @@ def run_verification(request: VerifyRequest) -> dict:
     runner = _probe_vng(
         request.vng_path,
         kernels_lock=request.kernels_lock,
+        local_run=request.local_run,
     )
     try:
         return verify_bytes(

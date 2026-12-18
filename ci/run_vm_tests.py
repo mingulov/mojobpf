@@ -106,6 +106,11 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 from mojobpf import execution as execution_mod  # noqa: E402
 from mojobpf import validation as validation_mod  # noqa: E402
+from mojobpf.verify import (  # noqa: E402
+    LOCAL_RUN_ADMISSION_MODE,
+    LOCAL_RUN_TRUST_ROOT,
+    LOCKED_ADMISSION_MODE,
+)
 from mojobpf.validation.aggregate import (  # noqa: E402
     verify_suite_result,
 )
@@ -1682,7 +1687,7 @@ def qemu_binary_for_lock(lock):
     return "qemu-system-x86_64"
 
 
-def check_qemu(lock, lock_path="", timeout=60):
+def check_qemu(lock, lock_path="", timeout=60, local_run=False):
     """Admit the locked QEMU emulator; return its record.
 
     The lock pins the emulator next to the runner because both
@@ -1690,12 +1695,22 @@ def check_qemu(lock, lock_path="", timeout=60):
     version probe runs, so a same-version unrelated binary is
     refused without executing; an unpinned or drifting QEMU fails
     the run up front instead of qualifying unknown emulation.
+    With ``local_run`` the emulator is only observed under the
+    local-run trust root.
     """
     binary = qemu_binary_for_lock(lock)
     try:
-        _binary, pins = execution_mod.qemu_pins(lock["runner"])
+        _binary, locked_pins = execution_mod.qemu_pins(lock["runner"])
     except ValueError as exc:
         raise SetupFailure("lockfile %s" % (exc,))
+    if local_run:
+        pins = execution_mod.ExecutionPins(
+            python_path=locked_pins.python_path
+        )
+        trust_root = LOCAL_RUN_TRUST_ROOT
+    else:
+        pins = locked_pins
+        trust_root = ("lock:%s" % lock_path) if lock_path else ""
     try:
         admitted = execution_mod.admit_execution(
             execution_mod.ExecutionRequest(
@@ -1703,7 +1718,7 @@ def check_qemu(lock, lock_path="", timeout=60):
                 argv0=binary,
                 version_argv=("--version",),
                 probe_version=True,
-                trust_root=("lock:%s" % lock_path) if lock_path else "",
+                trust_root=trust_root,
             ),
             pins,
             probe_timeout=timeout,
@@ -1724,7 +1739,7 @@ def check_qemu(lock, lock_path="", timeout=60):
     }
 
 
-def check_virtme_run(lock, lock_path="", timeout=60):
+def check_virtme_run(lock, lock_path="", timeout=60, local_run=False):
     """Admit the locked virtme-run launcher; return its record.
 
     ``vng`` invokes this bare name through a shell, so the
@@ -1734,11 +1749,21 @@ def check_virtme_run(lock, lock_path="", timeout=60):
     ``virtme-run`` has no ``--version``; the ``--help`` probe line
     is record-only (usage wrapping varies with output width), so
     identity rests on the entry/interpreter/module hashes.
+    With ``local_run`` the launcher is only observed under the
+    local-run trust root.
     """
     try:
-        name, pins = execution_mod.virtme_run_pins(lock["runner"])
+        name, locked_pins = execution_mod.virtme_run_pins(lock["runner"])
     except ValueError as exc:
         raise SetupFailure("lockfile %s" % (exc,))
+    if local_run:
+        pins = execution_mod.ExecutionPins(
+            python_path=locked_pins.python_path
+        )
+        trust_root = LOCAL_RUN_TRUST_ROOT
+    else:
+        pins = locked_pins
+        trust_root = ("lock:%s" % lock_path) if lock_path else ""
     try:
         admitted = execution_mod.admit_execution(
             execution_mod.ExecutionRequest(
@@ -1746,7 +1771,7 @@ def check_virtme_run(lock, lock_path="", timeout=60):
                 argv0=name,
                 version_argv=("--help",),
                 probe_version=True,
-                trust_root=("lock:%s" % lock_path) if lock_path else "",
+                trust_root=trust_root,
             ),
             pins,
             probe_timeout=timeout,
@@ -1766,7 +1791,8 @@ def check_virtme_run(lock, lock_path="", timeout=60):
     }
 
 
-def check_runner(lock, lock_path="", farm_parent=None, timeout=60):
+def check_runner(lock, lock_path="", farm_parent=None, timeout=60,
+                local_run=False):
     """Admit the locked runner plus its launcher and emulator.
 
     The ``vng`` entry, its ``exec`` chain, the console-script
@@ -1779,14 +1805,23 @@ def check_runner(lock, lock_path="", farm_parent=None, timeout=60):
     ``execution``/``virtme_run_execution``/``qemu_execution``
     admissions and a ``farm`` directory forcing admitted
     ``vng``/``virtme-run``/QEMU resolution for every suite. The
-    caller owns farm cleanup.
+    caller owns farm cleanup. With ``local_run`` the chain is
+    only observed under the local-run trust root and the record
+    carries ``admission_mode`` set to ``local-run-unverified``.
     """
     expected = lock["runner"]
     try:
-        pins = execution_mod.runner_pins(expected)
+        locked_pins = execution_mod.runner_pins(expected)
     except ValueError as exc:
         raise SetupFailure("lockfile runner is malformed: %s" % (exc,))
-    trust_root = ("lock:%s" % lock_path) if lock_path else ""
+    if local_run:
+        pins = execution_mod.ExecutionPins(
+            python_path=locked_pins.python_path
+        )
+        trust_root = LOCAL_RUN_TRUST_ROOT
+    else:
+        pins = locked_pins
+        trust_root = ("lock:%s" % lock_path) if lock_path else ""
     try:
         static_admitted = execution_mod.admit_execution(
             execution_mod.ExecutionRequest(
@@ -1806,22 +1841,24 @@ def check_runner(lock, lock_path="", farm_parent=None, timeout=60):
     # startup), so unverified content must never reach them. The
     # emulator claim is checked against the lock's pinned version
     # here; the observed version is checked again after the
-    # emulator probe below.
-    try:
-        execution_mod.verify_runner_dependencies(
-            lock.get("distribution"), static_admitted
-        )
-        expected_qemu = expected.get("qemu")
-        if expected_qemu is not None:
-            execution_mod.verify_emulator_claim(
-                lock.get("distribution"), expected_qemu
+    # emulator probe below. Local runs skip this gate (recorded
+    # in the runner report).
+    if not local_run:
+        try:
+            execution_mod.verify_runner_dependencies(
+                lock.get("distribution"), static_admitted
             )
-    except ValueError as exc:
-        raise SetupFailure(
-            "lockfile distribution is malformed: %s" % (exc,)
-        )
-    except execution_mod.AdmissionError as exc:
-        raise SetupFailure("runner distribution refused: %s" % (exc,))
+            expected_qemu = expected.get("qemu")
+            if expected_qemu is not None:
+                execution_mod.verify_emulator_claim(
+                    lock.get("distribution"), expected_qemu
+                )
+        except ValueError as exc:
+            raise SetupFailure(
+                "lockfile distribution is malformed: %s" % (exc,)
+            )
+        except execution_mod.AdmissionError as exc:
+            raise SetupFailure("runner distribution refused: %s" % (exc,))
     try:
         admitted = execution_mod.admit_execution(
             execution_mod.ExecutionRequest(
@@ -1840,23 +1877,27 @@ def check_runner(lock, lock_path="", farm_parent=None, timeout=60):
         raise SetupFailure(
             "vng version probe printed undecodable output: %s" % (exc,)
         )
-    qemu = check_qemu(lock, lock_path=lock_path, timeout=timeout)
+    qemu = check_qemu(
+        lock, lock_path=lock_path, timeout=timeout, local_run=local_run
+    )
     launcher = check_virtme_run(
-        lock, lock_path=lock_path, timeout=timeout
+        lock, lock_path=lock_path, timeout=timeout, local_run=local_run
     )
     # Post-probe half: the emulator claim against the OBSERVED
     # version (dependencies were already enforced pre-probe and
-    # are re-checked here for a single final verdict).
-    try:
-        execution_mod.verify_runner_distribution(
-            lock.get("distribution"), admitted, qemu["version"]
-        )
-    except ValueError as exc:
-        raise SetupFailure(
-            "lockfile distribution is malformed: %s" % (exc,)
-        )
-    except execution_mod.AdmissionError as exc:
-        raise SetupFailure("runner distribution refused: %s" % (exc,))
+    # are re-checked here for a single final verdict). Local runs
+    # skip this gate like the pre-probe half.
+    if not local_run:
+        try:
+            execution_mod.verify_runner_distribution(
+                lock.get("distribution"), admitted, qemu["version"]
+            )
+        except ValueError as exc:
+            raise SetupFailure(
+                "lockfile distribution is malformed: %s" % (exc,)
+            )
+        except execution_mod.AdmissionError as exc:
+            raise SetupFailure("runner distribution refused: %s" % (exc,))
     try:
         farm = execution_mod.build_path_farm(
             {
@@ -1893,6 +1934,10 @@ def check_runner(lock, lock_path="", farm_parent=None, timeout=60):
         "virtme_run_sha256": launcher["sha256"],
         "farm": farm,
         "digest": admitted.digest,
+        "admission_mode": (
+            LOCAL_RUN_ADMISSION_MODE if local_run
+            else LOCKED_ADMISSION_MODE
+        ),
         "execution": admitted,
         "virtme_run_execution": launcher["execution"],
         "qemu_execution": qemu["execution"],
@@ -3045,6 +3090,14 @@ def build_parser():
         metavar="COMMIT",
         help="full Git commit ID the merged reports must have tested",
     )
+    parser.add_argument(
+        "--local-run",
+        action="store_true",
+        help="observe the local vng/virtme-run/QEMU chain "
+        "without enforcing the kernels-lock pins; the report "
+        "records admission_mode local-run-unverified and never "
+        "qualifies for release",
+    )
     return parser
 
 
@@ -3135,7 +3188,9 @@ def main(argv=None):
                 "worktree is dirty; commit first so every lane "
                 "tests the same bits:\n%s" % dirt
             )
-        runner = check_runner(lock, lock_path=args.lock)
+        runner = check_runner(
+            lock, lock_path=args.lock, local_run=args.local_run
+        )
         atexit.register(_remove_farm, runner["farm"])
         lanes = lock["lanes"]
         if args.lane:

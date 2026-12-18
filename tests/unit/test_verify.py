@@ -1068,14 +1068,17 @@ def test_timeout_beats_transcript_violation():
         shutil.rmtree(result["stage_path"], ignore_errors=True)
 
 
-def _admit_fixture(entry, lock_path, farm_parent):
+def _admit_fixture(entry, lock_path, farm_parent, local_run=False):
     """Admit a fixture runner with its emulator on PATH."""
     root = os.path.dirname(entry)
     saved_path = os.environ.get("PATH", "")
     os.environ["PATH"] = root + os.pathsep + saved_path
     try:
         return verify_module._probe_vng(
-            entry, kernels_lock=lock_path, farm_parent=farm_parent
+            entry,
+            kernels_lock=lock_path,
+            farm_parent=farm_parent,
+            local_run=local_run,
         )
     finally:
         os.environ["PATH"] = saved_path
@@ -1115,6 +1118,76 @@ def test_runner_admission_accepts_pinned_chain():
             assert os.path.realpath(
                 os.path.join(farm, "fixture-qemu")
             ) == os.path.realpath(qemu)
+        finally:
+            shutil.rmtree(runner["farm"], ignore_errors=True)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_local_run_observes_chain_without_pins():
+    """A pin-mismatched chain refuses locked but admits local-run.
+
+    The local record carries the local-run marker and trust
+    root on all three admissions, passes the verify_bytes
+    boundary, and describes the same admissions in its
+    attestation; the substituted entry still runs its probe
+    (observation executes the chain once, like any probe).
+    """
+    root, entry, _pkgdir, _qemu, lock_path = _runner_fixture()
+    try:
+        _write_executable(
+            entry,
+            "#!%s\nimport sys\nprint(%r)\n"
+            % (sys.executable, VNG_FIXTURE_VERSION),
+        )
+        try:
+            _admit_fixture(entry, lock_path, root)
+        except VerifyError as exc:
+            assert "admission refused" in str(exc), exc
+        else:
+            raise AssertionError("mismatched chain admitted locked")
+        runner = _admit_fixture(entry, lock_path, root, local_run=True)
+        try:
+            assert runner["admission_mode"] == (
+                verify_module.LOCAL_RUN_ADMISSION_MODE
+            ), runner
+            roots = {
+                runner[key].trust_root
+                for key in (
+                    "execution",
+                    "virtme_run_execution",
+                    "qemu_execution",
+                )
+            }
+            assert roots == {verify_module.LOCAL_RUN_TRUST_ROOT}, roots
+            assert runner["version"] == VNG_FIXTURE_VERSION, runner
+            verify_module._require_admitted_execution(runner)
+            attestation = verify_module._runner_attestation(runner)
+            assert attestation["admission_mode"] == (
+                verify_module.LOCAL_RUN_ADMISSION_MODE
+            ), attestation
+            assert attestation["admission"]["trust_root"] == (
+                verify_module.LOCAL_RUN_TRUST_ROOT
+            ), attestation
+        finally:
+            shutil.rmtree(runner["farm"], ignore_errors=True)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_local_run_boundary_rejects_unmarked_record():
+    """Local-run admissions without the marker are rejected."""
+    root, entry, _pkgdir, _qemu, lock_path = _runner_fixture()
+    try:
+        runner = _admit_fixture(entry, lock_path, root, local_run=True)
+        try:
+            runner["admission_mode"] = verify_module.LOCKED_ADMISSION_MODE
+            try:
+                verify_module._require_admitted_execution(runner)
+            except VerifyError as exc:
+                assert "local-run marker" in str(exc), exc
+            else:
+                raise AssertionError("unmarked local record accepted")
         finally:
             shutil.rmtree(runner["farm"], ignore_errors=True)
     finally:
