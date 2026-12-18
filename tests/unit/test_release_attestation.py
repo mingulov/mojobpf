@@ -119,6 +119,11 @@ def test_beta_scope_requires_all_green_main_runs():
 
 def test_beta_notes_require_exact_scope_title():
     release.beta_notes(f"# MojoBPF {VERSION} Beta\n\nBody.\n", VERSION)
+    release.beta_notes(
+        f"<!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->\n\n"
+        f"# MojoBPF {VERSION} Beta\n\nBody.\n",
+        VERSION,
+    )
     for bad in (f"# MojoBPF {VERSION} Beta candidate (not released)\n",
                 f"# MojoBPF {VERSION}\n", "# MojoBPF 9.9.9 Beta\n", "",
                 f"# MojoBPF {VERSION} Beta\n".replace("# ", "## ")):

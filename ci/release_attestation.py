@@ -190,8 +190,15 @@ def beta_scope(response: dict, commit: str) -> None:
 def beta_notes(notes: str, version: str) -> None:
     """Require the exact Beta scope title on the published notes."""
     need(matches(VERSION, version), "beta version is not a version")
-    lines = notes.splitlines()
-    need(lines and lines[0] == f"# MojoBPF {version} Beta",
+    title = next(
+        (
+            line
+            for line in notes.splitlines()
+            if line.strip() and not line.strip().startswith("<!--")
+        ),
+        "",
+    )
+    need(title == f"# MojoBPF {version} Beta",
          "beta release notes must carry the exact beta scope title")
 
 
