@@ -428,26 +428,29 @@ def test_guest_quickstart_rejects_swapped_modes(tmp_path):
             release.qualification_files(tmp_path, SELECTOR, COMMIT)
 
 
-def test_final_draft_has_exact_server_reported_assets(tmp_path):
+@pytest.mark.parametrize("beta", [False, True])
+def test_final_draft_has_exact_server_reported_assets(tmp_path, beta):
     names = release.asset_names(VERSION)
     for name in names[:-1]:
         (tmp_path / name).write_text(name)
     (tmp_path / "SHA256SUMS").write_text(release.manifest(
         [tmp_path / name for name in names[:-1]]))
-    metadata = {"tag_name": f"v{VERSION}", "draft": True, "assets": [
+    metadata = {"tag_name": f"v{VERSION}", "draft": True, "prerelease": beta, "assets": [
         {"name": name, "state": "uploaded", "digest": f"sha256:{release.digest(tmp_path / name)}",
          "size": (tmp_path / name).stat().st_size}
         for name in names
     ]}
-    release.draft_record(VERSION, tmp_path, metadata)
+    release.draft_record(VERSION, tmp_path, metadata, prerelease=beta)
     for field, value in (("digest", "sha256:" + HASH), ("state", "starter"),
                          ("size", -1), ("name", "unexpected")):
         bad = copy.deepcopy(metadata)
         bad["assets"][0][field] = value
         with pytest.raises(release.Refusal):
-            release.draft_record(VERSION, tmp_path, bad)
+            release.draft_record(VERSION, tmp_path, bad, prerelease=beta)
     with pytest.raises(release.Refusal):
-        release.draft_record(VERSION, tmp_path, {**metadata, "draft": False})
+        release.draft_record(VERSION, tmp_path, {**metadata, "draft": False}, prerelease=beta)
+    with pytest.raises(release.Refusal):
+        release.draft_record(VERSION, tmp_path, metadata, prerelease=not beta)
 
 
 def test_protected_publication_policy_requires_one_exact_owner_approval():
@@ -480,19 +483,20 @@ def test_protected_publication_policy_requires_one_exact_owner_approval():
         release.protected_publish({**env, "protection_rules": []}, policies, f"v{VERSION}")
 
 
-def test_draft_metadata_rejects_reentry_and_unsealed_asset():
+@pytest.mark.parametrize("beta", [False, True])
+def test_draft_metadata_rejects_reentry_and_unsealed_asset(beta):
     version = VERSION
     rows = [{"id": i, "name": name, "size": i + 10, "digest": f"sha256:{HASH}",
              "state": "uploaded"} for i, name in enumerate(release.asset_names(version), start=1)]
-    draft = {"id": 9, "draft": True, "prerelease": False, "immutable": False,
+    draft = {"id": 9, "draft": True, "prerelease": beta, "immutable": False,
              "tag_name": f"v{version}", "assets": rows, "author": {"login": "github-actions[bot]"}}
-    assert len(release.publication_snapshot(draft, 9, version, published=False)) == 7
-    for tweak in ({"id": 19}, {"draft": False}, {"prerelease": True}, {"tag_name": "other"},
+    assert len(release.publication_snapshot(draft, 9, version, published=False, prerelease=beta)) == 7
+    for tweak in ({"id": 19}, {"draft": False}, {"prerelease": not beta}, {"tag_name": "other"},
                   {"author": {"login": "mingulov"}}, {"assets": rows[:-1]}):
         with pytest.raises(release.Refusal):
-            release.publication_snapshot({**draft, **tweak}, 9, version, published=False)
+            release.publication_snapshot({**draft, **tweak}, 9, version, published=False, prerelease=beta)
     with pytest.raises(release.Refusal):
-        release.publication_snapshot({**draft, "draft": False}, 9, version, published=True)
+        release.publication_snapshot({**draft, "draft": False}, 9, version, published=True, prerelease=beta)
     assert (release.publication_snapshot({**draft, "draft": False, "immutable": True},
-                                         9, version, published=True)
-            == release.publication_snapshot(draft, 9, version, published=False))
+                                         9, version, published=True, prerelease=beta)
+            == release.publication_snapshot(draft, 9, version, published=False, prerelease=beta))
