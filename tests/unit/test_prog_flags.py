@@ -249,8 +249,12 @@ def test_shell_load_sites_carry_no_flags():
                     hits.append((rel, number, token, line.strip()))
     # 111 at the R2 exit + 8 per-CPU-hash legs (audited: plain
     # `prog load <obj> <pin> type xdp`, no flag tokens; the 8
-    # case functions in tests/kernel/test_percpu_hash_maps.py).
-    assert sites == 119, (
+    # case functions in tests/kernel/test_percpu_hash_maps.py)
+    # + 2 guest-script stub matchers (audited: argv dispatch
+    # and call-log order checks in
+    # tests/unit/test_guest_packet_runs.py; matchers, not
+    # loads; no flag tokens).
+    assert sites == 121, (
         "load-site inventory drifted (%d); audit the new "
         "sites for flag tokens, then re-pin" % sites)
     assert hits == [], hits
