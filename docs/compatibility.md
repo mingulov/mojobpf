@@ -141,8 +141,7 @@ other 7.4 release candidate or for the 7.4 final; each needs
 its own qualifying run.
 This Beta release qualifies that bounded subset only. The
 broader full-support assessment remains on hold: performance
-budgets and the remaining capability-inventory work are open,
-and no full-support gate has run.
+budgets are open, and no full-support gate has run.
 
 Every behavior section below outside the named portability
 lanes records the 0.3.0a1 alpha qualification on the tested

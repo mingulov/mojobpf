@@ -15,10 +15,7 @@ production builds.
 
 Surface scoping: flag-macro needles walk
 src/compiler/tests/ci; helper-name needles walk
-src/compiler only — tests/ hold a recorded kernel
-helper-table pin (inventory fixture) and tools/
-holds the family-mapping table, both observation,
-not toolchain surface.
+src/compiler only, the toolchain surface.
 
 Lane note: this suite builds through the production
 route, so it lives in tests/elf (compiler lane);

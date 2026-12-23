@@ -41,9 +41,7 @@ mojobpf = [
 [tool.setuptools.data-files]
 "share/mojobpf/schemas" = [
     "schemas/artifact.schema.json",
-    "schemas/capability.schema.json",
     "schemas/cost.schema.json",
-    "schemas/coverage-ledger.schema.json",
     "schemas/diagnostics.schema.json",
     "schemas/evidence.schema.json",
     "schemas/fixture.schema.json",

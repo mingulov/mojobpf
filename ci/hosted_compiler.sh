@@ -99,7 +99,7 @@ c033e24457336cc887611599a180b623893cefaf2ad0a540741fdd812b20a81d llvm-libs-22.1.
 183383d5f2d6110e6bf05ec9afe7ad511769f6a2631f5ff5cef1636ba2f337c1 llvm-static-22.1.8-4.fc44.x86_64.rpm
 92e6eae64fcdcba4478264bcae7e1f70a96ab74d721be73451785e0ed1d22f2e llvm-test-22.1.8-4.fc44.x86_64.rpm
 RPMS
-        # Match the two UAPI texts recorded in capabilities/upstream.lock.json.
+        # Two UAPI texts of Linux 6.12.118, pinned here and in the contract test.
         # Jammy's linux-libc-dev predates some BTF kinds and program flags.
         while read -r sha name; do
             curl -fsSL --proto '=https' --retry 3 --max-time 120 \

@@ -820,9 +820,7 @@ _WHEEL_MEMBER_BYTES = 32 * 1024 * 1024
 # without updating this tuple fails admission here, never silently).
 _SHIPPED_SCHEMA_NAMES = (
     "artifact.schema.json",
-    "capability.schema.json",
     "cost.schema.json",
-    "coverage-ledger.schema.json",
     "diagnostics.schema.json",
     "evidence.schema.json",
     "fixture.schema.json",

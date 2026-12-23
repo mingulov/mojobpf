@@ -313,7 +313,7 @@ building the lowerer. It needs unprivileged user, PID and network
 namespaces. A missing input or blocked namespace fails the job.
 
 The Python compiler tests use two Linux 6.12.118 UAPI headers checked
-against the capability lock and a signed GCC 15.3.1 alongside Clang.
+against pinned hashes and a signed GCC 15.3.1 alongside Clang.
 Ubuntu 22.04's default headers and GCC are too old for those controls.
 The fixture inputs are private to the sandbox, not replacements for the
 runner's files or the CMake toolchain. A synthetic file handoff checks
