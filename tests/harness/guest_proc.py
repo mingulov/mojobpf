@@ -1209,6 +1209,16 @@ def _reverify_staged_under_monitor(stage, handed, installed):
     entry is still the sealed inode holding the consumed
     buffer closes that window: an earlier swap fails the
     identity, a later one trips the monitor first.
+
+    The directory monitor reports events under the name used,
+    so it never names a handed entry that is touched through
+    another hard link. Each entry therefore also gets a
+    monitor on its inode. A ctime comparison cannot replace
+    that monitor: kernels with coarse timestamps leave ctime
+    unchanged when the touch falls in the installer's clock
+    tick. For the same reason a writable mapping taken before
+    the inode monitor armed is refused through a read lease,
+    which the kernel denies while any writer remains.
     """
     key = os.path.abspath(stage)
     entry = _STAGE_WATCHES.get(key)
@@ -1232,21 +1242,10 @@ def _reverify_staged_under_monitor(stage, handed, installed):
     for name in sorted(handed):
         want_snap, data = installed[name]
         try:
-            now = _sealed().snapshot_at(dirfd, name)
-        except OSError as exc:
-            raise AssertionError(
-                "staged handoff %r unreadable under monitor: "
-                "%s" % (name, exc)
-            )
-        if now != want_snap:
-            raise AssertionError(
-                "staged handoff %r is no longer the sealed "
-                "inode" % name
-            )
-        try:
             fd = os.open(
                 name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                | os.O_CLOEXEC,
                 dir_fd=dirfd,
             )
         except OSError as exc:
@@ -1255,6 +1254,23 @@ def _reverify_staged_under_monitor(stage, handed, installed):
                 "%s" % (name, exc)
             )
         try:
+            try:
+                entry["inodes"][name] = _sealed().InodeWatch(
+                    "/proc/self/fd/%d" % fd
+                )
+                with _sealed()._held_read_lease(fd):
+                    pass
+                now = _sealed().snapshot_at(dirfd, name)
+            except OSError as exc:
+                raise AssertionError(
+                    "staged handoff %r cannot be proven free of "
+                    "writers under monitor: %s" % (name, exc)
+                )
+            if now != want_snap:
+                raise AssertionError(
+                    "staged handoff %r is no longer the sealed "
+                    "inode" % name
+                )
             chunks = []
             while True:
                 try:
@@ -1276,9 +1292,7 @@ def _reverify_staged_under_monitor(stage, handed, installed):
             )
     # The verify-time metadata baseline is the
     # installer-held snapshot, never a pathname read
-    # (A1M6-1, A1M8-1): alias operations move ctime
-    # without naming the handed entry, so only a
-    # metadata re-compare voids them.
+    # (A1M6-1, A1M8-1).
     entry.setdefault("snapshots", {}).update(
         {name: installed[name][0] for name in sorted(handed)}
     )
@@ -1286,7 +1300,8 @@ def _reverify_staged_under_monitor(stage, handed, installed):
 
 # Armed guest handoffs: abspath(stage) -> {"watch":
 # NameWatch, "digests": {name: hex}, "snapshots": {name:
-# installer snapshot}, "dirfd": int}. The watch
+# installer snapshot}, "inodes": {name: InodeWatch},
+# "dirfd": int}. The watch
 # spans handoff until the run verifies it (the recorder
 # checks at every case close); unrelated stage files written
 # after handoff (guest transcripts) are not watched names
@@ -1333,6 +1348,7 @@ def _arm_staged_watch(stage, digests, dirfd=None):
             entry = {
                 "watch": watch,
                 "digests": {},
+                "inodes": {},
                 "dirfd": dirfd,
             }
             _STAGE_WATCHES[key] = entry
@@ -1367,18 +1383,19 @@ def verify_staged_handoffs_now():
     name voids it (even a change restored before this check),
     every handed-off file re-hashes against its captured
     digest (a mutation the monitor missed still mismatches
-    here), and every handed-off file re-compares its
-    metadata against the installer-held snapshot (alias
-    operations move ctime without naming the handed
-    entry, so neither the monitor nor the re-hash sees
-    them). A file restored byte-identically passes the
-    re-hash but was already voided by its monitor events
-    or its metadata drift; only a run with neither
-    events nor drift returns [].
+    here), any event on a handed-off inode voids it (a touch
+    through another hard link does not name the handed
+    entry), and every handed-off file re-compares its
+    metadata against the installer-held snapshot. A file
+    restored byte-identically passes the re-hash but was
+    already voided by its monitor events or its metadata
+    drift; only a run with neither events nor drift
+    returns [].
     No writable mapping predates the arm (the install
-    publication gate refuses the link-to-snapshot window),
-    so every mutation reaches the monitor, the metadata
-    re-compare, or the re-hash.
+    publication gate refuses the link-to-snapshot window and
+    the re-verify refuses a remaining writer), so every
+    mutation reaches a monitor, the metadata re-compare, or
+    the re-hash. None of this needs ctime to advance.
     """
     mismatches = []
     for key in sorted(_STAGE_WATCHES):
@@ -1413,7 +1430,15 @@ def verify_staged_handoffs_now():
                     now = _sealed().snapshot_at(dirfd, name)
                 except OSError:
                     now = None
-            if want is None or now != want:
+            quiet = False
+            inode = entry["inodes"].get(name)
+            if inode is not None:
+                try:
+                    inode.confirm_quiet(name)
+                    quiet = True
+                except OSError:
+                    pass
+            if want is None or now != want or not quiet:
                 mismatches.append(
                     "staged handoff file touched during the run: "
                     "('%s', %r)" % (key, name)
@@ -1477,10 +1502,11 @@ def disarm_staged_handoffs(stage=None):
     for key in keys:
         entry = _STAGE_WATCHES.pop(key, None)
         if entry is not None:
-            try:
-                entry["watch"].close()
-            except OSError:
-                pass
+            for watch in (entry["watch"], *entry["inodes"].values()):
+                try:
+                    watch.close()
+                except OSError:
+                    pass
             _close_quietly(entry.get("dirfd"))
 
 
