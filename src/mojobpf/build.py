@@ -1616,7 +1616,7 @@ def _response_diagnostic(item: object) -> Diagnostic:
     )
 
 
-def _reconcile_manifest(manifest) -> Diagnostic | None:
+def reconcile_manifest(manifest) -> Diagnostic | None:
     """Reconcile manifest declarations with the supported route.
 
     Route-dependent gates live here: the script adapter emits
@@ -1751,7 +1751,7 @@ def _setup_inputs(
                 Diagnostic(code="MBPF102", stage=STAGE_BUILD_SETUP, severity=SEVERITY_ERROR,
                     explanation=str(exc), remedy="restore the independently admitted native inputs"))
             return None
-    mismatch = None if native_bundle is not None else _reconcile_manifest(manifest)
+    mismatch = None if native_bundle is not None else reconcile_manifest(manifest)
     if mismatch is not None:
         diagnostics.append(mismatch)
         return None
@@ -3192,7 +3192,7 @@ def _step_remedy(step, stderr):
                     "share/max) and retry; bare-PATH mojo "
                     "cannot find its standard library"
                 )
-    return "fix the reported error; the log excerpt names it"
+    return "fix the reported error; --save-temps keeps the full tool log"
 
 
 def _step_outcome(
@@ -3240,19 +3240,22 @@ def _step_outcome(
             expected_path,
             "retry the build; the step log names the failing stream",
         )
+    error_line = _first_error_line(stderr)
     if record.exit_code != 0:
+        # The command helps only when the tool named no error itself.
         return _step_failure(
             record.stage,
-            "%s step exited %d: %s"
-            % (step, record.exit_code, " ".join(record.argv)),
-            _first_error_line(stderr) or expected_path,
+            "%s step exited %d" % (step, record.exit_code)
+            + ("" if error_line else ": " + " ".join(record.argv)),
+            error_line or expected_path,
             _step_remedy(step, stderr),
         )
     if saw_marker or marker.lower() in stderr.lower():
         return _step_failure(
             record.stage,
-            "%s step reported errors: %s" % (step, " ".join(record.argv)),
-            _first_error_line(stderr) or expected_path,
+            "%s step reported errors" % step
+            + ("" if error_line else ": " + " ".join(record.argv)),
+            error_line or expected_path,
             _step_remedy(step, stderr),
         )
     if not os.path.isfile(expected_path):

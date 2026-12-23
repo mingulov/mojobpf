@@ -61,7 +61,7 @@ from mojobpf import inspect as inspect_module  # noqa: E402
 from mojobpf.build import (  # noqa: E402
     BuildRequest,
     _interpret_response,
-    _reconcile_manifest,
+    reconcile_manifest,
     build_project,
     default_adapter_path,
 )
@@ -1026,7 +1026,7 @@ def test_gate_213_unsupported_entry_root():
         'entry = "xdp_entry"', 'entry = "xdp_b"', 1
     )
     root, manifest = parse_gate_manifest(text)
-    diagnostic = _reconcile_manifest(manifest)
+    diagnostic = reconcile_manifest(manifest)
     assert diagnostic is not None and diagnostic.code == "MBPF213"
     assert diagnostic.stage == "build.setup", diagnostic
     assert_rendered(diagnostic, (
@@ -1038,7 +1038,7 @@ def test_gate_213_unsupported_entry_root():
             'wider roots need a reviewed route'
         ), root)
     _nroot, neighbor = parse_gate_manifest(GATE_MANIFEST)
-    assert _reconcile_manifest(neighbor) is None
+    assert reconcile_manifest(neighbor) is None
     print("PASS MBPF213 exact + neighbor reconciles")
 
 
@@ -1096,7 +1096,7 @@ def test_gate_217_entry_pair_mismatch():
         1,
     )
     root, manifest = parse_gate_manifest(text)
-    diagnostic = _reconcile_manifest(manifest)
+    diagnostic = reconcile_manifest(manifest)
     assert diagnostic is not None and diagnostic.code == "MBPF217"
     assert diagnostic.stage == "build.setup", diagnostic
     assert_rendered(diagnostic, (
@@ -1108,7 +1108,7 @@ def test_gate_217_entry_pair_mismatch():
             "program_type 'xdp' with section 'xdp' for entry 'xdp_entry'"
         ), root)
     _nroot, neighbor = parse_gate_manifest(GATE_MANIFEST)
-    assert _reconcile_manifest(neighbor) is None
+    assert reconcile_manifest(neighbor) is None
     print("PASS MBPF217 exact + neighbor reconciles")
 
 
@@ -2806,11 +2806,10 @@ def test_build_106_frontend_error():
     assert diagnostic.code == "MBPF106", diagnostic
     assert diagnostic.stage == "build.frontend", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF106 (build.frontend/error): frontend step exited 1: '
-            '<mojo> build --emit llvm --target-cpu znver4 --target-features +adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,+avx512dq,+avx512f,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vl,+avx512vnni,+avx512vpopcntdq,+bmi,+bmi2,+clflushopt,+clwb,+clzero,+crc32,+cx16,+cx8,+f16c,+fma,+fsgsbase,+fxsr,+gfni,+invpcid,+lzcnt,+mmx,+movbe,+mwaitx,+pclmul,+pku,+popcnt,+prfchw,+rdpid,+rdpru,+rdrnd,+rdseed,+sahf,+sha,+shstk,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+sse4a,+ssse3,+vaes,+vpclmulqdq,+wbnoinvd,+x87,+xsave,+xsavec,+xsaveopt,+xsaves -o /tmp/<work>/xdp_entry.raw.ll '
-            '<tmp>/proj/probe_bad.mojo; location: '
-            '<tmp>/proj/probe_bad.mojo:7:12: error: expected argument '
-            'name; remedy: fix the reported error; the log excerpt names it'
+            'MBPF106 (build.frontend/error): frontend step exited 1; '
+            'location: <tmp>/proj/probe_bad.mojo:7:12: error: expected '
+            'argument name; remedy: fix the reported error; '
+            '--save-temps keeps the full tool log'
         ), root, extra=tool_extra())
     _root, good_manifest, good_out = copy_project(
         CLASSIFIER_SOURCE,
@@ -2839,15 +2838,14 @@ def test_build_106_backend_error():
         "BPF stack limit" in (diagnostic.location or "")
     ), diagnostic
     assert_rendered(diagnostic, (
-            'MBPF106 (build.backend/error): backend step exited 1: <llc> '
-            '-mtriple=bpfel -mcpu=v3 -filetype=obj '
-            '/tmp/<work>/xdp_entry.adapter/adapted.ll -o '
-            '/tmp/<work>/xdp_entry.bpf.o; location: error: '
+            'MBPF106 (build.backend/error): backend step exited 1; '
+            'location: error: '
             '<unknown>:0:0: in function xdp_entry i32 (ptr): Looks like '
             'the BPF stack limit is exceeded. Please move large on stack '
             'variables into BPF per-cpu array map. For non-kernel uses, '
             'the stack can be increased using -mllvm -bpf-stack-size.; '
-            'remedy: fix the reported error; the log excerpt names it'
+            'remedy: fix the reported error; --save-temps keeps the full '
+            'tool log'
         ), root, extra=tool_extra())
     _root, good_manifest, good_out = copy_project(
         CLASSIFIER_SOURCE,

@@ -49,6 +49,7 @@ import json
 # renamed shipped file fails here until the pin is reviewed.
 PINNED_PAYLOAD = (
     "mojobpf/__init__.py",
+    "mojobpf/__main__.py",
     "mojobpf/build.py",
     "mojobpf/capabilities.py",
     "mojobpf/cli.py",

@@ -37,14 +37,14 @@ tool and SDK versions, platform, toolchain availability, versions,
 observed lockfile status, target candidates and kernel-test
 capability without changing anything, always exits 0, and never
 qualifies pins. ``doctor --strict`` instead gates: it exits
-nonzero when a required tool is missing or unsupported (with
-``--lockfile``, pins are qualified too), for scripts that must
-not mistake discovery for readiness. Apart from strict mode,
-only ``check``/``build`` with ``--lockfile`` qualify pins.
-``inspect``
-describes one object file against a target profile; with both
-license flags it additionally runs the declaration gate and judges
-the object, otherwise it only reports. ``verify --kernel`` boots one
+nonzero when a required tool, the lowering binary included, is
+missing or unsupported (with ``--lockfile``, pins are qualified
+too), for scripts that must not mistake discovery for readiness.
+Apart from strict mode, only ``check``/``build`` with
+``--lockfile`` qualify pins. ``inspect`` describes one object
+file against a target profile; with both license flags it
+additionally runs the declaration gate and judges the object,
+otherwise it only reports. ``verify --kernel`` boots one
 disposable guest through the ``vng`` runner, loads the object there,
 unloads it again, and classifies loader versus verifier failures; it
 never loads on the host, never test-runs, and never attaches a hook.
@@ -103,7 +103,12 @@ import subprocess
 import sys
 
 from . import __version__ as TOOL_VERSION
-from .build import BuildRequest, build_project, default_adapter_path
+from .build import (
+    BuildRequest,
+    build_project,
+    default_adapter_path,
+    reconcile_manifest,
+)
 from .diagnostics import Diagnostic
 from .evidence import publication_recovery
 from .execution import filter_spawn_ambient
@@ -117,7 +122,13 @@ from .manifest import (
     parse_manifest,
 )
 from .sdk import SDK_VERSION
-from .toolchain import GATED_TOOLS, ToolchainConfig, probe_toolchain
+from .toolchain import (
+    GATED_TOOLS,
+    TOOL_PRESENT,
+    ToolchainConfig,
+    find_lowerer,
+    probe_toolchain,
+)
 from .verify import VerifyError, VerifyInterrupted, VerifyRequest
 
 EXIT_OK = 0
@@ -236,6 +247,12 @@ def _command_check(args) -> int:
     except (ManifestError, ProfileError) as exc:
         sys.stderr.write("%s\n" % _format_diagnostic(exc.diagnostic))
         return EXIT_USAGE
+    if args.lockfile is None:
+        # With a lockfile the compilation below applies this rule.
+        problem = reconcile_manifest(manifest)
+        if problem is not None:
+            sys.stderr.write("%s\n" % _format_diagnostic(problem))
+            return EXIT_USAGE
     # Build absolutizes request paths before admission; check must
     # probe the same spelling, or pin-refusal locations differ
     # between the verbs for a relative --lockfile.
@@ -423,6 +440,8 @@ def _command_doctor(args) -> int:
         if tool.name in GATED_TOOLS and tool.status != "present"
     ]
     unqualified = args.lockfile is not None and not report.supported
+    lowerer, lowerer_problem = find_lowerer()
+    not_ready = gated_bad or unqualified or lowerer_problem is not None
     if args.json:
         sys.stdout.write(
             json.dumps(
@@ -433,6 +452,9 @@ def _command_doctor(args) -> int:
                     "platform": host,
                     "discovery_only": not args.strict,
                     "toolchain": dataclasses.asdict(report),
+                    "lowerer": {
+                        "path": lowerer.path, "status": lowerer.status,
+                    },
                     "kernel_test_runner": guest_tool,
                     "kernel_test_capable": kernel_capable,
                 },
@@ -441,7 +463,7 @@ def _command_doctor(args) -> int:
             )
         )
         sys.stdout.write("\n")
-        if args.strict and (gated_bad or unqualified):
+        if args.strict and not_ready:
             return EXIT_ENVIRONMENT
         return EXIT_OK
     sys.stdout.write("mojobpf doctor\n")
@@ -489,6 +511,20 @@ def _command_doctor(args) -> int:
             )
         else:
             sys.stdout.write("tool %s: %s\n" % (tool.name, tool.status))
+    sys.stdout.write(
+        "tool %s: %s%s\n"
+        % (
+            lowerer.name,
+            lowerer.status,
+            " at %s" % lowerer.path
+            if lowerer.status == TOOL_PRESENT else "",
+        )
+    )
+    if not os.environ.get("MODULAR_HOME"):
+        sys.stdout.write(
+            "note: MODULAR_HOME is not set; if mojo cannot find its "
+            "standard library, export it from the Mojo environment\n"
+        )
     if args.lockfile is not None:
         if args.strict:
             qualifier = "gating this verdict"
@@ -520,7 +556,7 @@ def _command_doctor(args) -> int:
             "(compile-only work is unaffected)\n"
         )
     # As in check: one fault class must not hide another.
-    if args.strict and (gated_bad or unqualified):
+    if args.strict and not_ready:
         for diagnostic in report.diagnostics:
             if diagnostic.code in (
                 "MBPF102", "MBPF103", "MBPF104", "MBPF105",
@@ -528,6 +564,10 @@ def _command_doctor(args) -> int:
                 sys.stderr.write(
                     "%s\n" % _format_diagnostic(diagnostic)
                 )
+        if lowerer_problem is not None:
+            sys.stderr.write(
+                "%s\n" % _format_diagnostic(lowerer_problem)
+            )
         return EXIT_ENVIRONMENT
     return EXIT_OK
 

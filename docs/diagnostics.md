@@ -69,7 +69,7 @@ invalid source):
 ```
 $ mojobpf build --manifest proj/mojobpf.toml --out-dir out \
     --lockfile proj/toolchains.lock.json
-MBPF106 (build.frontend/error): frontend step exited 1: .../bin/mojo build --emit llvm -o /tmp/.../xdp_entry.raw.ll /tmp/.../proj/prog.mojo; location: /tmp/.../proj/prog.mojo:7:12: error: expected argument name; remedy: fix the reported error; the log excerpt names it
+MBPF106 (build.frontend/error): frontend step exited 1; location: proj/prog.mojo:7:12: error: expected argument name; remedy: fix the reported error; --save-temps keeps the full tool log
 $ echo $?
 4
 ```
@@ -79,8 +79,8 @@ column 12. The full tool log stays in the work directory under
 `--save-temps`; when a tool exits nonzero or reports errors, the
 diagnostic carries the tool's first error line. The other failure
 branches — a step timeout, a spawn failure, a capture failure, a
-missing output, or stderr with no error line — keep the expected
-output path as the location instead.
+missing output, or stderr with no error line — quote the tool's
+command and keep the expected output path as the location instead.
 
 ## How source lines are found
 

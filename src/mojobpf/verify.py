@@ -2167,7 +2167,7 @@ def verify_bytes(
                         sealed_fs.snapshot_at(stage_fd, name)
                         != installed_snaps[name]
                     ):
-                        raise AssertionError(
+                        raise VerifyError(
                             "staged %r is no longer the sealed "
                             "inode" % name
                         )
@@ -2190,7 +2190,7 @@ def verify_bytes(
                         except OSError:
                             pass
                     if b"".join(chunks) != bytes(data):
-                        raise AssertionError(
+                        raise VerifyError(
                             "staged %r bytes differ from the "
                             "capture" % name
                         )
@@ -2240,7 +2240,8 @@ def verify_bytes(
                         % (exc, "; ".join(errors))
                     ) from exc
             raise
-        except OSError as exc:
+        except (OSError, AssertionError) as exc:
+            # The sealing helper reports tampering as AssertionError.
             if not keep_evidence:
                 errors = []
                 _teardown_owned_pair(
