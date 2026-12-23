@@ -97,7 +97,7 @@ them. Fixing them is out of alpha scope.
 * Joint library: libbpf-mojo
   `cc4b03d8eec3a16a336f261801deeaf6b4fdbc2f` (15 commits
   past tag `v0.2.2`), read-only; see
-  [pair-matrix-0.3.0a1.md](pair-matrix-0.3.0a1.md).
+  [pair-matrix-0.3.0a1.md](https://github.com/mingulov/mojobpf/blob/v0.3.0a1/docs/pair-matrix-0.3.0a1.md).
 
 Guest suites additionally require
 `MOJOBPF_TARGET_LEASE=1`, the consumer suites require

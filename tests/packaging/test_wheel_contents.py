@@ -99,9 +99,7 @@ PINNED_PAYLOAD = (
 # refused outright.
 PINNED_SCHEMA_DATA = (
     ("artifact.schema.json", "artifact.schema.json"),
-    ("capability.schema.json", "capability.schema.json"),
     ("cost.schema.json", "cost.schema.json"),
-    ("coverage-ledger.schema.json", "coverage-ledger.schema.json"),
     ("diagnostics.schema.json", "diagnostics.schema.json"),
     ("evidence.schema.json", "evidence.schema.json"),
     ("fixture.schema.json", "fixture.schema.json"),

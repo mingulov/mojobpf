@@ -42,7 +42,7 @@ slice, not a general eBPF toolchain.
   kernel program observes and increments to 42, and
   mutant/stale legs fail exactly — 8/8 in the 6.12, 6.6,
   and joint-only 7.x lanes (see
-  [pair-matrix-0.3.0a1.md](pair-matrix-0.3.0a1.md)).
+  [pair-matrix-0.3.0a1.md](https://github.com/mingulov/mojobpf/blob/v0.3.0a1/docs/pair-matrix-0.3.0a1.md)).
 * Capability registry revision 2: 47 records proven by the
   alpha evidence flip to IMPLEMENTED/tested through a
   curated flip table; the registry validates byte-identical

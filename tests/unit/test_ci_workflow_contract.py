@@ -216,10 +216,11 @@ def test_private_compiler_provisioning():
 
 def test_hosted_compiler_uses_the_locked_c_fixture_inputs():
     script = (ROOT / 'ci' / 'hosted_compiler.sh').read_text(encoding='utf-8')
-    lock = json.loads((ROOT / 'capabilities' / 'upstream.lock.json').read_text())
-    uapi, = [s for s in lock['sources'] if s['id'] == 'linux-uapi']
-    release, = [r for r in uapi['versions'] if r['version'] == '6.12.118']
-    by_name = {f['name']: f['sha256'] for f in release['files']}
+    # The reviewed Linux 6.12.118 UAPI texts, pinned independently of the script.
+    by_name = {
+        'bpf.h': '6553169c1013e3b9caf7b87372e37fe7a301dc3155b188d4d6ae85bfb0f5bab3',
+        'btf.h': '62e3da6eaf7abbc289e3451bbca664872addb0722e538fa69a313b389efccc9d',
+    }
     provision, later = script.split('    install)\n', 1)
     install, run = later.split('    run)\n', 1)
     assert 'gregkh/linux/v6.12.118/include/uapi/linux/' in provision
