@@ -95,9 +95,9 @@ def _clean_wheel_build_dir(build_dir, before):
 
     Only setuptools-owned names and entries created by this
     invocation are removed. Foreign entries such as ``lower/``
-    (the separately built lowering binary) survive: lanes run
-    module-per-process serially, so the before/after snapshot
-    cannot race another builder.
+    (the separately built lowering binary) survive: the lane
+    runner runs this module alone (SERIAL_MODULES), so the
+    before/after snapshot cannot race another builder.
     """
     if not os.path.isdir(build_dir):
         return
