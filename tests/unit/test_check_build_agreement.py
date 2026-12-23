@@ -619,6 +619,75 @@ def test_check_without_lockfile_refuses_what_build_refuses():
     assert "manifest OK" not in check_out, check_out
 
 
+def _lock(path, bindir, *extra):
+    return run_cli(["lock", "--output", path, *extra], path=bindir)
+
+
+def test_lock_pins_the_tools_that_doctor_then_qualifies():
+    parent = tempfile.mkdtemp(prefix="agree-lock-")
+    bindir = _strict_bindir(parent)
+    path = os.path.join(parent, "local.lock.json")
+    code, out, err = _lock(path, bindir)
+    assert code == cli_module.EXIT_OK, err
+    assert path in out, out
+    code, out, err = run_cli(
+        ["doctor", "--strict", "--lockfile", path], path=bindir
+    )
+    assert code == cli_module.EXIT_OK, (out, err)
+    # A tool that changes after locking is refused.
+    write_executable(os.path.join(bindir, "llc"), "#!/bin/sh\nexit 0\n")
+    code, _, err = run_cli(
+        ["doctor", "--strict", "--lockfile", path], path=bindir
+    )
+    assert code == cli_module.EXIT_ENVIRONMENT, err
+    assert len(_mbpf_lines(err, "MBPF102")) == 1, err
+
+
+def test_lock_pins_the_packaged_adapter():
+    parent = tempfile.mkdtemp(prefix="agree-lockadapter-")
+    path = os.path.join(parent, "local.lock.json")
+    code, _, err = _lock(path, write_tool_bindir(parent))
+    assert code == cli_module.EXIT_OK, err
+    with open(path, encoding="utf-8") as handle:
+        pinned = json.load(handle)["adapter"]
+    # The reviewed release lock pins the same shipped adapter files.
+    root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    with open(
+        os.path.join(root, "toolchains.lock.json"), encoding="utf-8"
+    ) as handle:
+        reviewed = json.load(handle)["adapter"]
+    assert pinned["service_sha256"] == reviewed["service_sha256"]
+    assert pinned["siblings"] == reviewed["siblings"]
+
+
+def test_lock_never_replaces_a_lockfile_silently():
+    parent = tempfile.mkdtemp(prefix="agree-lockkeep-")
+    bindir = write_tool_bindir(parent)
+    path = os.path.join(parent, "local.lock.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("reviewed\n")
+    code, _, err = _lock(path, bindir)
+    assert code == cli_module.EXIT_USAGE, err
+    assert "--force" in err, err
+    with open(path, encoding="utf-8") as handle:
+        assert handle.read() == "reviewed\n"
+    code, _, err = _lock(path, bindir, "--force")
+    assert code == cli_module.EXIT_OK, err
+    with open(path, encoding="utf-8") as handle:
+        assert set(json.load(handle)["tools"]) == set(GATED_TOOLS)
+
+
+def test_lock_needs_every_tool():
+    parent = tempfile.mkdtemp(prefix="agree-lockmiss-")
+    bindir = write_tool_bindir(parent)
+    os.remove(os.path.join(bindir, "bpftool"))
+    path = os.path.join(parent, "local.lock.json")
+    code, _, err = _lock(path, bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT, err
+    assert len(_mbpf_lines(err, "MBPF103")) == 1, err
+    assert not os.path.lexists(path)
+
+
 def test_module_entry_point_matches_the_command():
     source = os.path.dirname(os.path.dirname(cli_module.__file__))
     done = subprocess.run(

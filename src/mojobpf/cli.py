@@ -10,6 +10,7 @@ no host load, run, or attach commands)::
     mojobpf check --manifest mojobpf.toml [--adapter adapter_service.py]
         [--lockfile lock.json] [--json]
     mojobpf doctor [--lockfile lock.json] [--json] [--strict]
+    mojobpf lock [--output toolchains.local.lock.json] [--force]
     mojobpf inspect [--object prog.bpf.o | prog.bpf.o]
         [--profile linux-bpfel-v3] [--source-license S --kernel-license K]
         [--json] [--report-only]
@@ -41,8 +42,10 @@ nonzero when a required tool, the lowering binary included, is
 missing or unsupported (with ``--lockfile``, pins are qualified
 too), for scripts that must not mistake discovery for readiness.
 Apart from strict mode, only ``check``/``build`` with
-``--lockfile`` qualify pins. ``inspect`` describes one object
-file against a target profile; with both license flags it
+``--lockfile`` qualify pins. ``lock`` records the tools on ``PATH``
+and the packaged adapter in a lockfile for local builds.
+``inspect`` describes one object file against a target profile;
+with both license flags it
 additionally runs the declaration gate and judges the object,
 otherwise it only reports. ``verify --kernel`` boots one
 disposable guest through the ``vng`` runner, loads the object there,
@@ -104,6 +107,7 @@ import sys
 
 from . import __version__ as TOOL_VERSION
 from .build import (
+    ADAPTER_SIBLING_FILES,
     BuildRequest,
     build_project,
     default_adapter_path,
@@ -127,6 +131,7 @@ from .toolchain import (
     TOOL_PRESENT,
     ToolchainConfig,
     find_lowerer,
+    local_lock_document,
     probe_toolchain,
 )
 from .verify import VerifyError, VerifyInterrupted, VerifyRequest
@@ -572,6 +577,40 @@ def _command_doctor(args) -> int:
     return EXIT_OK
 
 
+def _command_lock(args) -> int:
+    report = probe_toolchain(ToolchainConfig())
+    faults = [
+        item for item in report.diagnostics if item.code == "MBPF103"
+    ]
+    if faults:
+        for diagnostic in faults:
+            sys.stderr.write("%s\n" % _format_diagnostic(diagnostic))
+        return EXIT_ENVIRONMENT
+    document = local_lock_document(
+        report, default_adapter_path(), ADAPTER_SIBLING_FILES
+    )
+    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    try:
+        # "x" also refuses a dangling link, unlike an exists() check.
+        with open(
+            args.output, "w" if args.force else "x", encoding="utf-8"
+        ) as handle:
+            handle.write(text)
+    except FileExistsError:
+        sys.stderr.write(
+            "mojobpf lock: %s exists; review it, then pass --force to "
+            "replace it\n" % args.output
+        )
+        return EXIT_USAGE
+    except OSError as exc:
+        sys.stderr.write("mojobpf lock: %s\n" % exc)
+        return EXIT_USAGE
+    sys.stdout.write("locked %s\n" % args.output)
+    for name, pin in document["tools"].items():
+        sys.stdout.write("  %s: %s\n" % (name, pin["version"]))
+    return EXIT_OK
+
+
 def _command_inspect(args) -> int:
     if args.object_pos and args.object:
         sys.stderr.write(
@@ -1006,6 +1045,23 @@ def build_parser() -> argparse.ArgumentParser:
         "without one, presence is gated and pins stay unvalidated)",
     )
     doctor.set_defaults(func=_command_doctor)
+
+    lock = sub.add_parser(
+        "lock",
+        help="pin the local tools for build --lockfile",
+        description="record the tools on PATH and the packaged "
+        "adapter in a lockfile for local builds; check first that "
+        "you trust those tools",
+    )
+    lock.add_argument(
+        "--output",
+        default="toolchains.local.lock.json",
+        help="lockfile to create (default: %(default)s)",
+    )
+    lock.add_argument(
+        "--force", action="store_true", help="replace an existing file"
+    )
+    lock.set_defaults(func=_command_lock)
 
     inspect = sub.add_parser(
         "inspect", help="describe an object file against a profile"

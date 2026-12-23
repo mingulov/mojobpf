@@ -350,53 +350,18 @@ reviewed lock and its sibling `pixi.lock` intact.
 
 For a **local** build, first check that you trust the tools on
 `PATH` and that the [versions](compatibility.md) are the ones you
-intended. Run the following in your project directory with the
-MojoBPF installation active. It runs the same version probes as
-`doctor` (including `bpftool version`) and records the tool hashes,
-any supported launcher's target hash, and the installed adapter
-and its dependencies. The Python interpreter is informational.
+intended. Then run this in your project directory:
 
 ```bash
-python3 - <<'EOF'
-import hashlib
-import json
-from importlib.resources import files
-from mojobpf import ToolchainConfig, probe_toolchain
-
-tools = {}
-for tool in probe_toolchain(ToolchainConfig()).tools:
-    if tool.name == "python":
-        continue
-    if tool.status != "present":
-        raise SystemExit(f"{tool.name}: {tool.status}; check PATH and run mojobpf doctor")
-    tools[tool.name] = {"version": tool.version, "sha256": tool.sha256,
-                        "exec_sha256": tool.exec_sha256}
-
-adapter = files("mojobpf") / "resources" / "adapter"
-def digest(name):
-    return hashlib.sha256((adapter / name).read_bytes()).hexdigest()
-
-siblings = ("admission.json", "audit.py", "mojo_ir_adapter.py",
-            "target_proof_table.json")
-lock = {
-    "schema_version": 1, "status": "bootstrap", "tools": tools,
-    "generated_by": "install (local PATH and packaged adapter)",
-    "license": "Apache-2.0 WITH LLVM-exception",
-    "adapter": {"service_sha256": digest("adapter_service.py"),
-                "siblings": {name: digest(name) for name in siblings}},
-}
-try:
-    with open("toolchains.local.lock.json", "x", encoding="utf-8") as output:
-        output.write(json.dumps(lock, indent=2, sort_keys=True) + "\n")
-except FileExistsError:
-    raise SystemExit("toolchains.local.lock.json exists; review it before re-pinning")
-EOF
+mojobpf lock
 ```
 
-This recipe creates `toolchains.local.lock.json` once. Reuse it
-for subsequent builds. It needs no sibling `pixi.lock` and does
-not extend the release's support claim. Maintainers refreshing
-the reviewed pins use the [inventory procedure](maintenance.md).
+It creates `toolchains.local.lock.json` with the version and hash of
+`mojo`, `llc` and `bpftool`, plus the hashes of the installed adapter.
+Reuse the file for later builds. After you upgrade a tool on purpose,
+run `mojobpf lock --force`. A local lock does not extend the release's
+support claim. Maintainers refreshing the reviewed pins use the
+[inventory procedure](maintenance.md).
 
 Select the new lock in the same shell and verify its tool pins:
 
