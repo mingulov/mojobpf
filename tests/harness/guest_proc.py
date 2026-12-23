@@ -331,12 +331,27 @@ def _save_log(stage, log_name, first_line, output):
     return log_path
 
 
+# How long a killed run's pipes may take to close, once after
+# the tree is killed and once more after the leader is killed.
+DRAIN_TIMEOUT_SECONDS = 60
+
+
 def _drain_after_kill(proc):
     try:
-        stdout, stderr = proc.communicate(timeout=60)
+        stdout, stderr = proc.communicate(
+            timeout=DRAIN_TIMEOUT_SECONDS
+        )
     except subprocess.TimeoutExpired:
         proc.kill()
-        stdout, stderr = proc.communicate()
+        try:
+            stdout, stderr = proc.communicate(
+                timeout=DRAIN_TIMEOUT_SECONDS
+            )
+        except subprocess.TimeoutExpired as exc:
+            # A survivor still holds the pipes: report what was
+            # read so far instead of waiting for it to exit.
+            stdout = decode_timeout_partial(exc.stdout)
+            stderr = decode_timeout_partial(exc.stderr)
     return (stdout or "") + (stderr or "")
 
 
