@@ -25,6 +25,7 @@ the CLI test module (unique names resolve through sys.path).
 import json
 import os
 import platform
+import subprocess
 import sys
 import tempfile
 
@@ -48,6 +49,8 @@ from mojobpf.toolchain import (  # noqa: E402
     probe_toolchain,
 )
 
+LOWERER = "mojobpf-lower"
+
 _DECOY_PYTHON_VERSION = "Python 0.0-decoy"
 
 
@@ -55,6 +58,13 @@ def _write_adapter(parent):
     adapter = os.path.join(parent, "adapter-ok.py")
     write_executable(adapter, ADAPTER_OK_FIXTURE)
     return adapter
+
+
+def _strict_bindir(parent):
+    """Fixture tools plus the lowerer that default builds run."""
+    bindir = write_tool_bindir(parent)
+    write_executable(os.path.join(bindir, LOWERER), "#!/bin/sh\nexit 0\n")
+    return bindir
 
 
 def _mbpf_lines(err, code):
@@ -471,7 +481,7 @@ def test_back_to_back_python_drift_ignored():
 
 def test_doctor_strict_gates_presence_by_default():
     parent = tempfile.mkdtemp(prefix="agree-strict-")
-    bindir = write_tool_bindir(parent)
+    bindir = _strict_bindir(parent)
     code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_OK, out
     assert "strict: gating on required-tool presence only" in out
@@ -488,7 +498,7 @@ def test_doctor_strict_gates_presence_by_default():
 
 def test_doctor_strict_qualifies_pins_with_lockfile():
     parent = tempfile.mkdtemp(prefix="agree-strictlock-")
-    bindir = write_tool_bindir(parent)
+    bindir = _strict_bindir(parent)
     lockfile = write_lockfile(parent, bindir)
     code, out, _ = run_cli(
         ["doctor", "--strict", "--lockfile", lockfile], path=bindir
@@ -528,6 +538,96 @@ def test_doctor_strict_qualifies_pins_with_lockfile():
     )
     assert code == cli_module.EXIT_ENVIRONMENT, err
     assert "MBPF103" in err and "MBPF102" in err, err
+
+
+def test_doctor_strict_requires_the_lowerer(monkeypatch):
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    parent = tempfile.mkdtemp(prefix="agree-lower-")
+    bindir = write_tool_bindir(parent)
+    code, out, err = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+    assert "tool mojobpf-lower: missing" in out, out
+    lines = _mbpf_lines(err, "MBPF103")
+    assert len(lines) == 1 and "mojobpf-lower" in lines[0], err
+    # Informational discovery still reports it and exits 0.
+    code, out, _ = run_cli(["doctor"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "tool mojobpf-lower: missing" in out, out
+
+
+def test_doctor_reports_the_lowerer_a_build_would_run(monkeypatch):
+    parent = tempfile.mkdtemp(prefix="agree-lowerenv-")
+    bindir = _strict_bindir(parent)
+    on_path = os.path.join(bindir, LOWERER)
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "tool mojobpf-lower: present at %s\n" % on_path in out, out
+    # The variable wins over PATH, and a bad value never falls back.
+    chosen = os.path.join(parent, "chosen-lower")
+    write_executable(chosen, "#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv("MOJOBPF_LOWER", chosen)
+    code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "tool mojobpf-lower: present at %s\n" % chosen in out, out
+    monkeypatch.setenv("MOJOBPF_LOWER", os.path.join(parent, "absent"))
+    code, out, err = run_cli(
+        ["doctor", "--strict", "--json"], path=bindir
+    )
+    assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+    assert json.loads(out)["lowerer"] == {
+        "path": None, "status": "broken",
+    }, out
+
+
+def test_doctor_notes_a_missing_modular_home(monkeypatch):
+    # A note, not a gate: some Mojo installs need no variable.
+    parent = tempfile.mkdtemp(prefix="agree-home-")
+    bindir = _strict_bindir(parent)
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    monkeypatch.delenv("MODULAR_HOME", raising=False)
+    code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "note: MODULAR_HOME is not set" in out, out
+    monkeypatch.setenv("MODULAR_HOME", parent)
+    code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "MODULAR_HOME" not in out, out
+
+
+def test_check_without_lockfile_refuses_what_build_refuses():
+    parent = tempfile.mkdtemp(prefix="agree-entry-")
+    manifest_path, out_dir = write_project(
+        parent, programs=(("src/main.mojo", "my_program"),)
+    )
+    bindir = write_tool_bindir(parent)
+    lockfile = write_lockfile(parent, bindir)
+    build_code, _, build_err = run_cli(
+        [
+            "build", "--manifest", manifest_path, "--out-dir", out_dir,
+            "--adapter", _write_adapter(parent), "--lockfile", lockfile,
+        ],
+        path=bindir,
+    )
+    check_code, check_out, check_err = run_cli(
+        ["check", "--manifest", manifest_path], path=bindir
+    )
+    refusal = _mbpf_lines(build_err, "MBPF213")
+    assert len(refusal) == 1, build_err
+    assert _mbpf_lines(check_err, "MBPF213") == refusal, check_err
+    assert check_code == build_code, check_err
+    assert "manifest OK" not in check_out, check_out
+
+
+def test_module_entry_point_matches_the_command():
+    source = os.path.dirname(os.path.dirname(cli_module.__file__))
+    done = subprocess.run(
+        [sys.executable, "-B", "-m", "mojobpf", "--version"],
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "PYTHONPATH": source},
+    )
+    assert done.returncode == 0, done.stderr
+    assert TOOL_VERSION in done.stdout, done.stdout
 
 
 def test_version_flag_prints_tool_and_sdk():

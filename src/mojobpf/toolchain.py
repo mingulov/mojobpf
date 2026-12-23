@@ -98,6 +98,10 @@ REQUIRED_TOOLS = ("mojo", "llc", "bpftool", "python")
 # (not literal) tuple keeps a future required tool gated by
 # default instead of silently unexamined.
 GATED_TOOLS = tuple(name for name in REQUIRED_TOOLS if name != "python")
+# Run by the packaged adapter, not by the driver: lockfiles do not
+# pin it, but no default build succeeds without it.
+LOWERER_NAME = "mojobpf-lower"
+LOWERER_ENV = "MOJOBPF_LOWER"
 
 
 def _build_tools(document: dict | None) -> tuple[str, ...]:
@@ -629,6 +633,41 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
         profile_supported=profile_supported,
         supported=supported,
         diagnostics=tuple(diagnostics),
+    )
+
+
+def find_lowerer() -> tuple[ToolInfo, Diagnostic | None]:
+    """Locate the lowering binary that a default build runs.
+
+    Same rule as the packaged adapter, which cannot import this
+    package: ``MOJOBPF_LOWER`` wins when set, with no fallback;
+    otherwise ``mojobpf-lower`` is looked up on ``PATH``. The binary
+    is never executed here, so ``version`` stays None.
+    """
+    override = os.environ.get(LOWERER_ENV)
+    path = override or shutil.which(LOWERER_NAME)
+    if path and os.path.isfile(path) and os.access(path, os.X_OK):
+        return ToolInfo(
+            name=LOWERER_NAME, status=TOOL_PRESENT, path=path
+        ), None
+    if override:
+        status = TOOL_BROKEN
+        explanation = "%s names an unusable lowering binary: %r" % (
+            LOWERER_ENV, override,
+        )
+    else:
+        status = TOOL_MISSING
+        explanation = "%s is not on PATH and %s is unset" % (
+            LOWERER_NAME, LOWERER_ENV,
+        )
+    return ToolInfo(name=LOWERER_NAME, status=status), Diagnostic(
+        code="MBPF103",
+        stage=STAGE_TOOLCHAIN_DISCOVERY,
+        severity=SEVERITY_ERROR,
+        explanation=explanation,
+        location="tool:%s" % LOWERER_NAME,
+        remedy="build the lowering (compiler/CMakeLists.txt) and set %s"
+        % LOWERER_ENV,
     )
 
 

@@ -229,6 +229,7 @@
   "src/mojobpf.egg-info/entry_points.txt",
   "src/mojobpf.egg-info/top_level.txt",
   "src/mojobpf/__init__.py",
+  "src/mojobpf/__main__.py",
   "src/mojobpf/build.py",
   "src/mojobpf/capabilities.py",
   "src/mojobpf/cli.py",

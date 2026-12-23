@@ -1751,7 +1751,7 @@ def test_frontend_std_echo_keeps_generic_remedy():
     diagnostic = result.diagnostics[0]
     assert diagnostic.stage == "build.frontend"
     assert diagnostic.remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), diagnostic.remedy
     assert "unknown declaration" in diagnostic.location, diagnostic
     assert result.artifacts == ()
@@ -1770,7 +1770,7 @@ def test_frontend_std_smuggle_keeps_generic_remedy():
     diagnostic = result.diagnostics[0]
     assert diagnostic.stage == "build.frontend"
     assert diagnostic.remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), diagnostic.remedy
     assert "unknown declaration" in diagnostic.location, diagnostic
     assert result.artifacts == ()
@@ -1805,7 +1805,7 @@ def test_step_remedy_warning_quote_keeps_generic_remedy():
         "main.mojo:2:5: error: unexpected expression\n",
     )
     assert remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), remedy
 
 
@@ -1831,7 +1831,7 @@ def test_step_remedy_lone_marker_keeps_generic_remedy():
         "error: unable to locate module 'std'\n",
     )
     assert remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), remedy
 
 
@@ -1845,7 +1845,7 @@ def test_step_remedy_single_message_pair_quote_keeps_generic():
         "\"unable to locate module 'std'; 'std' is required\"\n",
     )
     assert remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), remedy
 
 
@@ -1859,7 +1859,7 @@ def test_step_remedy_bare_pair_keeps_generic_remedy():
         "compiles.\n",
     )
     assert remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), remedy
 
 
@@ -1912,7 +1912,7 @@ def test_step_remedy_delegates_pair_search(monkeypatch):
         "main.mojo:1:1: error: unable to locate module 'std'\n",
     )
     assert remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), remedy
     assert calls == [["unable to locate module 'std'"]], calls
 
@@ -1927,7 +1927,7 @@ def test_step_remedy_rejects_indented_echo():
         "    ^\n",
     )
     assert remedy == (
-        "fix the reported error; the log excerpt names it"
+        "fix the reported error; --save-temps keeps the full tool log"
     ), remedy
 
 
@@ -5131,8 +5131,22 @@ def test_snapshot_build_frontend_error_names_origin():
     assert diagnostic.location is not None
     assert origin in diagnostic.location, diagnostic.location
     assert "mojobpf-inputs-" not in diagnostic.location
-    assert origin in diagnostic.explanation, diagnostic.explanation
-    assert "mojobpf-inputs-" not in diagnostic.explanation
+    # The tool named the error, so its command is not repeated.
+    assert diagnostic.explanation == "frontend step exited 3"
+
+
+def test_crash_without_error_line_quotes_the_command():
+    parent = tempfile.mkdtemp(prefix="build-crashcmd-")
+    manifest_path, out_dir = write_project(parent)
+    origin = os.path.join(
+        os.path.dirname(manifest_path), "src", "main.mojo"
+    )
+    with fixture_env(MOJOBPF_FIXTURE_MOJO="crash"):
+        result = build_fixture(manifest_path, out_dir, parent)
+    explanation = result.diagnostics[0].explanation
+    assert explanation.startswith("frontend step exited 3: "), explanation
+    assert origin in explanation, explanation
+    assert "mojobpf-inputs-" not in explanation, explanation
 
 
 def test_snapshot_build_commands_name_origins():

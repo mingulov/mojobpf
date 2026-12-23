@@ -2810,10 +2810,10 @@ def test_verify_bytes_refuses_postinstall_inner_substitution():
                     verify_bytes(
                         image, lane, runner,
                         object_path="synthetic.bpf.o",
-                        keep_evidence=True,
+                        keep_evidence=False,
                     )
-                except AssertionError:
-                    pass
+                except verify_module.VerifyError as exc:
+                    refusal = str(exc)
                 else:
                     raise AssertionError(
                         "post-install substitution was not refused"
@@ -2823,6 +2823,7 @@ def test_verify_bytes_refuses_postinstall_inner_substitution():
     finally:
         verify_module.sealed_fs.install_sealed = real_install
     assert swapped, "install seam never fired"
+    assert "no longer the sealed inode" in refusal, refusal
 
 
 def test_verify_bytes_refuses_inwindow_inner_mapping():
@@ -2891,10 +2892,10 @@ def test_verify_bytes_refuses_inwindow_inner_mapping():
                     verify_bytes(
                         image, lane, runner,
                         object_path="synthetic.bpf.o",
-                        keep_evidence=True,
+                        keep_evidence=False,
                     )
-                except AssertionError:
-                    pass
+                except verify_module.VerifyError as exc:
+                    refusal = str(exc)
                 else:
                     raise AssertionError(
                         "in-window mapping was not refused"
@@ -2906,6 +2907,7 @@ def test_verify_bytes_refuses_inwindow_inner_mapping():
     assert fired, "verify seam never fired"
     for mapping in held:
         mapping.close()
+    assert "verify-target.o" in refusal, refusal
 
 
 def test_verify_bytes_fails_postrun_inner_alias_mapping():
@@ -2997,6 +2999,7 @@ def test_verify_bytes_refuses_prearm_inner_substitution():
     image, _license = _synthetic_elf()
     real_watch = verify_module.sealed_fs.NameWatch
     swapped = []
+    stages = []
     constructions = []
 
     def _swapping_watch(directory):
@@ -3010,6 +3013,7 @@ def test_verify_bytes_refuses_prearm_inner_substitution():
                 resolved = os.readlink(directory)
             else:
                 resolved = directory
+            stages.append(resolved)
             target = os.path.join(resolved, "verify-target.o")
             with open(target, "rb") as handle:
                 original = handle.read()
@@ -3032,10 +3036,10 @@ def test_verify_bytes_refuses_prearm_inner_substitution():
                     verify_bytes(
                         image, lane, runner,
                         object_path="synthetic.bpf.o",
-                        keep_evidence=True,
+                        keep_evidence=False,
                     )
-                except AssertionError:
-                    pass
+                except verify_module.VerifyError as exc:
+                    assert "no longer the sealed inode" in str(exc)
                 else:
                     raise AssertionError(
                         "pre-arm substitution was not refused"
@@ -3045,6 +3049,7 @@ def test_verify_bytes_refuses_prearm_inner_substitution():
     finally:
         verify_module.sealed_fs.NameWatch = real_watch
     assert swapped, "watch installation seam never fired"
+    assert not os.path.lexists(stages[0]), "refusal leaked its stage"
 
 
 def test_verify_bytes_gate_snapshot_failure_fails_closed():
