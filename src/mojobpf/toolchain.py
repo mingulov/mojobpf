@@ -74,6 +74,7 @@ from .execution import (
     is_hex_digest,
     resolve_entry,
     run_admitted,
+    sha256_file,
 )
 from .manifest import ProfileError, lookup_profile
 from .models import is_int
@@ -669,6 +670,41 @@ def find_lowerer() -> tuple[ToolInfo, Diagnostic | None]:
         remedy="build the lowering (compiler/CMakeLists.txt) and set %s"
         % LOWERER_ENV,
     )
+
+
+def local_lock_document(
+    report: ToolchainReport, adapter_path: str, siblings: tuple[str, ...]
+) -> dict:
+    """Lockfile pinning the reported tools and one adapter service.
+
+    ``siblings`` are the modules and data the service loads. The
+    lock records what this machine has, so it is never evidence that
+    those tools were reviewed. Every gated tool in ``report`` must be
+    present.
+    """
+    directory = os.path.dirname(adapter_path)
+    return {
+        "schema_version": LOCKFILE_SCHEMA_VERSION,
+        "status": "bootstrap",
+        "generated_by": "mojobpf lock (local PATH and packaged adapter)",
+        "license": "Apache-2.0 WITH LLVM-exception",
+        "tools": {
+            tool.name: {
+                "version": tool.version,
+                "sha256": tool.sha256,
+                "exec_sha256": tool.exec_sha256,
+            }
+            for tool in report.tools
+            if tool.name in GATED_TOOLS
+        },
+        "adapter": {
+            "service_sha256": sha256_file(adapter_path),
+            "siblings": {
+                name: sha256_file(os.path.join(directory, name))
+                for name in siblings
+            },
+        },
+    }
 
 
 def _missing_tool(

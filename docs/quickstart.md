@@ -190,11 +190,15 @@ def xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
     return Int32(2)
 ```
 
-In this same directory, run the
-[local lockfile recipe](install.md#lockfile-for-your-machine)
-once. It creates `toolchains.local.lock.json` for this environment
-and checks its tool pins. Do not overwrite the source tree's
-release lock.
+In this same directory, pin the tools on your `PATH`:
+
+```bash
+mojobpf lock
+```
+
+It creates `toolchains.local.lock.json` for
+[this machine](install.md#lockfile-for-your-machine). Leave the source
+tree's release lock unchanged.
 
 ## 5. Build
 
