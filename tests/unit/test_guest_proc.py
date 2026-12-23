@@ -540,9 +540,12 @@ def _check_wrapper_timeout(relpath, attr, convention, error_name):
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def test_every_wrapper_maps_timeout():
-    for relpath, attr, convention, error_name in _WRAPPERS:
-        _check_wrapper_timeout(relpath, attr, convention, error_name)
+@pytest.mark.parametrize(
+    "relpath,attr,convention,error_name", _WRAPPERS,
+    ids=[wrapper[0] for wrapper in _WRAPPERS],
+)
+def test_every_wrapper_maps_timeout(relpath, attr, convention, error_name):
+    _check_wrapper_timeout(relpath, attr, convention, error_name)
 
 
 def test_cleanup_verify_paths_refuse_without_lease():
@@ -920,6 +923,11 @@ def test_guest_timeout_carries_kill_residue():
     helper.kill_guest_tree = lambda pgid: [
         "pid 424242 (pgid 424242, state D)"
     ]
+    # The stubbed kill leaves the stand-in's descendant holding
+    # the pipes for 60 s, so the drain always reaches its limit.
+    assert helper.DRAIN_TIMEOUT_SECONDS == 60
+    helper.DRAIN_TIMEOUT_SECONDS = 1
+    started = time.monotonic()
     try:
         try:
             helper.run_owned(
@@ -931,6 +939,10 @@ def test_guest_timeout_carries_kill_residue():
             ], exc.residue
             assert "owned residue" in str(exc), str(exc)
             assert "timed out" in str(exc), str(exc)
+            # A survivor cannot stall the run past its drain
+            # limits, and the output so far is still reported.
+            assert time.monotonic() - started < 30
+            assert _read_log(stage).count("probe-PARTIAL") == 1
         else:
             raise AssertionError("stand-in run unexpectedly finished")
     finally:
