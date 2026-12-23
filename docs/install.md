@@ -289,6 +289,22 @@ pixi run test-package  # sdist + wheel proofs
 pixi run test-compiler # the full compiler gate (slowest lane)
 ```
 
+Each lane runs up to four test modules at once, or one per CPU on
+a smaller machine. A module that writes the checkout's `build/`
+directory runs alone. Options go after the task name:
+
+```bash
+pixi run test-unit --jobs 1                # one module at a time
+pixi run test-compiler --shard 1/3         # one of three parts of the lane
+pixi run test-package --report report.json # also save the JSON summary
+```
+
+Together, the shards of a lane run every module exactly once. A
+passing shard says nothing about the others. The runner prints one
+line per finished module on stderr. For a failed module it adds the
+failing test IDs and the last 60 lines of output. The JSON summary on
+stdout holds the same details under `failed_modules`.
+
 `test-smoke` runs the SDK-surface, safeio, and helper modules
 plus one real example build and inspect. `test-unit` runs the
 same guarded lane as hosted CI. Each test task verifies the canonical

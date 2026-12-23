@@ -2,20 +2,23 @@
 """Lane ownership validation and tool-allowlist lane runner.
 
 Every test module belongs to exactly one lane (OWNERS). The runner
-collects and runs one lane per process, refuses skipped or
-deselected tests, and requires the observed nodes to equal the
-expected nodes exactly. On guarded lanes the tool allowlist
-additionally refuses forbidden or unadmitted tool executions.
+collects one lane, or one shard of it, and runs each module in its
+own process, several at a time. It refuses skipped or deselected
+tests, requires the observed nodes to equal the expected nodes
+exactly, and names every test that failed. On guarded lanes the
+tool allowlist additionally refuses forbidden or unadmitted tool
+executions.
 """
 import argparse
 import ast
-import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,6 +236,47 @@ SMOKE_REUSE = (
 )
 
 
+# Modules that run `pip wheel` in the checkout itself: they write
+# and clean the repository's own build/ directory and
+# src/mojobpf.egg-info. Each runs with no other module beside it.
+SERIAL_MODULES = (
+    'tests/packaging/test_external_consumer.py',
+    'tests/packaging/test_hash_consumer.py',
+    'tests/packaging/test_installed_build.py',
+    'tests/packaging/test_installed_diagnostics.py',
+    'tests/packaging/test_reserve_consumer.py',
+    'tests/packaging/test_subprog_consumer.py',
+    'tests/packaging/test_uprobe_consumer.py',
+)
+
+# Approximate seconds for modules over about 20 s; any other module
+# counts as DEFAULT_SECONDS. These balance shards and start long
+# modules first. They never decide whether a module runs.
+MODULE_SECONDS = {
+    'tests/codegen_cost/test_collect.py': 150,
+    'tests/unit/test_artifact_publication.py': 36,
+    'tests/unit/test_capability_inventory.py': 600,
+    'tests/unit/test_check_build_agreement.py': 60,
+    'tests/unit/test_ci_workflow_contract.py': 70,
+    'tests/unit/test_coverage_ledger.py': 80,
+    'tests/unit/test_guest_proc.py': 195,
+    'tests/unit/test_lock_refresh.py': 52,
+    'tests/unit/test_matrix_runner.py': 65,
+    'tests/unit/test_portability_locks.py': 29,
+    'tests/unit/test_qualification_producer.py': 22,
+    'tests/unit/test_target_controller.py': 115,
+    'tests/unit/test_toolchain.py': 28,
+    'tests/unit/test_verify.py': 300,
+}
+DEFAULT_SECONDS = 5
+
+# Guarded workers record every refused tool execution in this file.
+ATTEMPTS = 'attempts.jsonl'
+
+# Lines of a failed module's output that reach the report and log.
+TAIL_LINES = 60
+
+
 def lane_modules(lane):
     """Return the modules one ``--lane`` run executes, in order."""
     if lane == 'smoke':
@@ -240,6 +284,25 @@ def lane_modules(lane):
         # real build plus inspect.
         return list(SMOKE_REUSE) + list(OWNERS[lane])
     return list(OWNERS[lane])
+
+
+def _longest_first(modules):
+    return sorted(modules, key=lambda module: -MODULE_SECONDS.get(module, DEFAULT_SECONDS))
+
+
+def shard_modules(modules, index, count):
+    """Return shard ``index`` of ``count`` (1-based) of ``modules``.
+
+    Each module goes to the shard with the least work so far, so
+    the shards always partition the modules, whatever the weights.
+    """
+    shards = [[] for _ in range(count)]
+    loads = [0] * count
+    for module in _longest_first(modules):
+        target = loads.index(min(loads))
+        shards[target].append(module)
+        loads[target] += MODULE_SECONDS.get(module, DEFAULT_SECONDS)
+    return shards[index - 1]
 
 
 def canonical_drift():
@@ -334,67 +397,18 @@ def required_result(results, lanes):
     return 0
 
 
-# Static names approved for reporting from this synthetic process-lifecycle
-# module only. All other cases are addressable by a hash of their collected
-# ordinal, which never incorporates arbitrary test text or parameter values.
-_LIFECYCLE_MODULE = "tests/unit/test_guest_proc.py"
-_LIFECYCLE_EVENT_LIMIT = 4
-_LIFECYCLE_FUNCTIONS = frozenset({
-    "test_owned_success_passthrough",
-    "test_owned_timeout_kills_tree_and_saves_partial_once",
-    "test_owned_interrupt_during_timeout_drain_still_saves_log",
-    "test_owned_interrupt_reaps_tree_and_propagates",
-    "test_kill_guest_tree_reports_clean_when_reaped",
-    "test_kill_guest_tree_reports_deadline_survivors",
-    "test_census_detects_owned_stray_and_reap_cleans",
-    "test_census_detects_reparented_group_member",
-    "test_reap_zombie_children",
-})
-
-
-def _public_lifecycle_failures(state):
-    """Report only validated phase/ordinal and optional fixed function labels."""
-    rows = state.get('lifecycle_failure_slots')
-    nodes = state.get('nodes')
-    if not isinstance(rows, list) or not isinstance(nodes, list):
-        return []
-    events = []
-    seen = set()
-    for row in rows[:8]:
-        if not isinstance(row, list) or len(row) != 2:
-            continue
-        slot, phase = row
-        if type(slot) is not int or not (0 <= slot < len(nodes)):
-            continue
-        if phase not in ('setup', 'call', 'teardown') or (slot, phase) in seen:
-            continue
-        node = nodes[slot]
-        if not isinstance(node, str):
-            continue
-        module, sep, suffix = node.partition("::")
-        if module != _LIFECYCLE_MODULE or not sep:
-            continue
-        case = hashlib.sha256(f"guest-lifecycle-v1:{slot}".encode("ascii")).hexdigest()[:16]
-        event = {'case': case, 'phase': phase}
-        name = suffix.partition("[")[0]
-        if name in _LIFECYCLE_FUNCTIONS:
-            event['function'] = name
-        events.append(event)
-        seen.add((slot, phase))
-        if len(events) == _LIFECYCLE_EVENT_LIMIT:
-            break
-    return events
-
-
 _PLUGIN_SOURCE = '''
 import json
 import os
 
 STATE = {"nodes": [], "skipped": [], "deselected": [], "passed": 0,
-         "failed": 0, "setup_errors": 0, "teardown_errors": 0}
-LIFECYCLE = os.environ.get("LANES_LIFECYCLE_REPORT") == "1"
-if LIFECYCLE:
-    STATE["lifecycle_failure_slots"] = []
+         "failed": 0, "setup_errors": 0, "teardown_errors": 0,
+         "failed_nodes": []}
+
+
+def name_failure(report):
+    if report.nodeid not in STATE["failed_nodes"]:
+        STATE["failed_nodes"].append(report.nodeid)
 
 
 def pytest_collection_finish(session):
@@ -404,6 +418,8 @@ def pytest_collection_finish(session):
 def pytest_collectreport(report):
     if report.skipped:
         STATE["skipped"].append(report.nodeid)
+    if not report.passed:
+        name_failure(report)
 
 
 def pytest_deselected(items):
@@ -411,14 +427,8 @@ def pytest_deselected(items):
 
 
 def pytest_runtest_logreport(report):
-    if (LIFECYCLE and report.failed and report.when in ("setup", "call", "teardown")
-            and len(STATE["lifecycle_failure_slots"]) < 8):
-        try:
-            slot = STATE["nodes"].index(report.nodeid)
-        except ValueError:
-            pass
-        else:
-            STATE["lifecycle_failure_slots"].append([slot, report.when])
+    if not report.passed:
+        name_failure(report)
     if report.failed and report.when in ("setup", "teardown"):
         STATE[report.when + "_errors"] += 1
     if report.when != "call" and not report.skipped:
@@ -438,7 +448,12 @@ def pytest_sessionfinish(session, exitstatus):
 '''
 
 
-def _run_pytest(paths, report_path, workdir, collect_only=False, *, hosted=False):
+def _start_pytest(paths, report_path, workdir, collect_only=False, *, hosted=False):
+    """Start one pytest worker in its own session; return the process.
+
+    Its output goes to ``<report_path>.log``: a file never blocks
+    the worker, and it survives a worker that dies.
+    """
     plugin = os.path.join(workdir, 'lanes_pytest_plugin.py')
     if not os.path.exists(plugin):
         with open(plugin, 'w', encoding='utf-8') as handle:
@@ -454,9 +469,6 @@ def _run_pytest(paths, report_path, workdir, collect_only=False, *, hosted=False
     argv.extend(paths if isinstance(paths, list) else [paths])
     env = dict(os.environ)
     env['LANES_REPORT_PATH'] = str(report_path)
-    env.pop('LANES_LIFECYCLE_REPORT', None)
-    if hosted and not collect_only and paths == [_LIFECYCLE_MODULE]:
-        env['LANES_LIFECYCLE_REPORT'] = '1'
     # This selector is private to the hosted compiler workers. Never
     # inherit it from the shell or expose it to a later ordinary lane.
     env.pop('MOJOBPF_CI_PRODUCER', None)
@@ -487,118 +499,251 @@ def _run_pytest(paths, report_path, workdir, collect_only=False, *, hosted=False
     env['PYTHONPATH'] = os.pathsep.join(
         [workdir, str(ROOT / 'src')] + sibling_dirs + [env.get('PYTHONPATH', '')]
     )
-    proc = subprocess.run(
-        argv, cwd=str(ROOT), env=env, capture_output=True, text=True,
-    )
-    with open(report_path, encoding='utf-8') as handle:
-        state = json.load(handle)
-    state['proc_returncode'] = proc.returncode
-    state['proc_stdout'] = proc.stdout
-    state['proc_stderr'] = proc.stderr
-    return state
+    with open(_log_path(report_path), 'w', encoding='utf-8') as log:
+        return subprocess.Popen(
+            argv, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+
+
+def _log_path(report_path):
+    return str(report_path) + '.log'
+
+
+def _worker_state(report_path):
+    """Return the worker's own report, or None when it left none."""
+    try:
+        with open(report_path, encoding='utf-8') as handle:
+            return json.load(handle)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _output_tail(report_path):
+    with open(_log_path(report_path), encoding='utf-8', errors='replace') as handle:
+        return '\n'.join(handle.read().splitlines()[-TAIL_LINES:])
+
+
+def _descendants(roots):
+    """Return ``roots`` and every live process below them."""
+    children = {}
+    for entry in os.listdir('/proc'):
+        if not entry.isdigit():
+            continue
+        try:
+            with open('/proc/%s/stat' % entry, encoding='utf-8', errors='replace') as handle:
+                parent = int(handle.read().rpartition(')')[2].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(parent, []).append(int(entry))
+    found = list(roots)
+    for pid in found:
+        found.extend(children.get(pid, ()))
+    return found
+
+
+def _kill_workers(procs):
+    """Kill unfinished workers with everything they started.
+
+    Tests start sessions of their own, so the tree is walked by
+    parent as well as killed by group. Each worker is stopped
+    first: it cannot start more while its tree is being listed.
+    """
+    live = [proc for proc in procs if proc.poll() is None]
+    for proc in live:
+        proc.send_signal(signal.SIGSTOP)
+    for pid in _descendants([proc.pid for proc in live]):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for proc in live:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait()
 
 
 def collect(paths):
     """Collect node IDs for paths; skipped or deselected nodes fail."""
     if isinstance(paths, str):
         paths = [paths]
+    if not paths:
+        # Without paths pytest would collect the whole tree.
+        raise ValueError('no modules to run in this lane or shard')
     workdir = tempfile.mkdtemp(prefix='lanes-collect-')
     try:
         report = os.path.join(workdir, 'collect.json')
-        state = _run_pytest(paths, report, workdir, collect_only=True)
-        if state['skipped'] or state['deselected']:
+        proc = _start_pytest(paths, report, workdir, collect_only=True)
+        try:
+            returncode = proc.wait()
+        finally:
+            _kill_workers([proc])
+        state = _worker_state(report)
+        if state and (state['skipped'] or state['deselected']):
             raise ValueError(
                 'collection skipped or deselected: %r %r'
                 % (state['skipped'], state['deselected'])
             )
-        if state['proc_returncode'] != 0:
+        if state is None or returncode != 0:
             raise ValueError(
-                'collection failed: %s%s'
-                % (state['proc_stdout'][-2000:], state['proc_stderr'][-2000:])
+                'collection failed (exit %d):\n%s' % (returncode, _output_tail(report))
             )
         return state['nodes']
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def run_tests(paths, report, *, hosted=False):
-    """Run paths in a fresh process; write the per-module report."""
-    if isinstance(paths, str):
-        paths = [paths]
-    workdir = os.path.dirname(os.path.abspath(report))
-    state = _run_pytest(paths, report, workdir, hosted=hosted)
+def _outcome(report, returncode, expected=None):
+    """Judge one finished worker; ``expected`` are its collected nodes."""
+    state = _worker_state(report)
+    reported = state is not None
+    if not reported:
+        state = {'nodes': [], 'passed': 0, 'failed': 0, 'skipped': [], 'deselected': [],
+                 'setup_errors': 0, 'teardown_errors': 0, 'failed_nodes': []}
+    nodes = state['nodes']
     outcome = {
-        'nodes': state['nodes'],
+        'nodes': nodes,
         'passed': state['passed'],
         'failed': state['failed'],
         'exit': 0,
     }
-    if state['skipped'] or state['deselected'] or not state['nodes']:
+    if state['skipped'] or state['deselected'] or not nodes:
         outcome['exit'] = 2
-    elif state['passed'] + state['failed'] != len(state['nodes']):
+    elif expected is not None and sorted(nodes) != sorted(expected):
+        outcome['exit'] = 2
+    elif state['passed'] + state['failed'] != len(nodes):
         # Every collected node must show a call report: a
         # collection-only run (passed=failed=0) is not a pass.
         outcome['exit'] = 2
-    elif state['failed'] or state['proc_returncode'] != 0:
+    elif state['failed'] or returncode != 0:
         outcome['exit'] = 1
     if outcome['exit']:
-        # A nonzero worker exit may be a fixture error, even with no
-        # failed calls. Keep CI actionable without echoing arbitrary
-        # worker output or parameterized test IDs into public logs.
         outcome['diagnostics'] = {
-            'selected': len(state['nodes']),
+            'selected': len(nodes),
             'passed': state['passed'],
             'failed': state['failed'],
             'skipped': len(state['skipped']),
             'deselected': len(state['deselected']),
             'setup_errors': state['setup_errors'],
             'teardown_errors': state['teardown_errors'],
-            'pytest_exit': state['proc_returncode'],
+            'pytest_exit': returncode,
+            'failed_nodes': state['failed_nodes'],
+            'output_tail': _output_tail(report),
         }
-        if hosted and paths == [_LIFECYCLE_MODULE]:
-            events = _public_lifecycle_failures(state)
-            if events:
-                outcome['diagnostics']['lifecycle_failures'] = events
-    with open(report, 'w', encoding='utf-8') as handle:
-        json.dump(outcome, handle)
+        if not reported:
+            outcome['diagnostics']['no_report'] = True
+        elif expected is not None and sorted(nodes) != sorted(expected):
+            outcome['diagnostics']['missing_nodes'] = sorted(set(expected) - set(nodes))
+            outcome['diagnostics']['unexpected_nodes'] = sorted(set(nodes) - set(expected))
     return outcome
 
 
-def run_lane(lane, work, *, hosted=False):
-    """Run one lane module-per-process; return the process exit code."""
+def run_tests(paths, report, *, hosted=False):
+    """Run paths in a fresh process and return its outcome."""
+    if isinstance(paths, str):
+        paths = [paths]
+    workdir = os.path.dirname(os.path.abspath(report))
+    proc = _start_pytest(paths, report, workdir, hosted=hosted)
+    try:
+        returncode = proc.wait()
+    finally:
+        _kill_workers([proc])
+    return _outcome(report, returncode)
+
+
+def _print_progress(done, total, module, outcome, seconds):
+    verdict = 'FAILED' if outcome['exit'] else 'ok'
+    lines = ['[%d/%d] %s %s %.1fs' % (done, total, verdict, module, seconds)]
+    details = outcome.get('diagnostics')
+    if details:
+        if details.get('no_report'):
+            lines.append('  worker exited %d without a report' % details['pytest_exit'])
+        for kind in ('failed_nodes', 'missing_nodes', 'unexpected_nodes'):
+            lines.extend('  %s: %s' % (kind, node) for node in details.get(kind, ()))
+        lines.append(details['output_tail'])
+    print('\n'.join(lines), file=sys.stderr, flush=True)
+
+
+def _run_modules(modules, expected, work, jobs, *, hosted=False):
+    """Run each module in its own worker; return outcomes and seconds.
+
+    Up to ``jobs`` ordinary modules run at once. Serial modules
+    follow, one at a time, once no other module is left running.
+    """
+    waiting = [m for m in _longest_first(modules) if m not in SERIAL_MODULES]
+    serial = [m for m in modules if m in SERIAL_MODULES]
+    running = {}
+    outcomes = {}
+    seconds = {}
+    try:
+        while waiting or serial or running:
+            while waiting and len(running) < jobs or serial and not waiting and not running:
+                module = (waiting or serial).pop(0)
+                report = os.path.join(work, 'module-%d.json' % modules.index(module))
+                proc = _start_pytest([module], report, work, hosted=hosted)
+                running[module] = (proc, report, time.monotonic())
+            for module, (proc, report, started) in list(running.items()):
+                if proc.poll() is None:
+                    continue
+                del running[module]
+                seconds[module] = round(time.monotonic() - started, 1)
+                outcomes[module] = _outcome(report, proc.returncode, expected[module])
+                _print_progress(len(outcomes), len(modules), module,
+                                outcomes[module], seconds[module])
+            time.sleep(0.05)
+    finally:
+        _kill_workers([proc for proc, _report, _started in running.values()])
+    return outcomes, seconds
+
+
+def default_jobs():
+    return min(4, os.cpu_count() or 1)
+
+
+def run_lane(lane, work, *, hosted=False, jobs=None, shard=(1, 1), report=None):
+    """Run one lane or shard, a process per module; return the exit code."""
     if hosted and (lane != 'compiler' or 'MOJOBPF_TEST_EVIDENCE' in os.environ):
         raise ValueError('hosted producer is only for non-release compiler validation')
-    modules = lane_modules(lane)
-    expected_path = os.path.join(work, 'expected.json')
-    expected_nodes = collect(modules)
-    with open(expected_path, 'w', encoding='utf-8') as handle:
-        json.dump({'nodes': expected_nodes}, handle)
-    observed = []
-    module_results = {}
-    failed_modules = {}
-    for index, module in enumerate(modules):
-        report = os.path.join(work, 'module-%d.json' % index)
-        outcome = run_tests([module], report, hosted=hosted)
-        observed.extend(outcome['nodes'])
-        if outcome['exit']:
-            failed_modules[module] = outcome['diagnostics']
-        module_results[module] = 'success' if outcome['exit'] == 0 else 'failure'
+    jobs = default_jobs() if jobs is None else jobs
+    modules = shard_modules(lane_modules(lane), *shard)
+    expected = {module: [] for module in modules}
+    for node in collect(modules):
+        module = node.split('::', 1)[0]
+        if module not in expected:
+            raise ValueError('unowned collected node: %s' % node)
+        expected[module].append(node)
+    outcomes, seconds = _run_modules(modules, expected, work, jobs, hosted=hosted)
+    observed = [node for module in modules for node in outcomes[module]['nodes']]
     validate_ownership(modules, observed, {lane: tuple(modules)})
-    if sorted(observed) != sorted(expected_nodes) or len(observed) != len(expected_nodes):
-        print('observed nodes differ from collected nodes', file=sys.stderr)
-        return 2
+    results = {
+        module: 'failure' if outcomes[module]['exit'] else 'success' for module in modules
+    }
     summary = {
         'lane': lane,
         'modules': len(modules),
-        'selected_nodes': len(expected_nodes),
+        'selected_nodes': sum(map(len, expected.values())),
         'observed_nodes': len(observed),
-        'passed': sum(1 for value in module_results.values() if value == 'success'),
-        'exit': required_result(module_results, tuple(modules)),
+        'passed': sum(1 for value in results.values() if value == 'success'),
+        'exit': required_result(results, tuple(modules)),
+        'shard': '%d/%d' % shard,
+        'jobs': jobs,
+        'seconds': {module: seconds[module] for module in modules},
     }
     if hosted:
         summary.update(lane='compiler-hosted', release_qualified=False)
+    failed_modules = {
+        module: outcomes[module]['diagnostics'] for module in modules if outcomes[module]['exit']
+    }
     if failed_modules:
         summary['failed_modules'] = failed_modules
+    if os.path.exists(os.path.join(work, ATTEMPTS)):
+        print('forbidden tool attempt(s) recorded', file=sys.stderr)
+        summary['exit'] = 1
+    if report is not None:
+        with open(report, 'w', encoding='utf-8') as handle:
+            json.dump(summary, handle)
     print(json.dumps(summary))
     return summary['exit']
 
@@ -649,6 +794,24 @@ def inventory():
     }
 
 
+def _shard(text):
+    index, slash, count = text.partition('/')
+    if not (slash and index.isdecimal() and count.isdecimal()
+            and 1 <= int(index) <= int(count)):
+        raise argparse.ArgumentTypeError('expected I/N with 1 <= I <= N, got %r' % text)
+    return int(index), int(count)
+
+
+def _jobs(text):
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError('expected a positive number, got %r' % text)
+    return int(text)
+
+
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='test_lanes.py')
     parser.add_argument('--lane', default='unit')
@@ -658,7 +821,16 @@ def main(argv=None):
     parser.add_argument('--canonical', action='store_true')
     parser.add_argument('--hosted-compiler', action='store_true',
                         help='validate the pinned hosted producer, never a release receipt')
+    parser.add_argument('--jobs', type=_jobs, default=default_jobs(), metavar='N',
+                        help='modules to run at once (default: %(default)s)')
+    parser.add_argument('--shard', type=_shard, default=(1, 1), metavar='I/N',
+                        help='run only part I of N of the lane')
+    parser.add_argument('--report', metavar='PATH',
+                        help='also write the summary JSON to PATH')
     args = parser.parse_args(argv)
+    if args.report and os.path.exists(args.report):
+        # An older verdict must not stand in for this run's.
+        os.unlink(args.report)
     if 'MOJOBPF_CI_PRODUCER' in os.environ:
         print('producer selection is internal to the lane runner', file=sys.stderr)
         return 2
@@ -681,32 +853,40 @@ def main(argv=None):
                 file=sys.stderr,
             )
             return 2
+    # A cancelled CI job sends SIGINT, then SIGTERM. Either stops the
+    # workers, also when a shell started the runner with SIGINT ignored.
+    previous = {
+        number: signal.signal(number, _interrupt)
+        for number in (signal.SIGINT, signal.SIGTERM)
+    }
     try:
         if args.check:
             print(json.dumps(inventory()))
             return 0
         if args.collect_only:
-            print(json.dumps(collect(lane_modules(args.lane))))
+            print(json.dumps(collect(shard_modules(lane_modules(args.lane), *args.shard))))
             return 0
         work = tempfile.mkdtemp(prefix='lane-%s-' % args.lane)
-        marker = os.path.join(work, 'attempts.jsonl')
         if args.guard_tools:
             if args.lane in GUARDED_LANES:
-                install_guard(marker, str(ROOT))
+                install_guard(os.path.join(work, ATTEMPTS), str(ROOT))
             else:
                 print(
                     'lane %s runs ownership-only under --guard-tools '
                     '(toolchain admitted by toolchains.lock.json; guest '
                     'tools by the tool-admission lease system)' % args.lane
                 )
-        outcome = run_lane(args.lane, work, hosted=args.hosted_compiler)
-        if os.path.exists(marker):
-            print('forbidden tool attempt(s) recorded', file=sys.stderr)
-            return 1
-        return outcome
+        return run_lane(args.lane, work, hosted=args.hosted_compiler,
+                        jobs=args.jobs, shard=args.shard, report=args.report)
+    except KeyboardInterrupt:
+        print('interrupted', file=sys.stderr)
+        return 130
     except (ValueError, OSError, RuntimeError) as exc:
         print('%s' % exc, file=sys.stderr)
         return 2
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 if __name__ == '__main__':

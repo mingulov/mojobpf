@@ -594,7 +594,7 @@ def _link_clone_stdlib(workdir):
             os.symlink(src, Path(workdir) / name)
 
 
-def private_lane(tmp_path, modules):
+def private_lane(tmp_path, modules, *args, serial=()):
     for name, text in modules.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -604,7 +604,8 @@ def private_lane(tmp_path, modules):
             f's=importlib.util.spec_from_file_location("private_lane", {str(SELECTOR)!r}); '
             'm=importlib.util.module_from_spec(s); s.loader.exec_module(m); '
             f'm.ROOT=Path({str(tmp_path)!r}); m.OWNERS={{"unit":{paths!r}}}; '
-            'raise SystemExit(m.main(["--lane", "unit", "--guard-tools"]))')
+            f'm.SERIAL_MODULES={tuple(serial)!r}; '
+            f'raise SystemExit(m.main(["--lane", "unit", "--guard-tools", *{args!r}]))')
     return subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=120)
 
 
@@ -664,14 +665,14 @@ def test_hosted_profile_cannot_issue_release_evidence(lanes, monkeypatch):
     assert lanes.main(opts) == 2
 
 
-def test_lane_reports_unsuccessful_modules_without_child_output(lanes, tmp_path):
+def test_lane_reports_unsuccessful_modules(lanes, tmp_path):
     result = private_lane(tmp_path, {
         'tests/unit/test_pass.py': 'def test_ok(): pass\n',
-        'tests/unit/test_bad.py': 'def test_bad():\n assert False, "private fixture output"\n',
-        'tests/unit/test_skip.py': 'import pytest\ndef test_skip():\n pytest.skip("private fixture output")\n',
-        'tests/unit/test_setup.py': 'import pytest\n@pytest.fixture\ndef broken():\n raise RuntimeError("private fixture output")\n'
+        'tests/unit/test_bad.py': 'def test_bad():\n assert False, "fixture output"\n',
+        'tests/unit/test_skip.py': 'import pytest\ndef test_skip():\n pytest.skip("fixture output")\n',
+        'tests/unit/test_setup.py': 'import pytest\n@pytest.fixture\ndef broken():\n raise RuntimeError("fixture output")\n'
                                     'def test_needs_setup(broken): pass\n',
-        'tests/unit/test_teardown.py': 'import pytest\n@pytest.fixture\ndef cleanup():\n yield\n raise RuntimeError("private fixture output")\n'
+        'tests/unit/test_teardown.py': 'import pytest\n@pytest.fixture\ndef cleanup():\n yield\n raise RuntimeError("fixture output")\n'
                                        'def test_cleanup(cleanup): pass\n',
     })
     assert result.returncode == 2, (result.stdout, result.stderr)
@@ -688,102 +689,266 @@ def test_lane_reports_unsuccessful_modules_without_child_output(lanes, tmp_path)
     assert failed['tests/unit/test_teardown.py']['teardown_errors'] == 1
     assert failed['tests/unit/test_teardown.py']['passed'] == 1
     assert failed['tests/unit/test_teardown.py']['pytest_exit'] == 1
-    assert 'private fixture output' not in result.stdout + result.stderr
 
 
-def test_hosted_guest_lifecycle_failure_summary_emits_bounded_opaque_cases(
-    lanes, tmp_path, monkeypatch, capsys,
-):
-    module = "tests/unit/test_guest_proc.py"
-    source = tmp_path / module
-    source.parent.mkdir(parents=True)
-    source.write_text(
-        "import pytest\n"
-        "@pytest.mark.parametrize('probe', [1], ids=['private-node-arg'])\n"
-        "def test_owned_timeout_kills_tree_and_saves_partial_once(probe):\n"
-        "    print('private fixture output')\n"
-        "    assert False, '/private/filesystem/'\n"
-        "@pytest.fixture\ndef broken():\n"
-        "    raise RuntimeError('private setup message')\n"
-        "def test_owned_interrupt_reaps_tree_and_propagates(broken): pass\n"
-        "@pytest.fixture\ndef cleanup():\n"
-        "    yield\n"
-        "    raise RuntimeError('private teardown message')\n"
-        "def test_unlisted_private_function(cleanup): pass\n"
-    )
-    monkeypatch.setattr(lanes, "ROOT", tmp_path)
-    monkeypatch.setattr(lanes, "OWNERS", {"compiler": (module,)})
-    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE", raising=False)
-    assert lanes.run_lane("compiler", str(tmp_path), hosted=True) == 2
-    public = capsys.readouterr()
-    report = json.loads(public.out)
-    assert report["release_qualified"] is False
-    assert report["selected_nodes"] == report["observed_nodes"] == 3
-    d = report["failed_modules"][module]
-    assert (d["failed"], d["setup_errors"], d["teardown_errors"], d["pytest_exit"]) == (1, 1, 1, 1)
-    events = d["lifecycle_failures"]
-    assert [r["phase"] for r in events] == ["call", "setup", "teardown"]
-    assert len({r["case"] for r in events}) == 3
-    assert all(len(r["case"]) == 16 and int(r["case"], 16) >= 0 for r in events)
-    assert events[0]["function"] == "test_owned_timeout_kills_tree_and_saves_partial_once"
-    assert events[1]["function"] == "test_owned_interrupt_reaps_tree_and_propagates"
-    assert "function" not in events[2]
-    for private in ("private-node-arg", "/private/filesystem/", "private fixture output",
-                    "private setup message", "private teardown message", "test_unlisted_private_function"):
-        assert private not in public.out + public.err
+def test_failing_test_is_named_with_its_assertion_text(lanes, tmp_path):
+    module = 'tests/unit/test_named.py'
+    result = private_lane(tmp_path, {module: (
+        'import pytest\n'
+        '@pytest.mark.parametrize("case", ["first", "second"])\n'
+        'def test_value(case):\n'
+        '    assert case == "first", "wrong value for " + case\n'
+        '@pytest.fixture\ndef broken():\n    raise RuntimeError("no fixture")\n'
+        'def test_setup(broken): pass\n'
+        'def test_skipped():\n    pytest.skip("not here")\n'
+    )})
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    failed = json.loads(result.stdout)['failed_modules'][module]
+    assert failed['failed_nodes'] == [
+        module + '::test_value[second]', module + '::test_setup',
+        module + '::test_skipped',
+    ]
+    assert 'wrong value for second' in failed['output_tail']
+    # The log a person reads carries the same facts unescaped.
+    for text in (*failed['failed_nodes'], 'wrong value for second'):
+        assert text in result.stderr
 
 
-@pytest.mark.parametrize("module,hosted", [
-    ("tests/unit/test_guest_proc.py", False),
-    ("compiler/tests/test_sample.py", True),
-])
-def test_lifecycle_diagnostic_cannot_escape_hosted_module_scope(
-    lanes, tmp_path, monkeypatch, capsys, module, hosted,
-):
-    source = tmp_path / module
-    source.parent.mkdir(parents=True)
-    source.write_text("def test_owned_interrupt_reaps_tree_and_propagates():\n"
-                      "    assert False, 'private synthetic subprocess detail'\n")
-    monkeypatch.setattr(lanes, "ROOT", tmp_path)
-    monkeypatch.setattr(lanes, "OWNERS", {"compiler": (module,)})
-    monkeypatch.delenv("MOJOBPF_TEST_EVIDENCE", raising=False)
-    assert lanes.run_lane("compiler", str(tmp_path), hosted=hosted) == 2
-    public = capsys.readouterr()
-    assert "lifecycle_failures" not in public.out + public.err
-    assert "private synthetic subprocess detail" not in public.out + public.err
+def test_failure_output_is_limited_to_its_last_lines(lanes, tmp_path):
+    module = 'tests/unit/test_noisy.py'
+    result = private_lane(tmp_path, {module: (
+        'def test_noisy():\n'
+        '    for number in range(500):\n        print("line-%d." % number)\n'
+        '    assert False, "after the noise"\n'
+    )})
+    tail = json.loads(result.stdout)['failed_modules'][module]['output_tail']
+    assert len(tail.splitlines()) == 60
+    assert 'line-499.' in tail and 'line-0.' not in tail
 
 
-def test_lifecycle_diagnostic_revalidates_bounds_and_ignores_worker_text(lanes):
-    module = "tests/unit/test_guest_proc.py"
-    state = {
-        "nodes": [module + "::test_owned_interrupt_reaps_tree_and_propagates",
-                  module + "::test_uses_parameter[secret]",
-                  "tests/unit/test_other.py::test_spoof"],
-        "lifecycle_failure_slots": [
-            [0, "setup"], [0, "setup"], [1, "call"], [2, "teardown"],
-            [True, "call"], [-1, "call"], [9999, "call"], [0, "malicious phase"],
-            {"case": "worker-supplied payload"},
-        ],
+def test_each_finished_module_reports_progress(lanes, tmp_path):
+    import re
+
+    result = private_lane(tmp_path, {
+        'tests/unit/test_a.py': 'def test_a(): pass\n',
+        'tests/unit/test_b.py': 'def test_b(): assert False\n',
+    })
+    lines = re.findall(r'^\[(\d)/2\] (\w+) (\S+) \d+\.\ds$', result.stderr, re.M)
+    assert sorted(line[0] for line in lines) == ['1', '2'], result.stderr
+    assert {line[2]: line[1] for line in lines} == {
+        'tests/unit/test_a.py': 'ok', 'tests/unit/test_b.py': 'FAILED',
     }
-    events = lanes._public_lifecycle_failures(state)
-    assert [r["phase"] for r in events] == ["setup", "call"]
-    assert events[0]["function"] == "test_owned_interrupt_reaps_tree_and_propagates"
-    assert "function" not in events[1]
-    assert not any(term in json.dumps(events) for term in ("secret", "worker-supplied", "spoof"))
-    assert lanes._public_lifecycle_failures({"nodes": state["nodes"], "lifecycle_failure_slots": {}}) == []
-    state["nodes"][1] = module + "::another_function[different arbitrary payload]"
-    assert lanes._public_lifecycle_failures(state) == events
-    state["nodes"] = [module + "::test_case[param-%s]" % i for i in range(10)]
-    state["lifecycle_failure_slots"] = [[i, "call"] for i in range(10)]
-    assert len(lanes._public_lifecycle_failures(state)) == 4
+
+
+@pytest.mark.parametrize('when', ['during', 'after-report'])
+def test_killed_worker_fails_the_lane_and_is_named(lanes, tmp_path, when):
+    kill = 'os.kill(os.getpid(), signal.SIGKILL)'
+    body = {
+        'during': f'def test_dies():\n    {kill}\n',
+        'after-report': f'import atexit\ndef test_ok():\n    atexit.register(lambda: {kill})\n',
+    }[when]
+    result = private_lane(tmp_path, {
+        'tests/unit/test_a.py': 'def test_a(): pass\n',
+        'tests/unit/test_dies.py': 'import os, signal\n' + body,
+    })
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert report['exit'] == 2 and report['passed'] == 1
+    assert list(report['failed_modules']) == ['tests/unit/test_dies.py']
+    assert report['failed_modules']['tests/unit/test_dies.py']['pytest_exit'] == -9
+    assert 'tests/unit/test_dies.py' in result.stderr
+
+
+def test_module_that_drops_collected_nodes_is_named(lanes, tmp_path):
+    # Collection sees both nodes, the worker only one.
+    module = 'tests/unit/test_shrinks.py'
+    result = private_lane(tmp_path, {module: (
+        'import sys\ndef test_kept(): pass\n'
+        'if "--collect-only" in sys.argv:\n    def test_dropped(): pass\n'
+    )})
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    failed = json.loads(result.stdout)['failed_modules']
+    assert failed[module]['missing_nodes'] == [module + '::test_dropped']
+
+
+def test_two_jobs_run_two_modules_at_once(lanes, tmp_path):
+    def waits(own, other):
+        return (
+            'import pathlib, time\ndef test_meets():\n'
+            f'    pathlib.Path({str(tmp_path / own)!r}).touch()\n'
+            '    end = time.monotonic() + 30\n'
+            f'    while not pathlib.Path({str(tmp_path / other)!r}).exists():\n'
+            '        assert time.monotonic() < end, "the other module never ran"\n'
+            '        time.sleep(0.02)\n'
+        )
+    result = private_lane(tmp_path, {
+        'tests/unit/test_a.py': waits('a', 'b'),
+        'tests/unit/test_b.py': waits('b', 'a'),
+    }, '--jobs', '2')
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert json.loads(result.stdout)['jobs'] == 2
+
+
+def test_serial_modules_never_overlap_any_module(lanes, tmp_path):
+    names = ['serial_a', 'serial_b', 'plain_a', 'plain_b']
+    modules = {
+        f'tests/unit/test_{name}.py': (
+            'import pathlib, time\nstart = time.monotonic()\ndef test_span():\n'
+            '    time.sleep(0.5)\n'
+            f'    pathlib.Path({str(tmp_path / name)!r}).write_text('
+            '"%r %r" % (start, time.monotonic()))\n'
+        ) for name in names
+    }
+    result = private_lane(
+        tmp_path, modules, '--jobs', '4',
+        serial=('tests/unit/test_serial_a.py', 'tests/unit/test_serial_b.py'),
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    spans = {name: tuple(map(float, (tmp_path / name).read_text().split())) for name in names}
+
+    def overlap(one, two):
+        return spans[one][0] < spans[two][1] and spans[two][0] < spans[one][1]
+
+    for serial in ('serial_a', 'serial_b'):
+        for other in names:
+            assert other == serial or not overlap(serial, other), (serial, other, spans)
+
+
+def test_forbidden_attempt_in_a_parallel_worker_fails_the_lane(lanes, tmp_path):
+    report = tmp_path / 'summary.json'
+    result = private_lane(tmp_path, {
+        'tests/unit/test_a.py': 'def test_a(): pass\n',
+        'tests/unit/test_b.py': (
+            'import subprocess\ndef test_hides_the_refusal():\n'
+            '    try:\n        subprocess.run(["clang", "--version"])\n'
+            '    except OSError:\n        pass\n'
+        ),
+    }, '--jobs', '2', '--report', str(report))
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert 'forbidden tool attempt' in result.stderr
+    # The report must not claim success for a lane that failed.
+    assert json.loads(report.read_text())['exit'] == 1
+
+
+@pytest.mark.parametrize('signame', ['SIGINT', 'SIGTERM'])
+def test_interrupted_lane_leaves_no_worker_behind(lanes, tmp_path, signame):
+    import signal
+    import time
+
+    module = tmp_path / 'tests/unit/test_slow.py'
+    module.parent.mkdir(parents=True)
+    pids = tmp_path / 'pids'
+    # The grandchild leads its own session, as guest runs do.
+    module.write_text(
+        'import os, pathlib, subprocess, sys, time\ndef test_slow():\n'
+        '    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],\n'
+        '                             start_new_session=True)\n'
+        f'    part = pathlib.Path({str(pids) + ".part"!r})\n'
+        '    part.write_text("%d %d" % (os.getpid(), child.pid))\n'
+        f'    part.rename({str(pids)!r})\n'
+        '    time.sleep(60)\n'
+    )
+    code = ('import importlib.util; from pathlib import Path; '
+            f's=importlib.util.spec_from_file_location("private_lane", {str(SELECTOR)!r}); '
+            'm=importlib.util.module_from_spec(s); s.loader.exec_module(m); '
+            f'm.ROOT=Path({str(tmp_path)!r}); m.OWNERS={{"unit":["tests/unit/test_slow.py"]}}; '
+            'raise SystemExit(m.main(["--lane", "unit"]))')
+    runner = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+    try:
+        end = time.monotonic() + 60
+        while not pids.exists():
+            assert runner.poll() is None and time.monotonic() < end, runner.communicate()
+            time.sleep(0.05)
+        runner.send_signal(getattr(signal, signame))
+        _out, err = runner.communicate(timeout=30)
+    finally:
+        runner.kill()
+    assert runner.returncode == 130, err
+
+    def alive(pid):
+        try:
+            return Path('/proc', pid, 'stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
+    end = time.monotonic() + 10
+    while any(map(alive, pids.read_text().split())):
+        assert time.monotonic() < end, 'a worker process survived the interrupt'
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize('count', [1, 2, 3, 4, 7])
+def test_shards_partition_every_lane(lanes, count):
+    for lane in lanes.OWNERS:
+        modules = lanes.lane_modules(lane)
+        shards = [lanes.shard_modules(modules, index, count) for index in range(1, count + 1)]
+        assert sorted(module for shard in shards for module in shard) == sorted(modules), lane
+        assert shards == [lanes.shard_modules(modules, index, count) for index in range(1, count + 1)]
+
+
+def test_shards_are_balanced_by_weight(lanes, monkeypatch):
+    monkeypatch.setattr(lanes, 'MODULE_SECONDS', {'heavy': 110, 'large': 60, 'medium': 40})
+    modules = ['light', 'medium', 'large', 'heavy']
+    assert lanes.shard_modules(modules, 1, 2) == ['heavy']
+    assert sorted(lanes.shard_modules(modules, 2, 2)) == ['large', 'light', 'medium']
+
+
+def test_serial_modules_are_the_owned_wheel_builders(lanes):
+    # These run `pip wheel` in the checkout itself, which writes build/.
+    builders = {
+        str(path.relative_to(ROOT)) for path in (ROOT / 'tests').rglob('test_*.py')
+        if '\ndef _clean_wheel_build_dir(' in path.read_text(encoding='utf-8')
+    }
+    assert builders and set(lanes.SERIAL_MODULES) == builders
+    assert builders <= {module for modules in lanes.OWNERS.values() for module in modules}
+
+
+def test_shard_runs_only_its_modules_and_writes_the_report(lanes, tmp_path):
+    modules = {f'tests/unit/test_{name}.py': 'def test_ok(): pass\n' for name in 'abc'}
+    report = tmp_path / 'summary.json'
+    seen = []
+    for index in ('1', '2'):
+        result = private_lane(tmp_path, modules, '--shard', index + '/2', '--report', str(report))
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        summary = json.loads(report.read_text())
+        assert summary == json.loads(result.stdout)
+        assert summary['shard'] == index + '/2'
+        assert summary['modules'] == len(summary['seconds'])
+        seen.extend(summary['seconds'])
+    assert sorted(seen) == sorted(modules)
+
+
+def test_shard_without_modules_is_refused(lanes, tmp_path):
+    # A run that tests nothing must not report success.
+    report = tmp_path / 'summary.json'
+    report.write_text('{"exit": 0}')
+    result = private_lane(tmp_path, {'tests/unit/test_a.py': 'def test_a(): pass\n'},
+                          '--shard', '2/2', '--report', str(report))
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert 'no modules' in result.stderr
+    assert not report.exists(), 'a stale report outlived a failed run'
+
+
+@pytest.mark.parametrize('args', [
+    ('--shard', '0/3'), ('--shard', '4/3'), ('--shard', '3'), ('--jobs', '0'),
+])
+def test_invalid_shard_or_jobs_is_refused(lanes, args):
+    with pytest.raises(SystemExit) as refused:
+        lanes.main(['--lane', 'unit', *args])
+    assert refused.value.code == 2
 
 
 def test_lane_preserves_success_summary_shape(lanes, tmp_path):
     result = private_lane(tmp_path, {'tests/unit/test_ok.py': 'def test_ok(): pass\n'})
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert json.loads(result.stdout) == {
+    summary = json.loads(result.stdout)
+    seconds = summary.pop('seconds')
+    assert list(seconds) == ['tests/unit/test_ok.py'] and seconds['tests/unit/test_ok.py'] > 0
+    assert summary == {
         'lane': 'unit', 'modules': 1, 'selected_nodes': 1,
         'observed_nodes': 1, 'passed': 1, 'exit': 0,
+        'shard': '1/1', 'jobs': min(4, os.cpu_count()),
     }
 
 
