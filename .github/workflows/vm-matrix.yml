@@ -71,7 +71,9 @@
 name: vm-matrix
 
 on:
+  # A pull request already tests its own head, so pushes run on main only.
   push:
+    branches: [main]
   pull_request:
     types: [opened, reopened, synchronize]
   workflow_dispatch:
@@ -197,7 +199,6 @@ jobs:
   compiler:
     name: compiler suites
     runs-on: ubuntu-22.04
-    needs: unit
     timeout-minutes: 270
     env:
       PYTHON_VERSION: "3.11.17"
@@ -309,7 +310,6 @@ jobs:
   package:
     name: packaging suites
     runs-on: ubuntu-22.04
-    needs: unit
     env:
       PYTHON_VERSION: "3.11.17"
       PYTHON_SHA256: "035b0ccfe7f3d38ab3ddab505290d200c6a265b95fbd5fac76c358751d6bb6a8"
