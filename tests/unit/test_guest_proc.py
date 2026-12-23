@@ -4543,11 +4543,37 @@ def test_staged_handoff_refuses_inwindow_mapping_on_extend(tmp_path):
         mapping.close()
 
 
+@pytest.fixture(params=["live-ctime", "stopped-ctime"])
+def alias_clock(request, monkeypatch):
+    """Run an alias attack with the real ctime, then a stopped one.
+
+    Kernels before 6.13 stamp ctime from the coarse clock, which
+    advances once per timer tick (up to 10 ms). An attack inside
+    one tick leaves ctime equal to the installer's value.
+    Dropping ctime from both snapshots reproduces that exactly
+    on any kernel.
+    """
+    if request.param == "live-ctime":
+        return
+    from mojobpf import sealed_fs
+
+    def _stop(real):
+        def _snapshot(*args):
+            snap = real(*args)
+            return None if snap is None else snap[:-1] + (0,)
+        return _snapshot
+
+    for seam in ("_verify_install", "snapshot_at"):
+        monkeypatch.setattr(
+            sealed_fs, seam, _stop(getattr(sealed_fs, seam))
+        )
+
+
 def _attack_handed_through_alias(stage, alias_dir, name, held):
     # A1M8-1 adversary, post-arm edition: alias, acquire,
     # flip, restore, drop the alias. No handed-name event
-    # fires and the bytes match again, so only a metadata
-    # re-compare (ctime moved) can void the handoff.
+    # fires and the bytes match again, and every metadata
+    # field except ctime is restored.
     import mmap as _mmap
 
     path = os.path.join(stage, name)
@@ -4574,7 +4600,55 @@ def _attack_handed_through_alias(stage, alias_dir, name, held):
     held.append(mapping)
 
 
-def test_staged_handoff_voids_postarm_alias_mapping(tmp_path):
+def test_staged_handoff_refuses_prearm_alias_mapping(
+    tmp_path, alias_clock,
+):
+    # A writable mapping acquired through an alias after the
+    # install returns but before the monitors arm predates all
+    # observation, and every other metadata field is restored.
+    # The handoff must refuse it without relying on ctime.
+    from mojobpf import sealed_fs
+
+    helper = _load_helper()
+    stage = helper.owned_stage(
+        prefix="prearm-alias-", dir=str(tmp_path),
+    )
+    outside = str(tmp_path / "foreign")
+    os.mkdir(outside)
+    with open(os.path.join(stage, "input.bpf.o"), "wb") as handle:
+        handle.write(b"captured-input.bpf.o")
+    rec = _make_recorder(
+        helper, ["case"], denials={}, inputs={
+            "case": {"sources": [], "objects": [], "corpus": []},
+        },
+    )
+    real_install = sealed_fs.install_sealed
+    held = []
+
+    def _attacking_install(dirfd, name, data, seal):
+        out = real_install(dirfd, name, data, seal)
+        _attack_handed_through_alias(stage, outside, name, held)
+        return out
+
+    sealed_fs.install_sealed = _attacking_install
+    try:
+        with pytest.raises(AssertionError):
+            helper.stage_consumed_for_guest(
+                rec, stage, ("input.bpf.o",)
+            )
+        assert os.path.abspath(stage) not in helper._STAGE_WATCHES
+    finally:
+        sealed_fs.install_sealed = real_install
+        for mapping in held:
+            mapping.close()
+        helper.disarm_staged_handoffs(stage)
+        helper.discard_owned_stages()
+    assert held, "install seam never fired"
+
+
+def test_staged_handoff_voids_postarm_alias_mapping(
+    tmp_path, alias_clock,
+):
     # A1M8-1: an acquire-flip-restore through a
     # same-directory alias after the arm voids the
     # handoff at verify time: no handed-name event
@@ -4609,7 +4683,9 @@ def test_staged_handoff_voids_postarm_alias_mapping(tmp_path):
         helper.discard_owned_stages()
 
 
-def test_staged_handoff_voids_postarm_foreign_alias(tmp_path):
+def test_staged_handoff_voids_postarm_foreign_alias(
+    tmp_path, alias_clock,
+):
     # A1M8-1: an alias outside the watched directory
     # leaves no directory event at all; the metadata
     # re-compare still voids the handoff.
@@ -4644,7 +4720,9 @@ def test_staged_handoff_voids_postarm_foreign_alias(tmp_path):
         helper.discard_owned_stages()
 
 
-def test_staged_handoff_voids_postarm_alias_on_extend(tmp_path):
+def test_staged_handoff_voids_postarm_alias_on_extend(
+    tmp_path, alias_clock,
+):
     # A1M8-1: the extension's handed names carry the same
     # metadata baseline: alias tamper on an extended name
     # voids at verify time.
