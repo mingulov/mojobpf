@@ -383,7 +383,7 @@ def test_x86_matrix_shape_unchanged():
         "v6.6-kvm",
         "v7.0.14-kvm",
         "v7.2-kvm",
-        "v7.4-rc4-kvm",
+        "v7.4-kvm",
         "v6.12-tcg",
     ]
     runner = _load_runner_module()
@@ -1112,7 +1112,7 @@ def test_kernels_locks_are_reviewed():
         "v6.6-kvm",
         "v7.0.14-kvm",
         "v7.2-kvm",
-        "v7.4-rc4-kvm",
+        "v7.4-kvm",
         "v6.12-tcg",
     ]
     cache_root = os.path.join(

@@ -22,7 +22,7 @@ on:
         description: JSON list of KVM lane ids from ci/kernels.lock.json
         required: true
         type: string
-        default: '["v6.12-kvm", "v6.6-kvm", "v7.0.14-kvm", "v7.2-kvm", "v7.4-rc4-kvm"]'
+        default: '["v6.12-kvm", "v6.6-kvm", "v7.0.14-kvm", "v7.2-kvm", "v7.4-kvm"]'
 
 permissions:
   contents: read
