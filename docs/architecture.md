@@ -107,15 +107,16 @@ names, map names, helper counts, loops and arithmetic are free:
    program type, and memory of unknown origin are all refused. Comparisons
    are not tracked, so a program can still learn an address bit by bit.
 6. Allocations have constant sizes and the frame fits 512 bytes. All
-   stack slots are placed by LLVM.
+   stack slots are placed by LLVM. A local array starts as zeros, except
+   where the compiler can show that the program writes it first.
 
 The build driver then checks the finished object without relying on the
 lowering's report: its helpers, sections, relocations and license fit
 the profile, and its map BTF equals the facts in the frontend's output
 (`tests/compile/test_general_programs.py::test_protocol_counter_with_two_maps_and_no_map_table`,
 `tests/compile/test_general_programs.py::test_map_table_must_match_the_source`).
-Null checks, packet bounds, loop bounds and reads of unset stack bytes
-are left to the kernel verifier
+Null checks, packet bounds and loop bounds are left to the kernel
+verifier
 (`tests/compile/test_general_programs.py::test_missing_null_check_still_builds`).
 
 These programs are tested by running their objects in a userspace
