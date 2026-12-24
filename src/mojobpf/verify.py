@@ -235,6 +235,8 @@ _PREFLIGHT_ADVICE = {
     "missing-bpftool": "; no bpftool on the guest's PATH works with its "
     "kernel. The guest sees this machine's files: install bpftool in "
     "/usr/local/bin or /usr/bin",
+    "pin-exists": "; something is at the pin path before the load, so a pin "
+    "there would prove nothing. Choose another path with --pin-path",
 }
 
 
@@ -368,11 +370,17 @@ list_filtered() {{
     /^[[:space:]]+pids / {{ next }}
     {{ print }}'
 }}
+# Every line a tool writes goes through here. The prefix keeps it from
+# being read as one of this script's own lines, which have none. A
+# carriage return would start a new line for the reader.
+quote() {{
+  awk '{{ gsub(/\\r/, ""); print "| " $0 }}'
+}}
 for i in 1 2 3 4 5 6; do echo "padding-$i: virtme-exec-drops-leading-bytes-0123456789abcdef"; done
 echo "=== begin verify_kernel ==="
 echo "guest-id: $(id -u):$(id -g)"
 echo "guest-kernel: $(uname -r)"
-bpftool version | head -2
+bpftool version 2>&1 | head -2 | quote
 echo "=== staged hashes ==="
 sha256sum {object_name}
 sha256sum {script_name}
@@ -383,7 +391,7 @@ if [ "$BPFTOOL_FOUND" != "1" ]; then
   exit {guest_preflight}
 fi
 echo "guest-cmd: bpftool feature probe kernel"
-bpftool feature probe kernel > "$WORK/feature.txt" 2>&1
+bpftool feature probe kernel 2>&1 | tr -d '\\r' > "$WORK/feature.txt"
 PROBE_LINE=$(grep -F "program_type $PROG_TYPE is" "$WORK/feature.txt" | head -1 || true)
 echo "probe_line=$PROBE_LINE"
 case "$PROBE_LINE" in
@@ -411,7 +419,7 @@ done
 echo "map_preflight_ok=$MAP_PREFLIGHT_OK"
 echo "map_failed=$MAP_FAILED"
 echo "=== BEGIN map-types ==="
-grep -F "map_type " "$WORK/feature.txt" || true
+grep -F "map_type " "$WORK/feature.txt" | quote
 echo "=== END map-types ==="
 TRACE_SUPPORTED=unknown
 TRACE_ID_PATH=""
@@ -427,10 +435,10 @@ echo "trace_event_supported=$TRACE_SUPPORTED"
 echo "trace_event_id=$TRACE_ID_PATH"
 echo "guest-cmd: bpftool prog list; bpftool map list; bpftool link list; ls /sys/fs/bpf"
 echo "=== BEGIN snapshot-before ==="
-bpftool prog list 2>&1 | head -40
-list_filtered | head -40
-bpftool link list 2>&1 | head -40
-ls /sys/fs/bpf/ 2>&1
+bpftool prog list 2>&1 | head -40 | quote
+list_filtered | head -40 | quote
+bpftool link list 2>&1 | head -40 | quote
+ls /sys/fs/bpf/ 2>&1 | quote
 echo "=== END snapshot-before ==="
 if [ "$REQUIRE_BTF" = "1" ] && [ ! -e "$BTF_PATH" ]; then
   echo "PREFLIGHT_UNAVAILABLE missing-btf"
@@ -463,6 +471,11 @@ if [ -n "$AS_USER" ]; then
 else
   LOAD_RUN="bpftool"
 fi
+if [ -e "$PIN" ] || [ -L "$PIN" ]; then
+  echo "PREFLIGHT_UNAVAILABLE pin-exists"
+  echo "=== end verify_kernel ==="
+  exit {guest_preflight}
+fi
 echo "guest-cmd: $LOAD_RUN prog load $OBJ $PIN"
 # Hash the staged inputs immediately before the load (and again
 # after it below): the host requires every print to match the
@@ -473,11 +486,10 @@ sha256sum {object_name} {script_name}
 $LOAD_RUN prog load "$OBJ" "$PIN" >"$WORK/load.out" 2>&1
 LOAD_EXIT=$?
 echo "load_exit=$LOAD_EXIT"
-# Before the log, so that nothing the log says can stand in for it.
 if [ -e "$PIN" ]; then PIN_CREATED=1; else PIN_CREATED=0; fi
 echo "pin_created=$PIN_CREATED"
 echo "=== BEGIN load-log ==="
-cat "$WORK/load.out"
+quote <"$WORK/load.out"
 echo "=== END load-log ==="
 sha256sum {object_name} {script_name}
 if [ "$LOAD_EXIT" -ne 0 ] || [ "$PIN_CREATED" != "1" ]; then
@@ -509,10 +521,10 @@ echo "quiesced=$QUIESCED"
 echo "quiesce_waits=$QUIESCE_WAITS"
 echo "guest-cmd: bpftool prog list; bpftool map list; bpftool link list; ls /sys/fs/bpf"
 echo "=== BEGIN snapshot-after ==="
-bpftool prog list 2>&1 | head -40
-list_filtered | head -40
-bpftool link list 2>&1 | head -40
-ls /sys/fs/bpf/ 2>&1
+bpftool prog list 2>&1 | head -40 | quote
+list_filtered | head -40 | quote
+bpftool link list 2>&1 | head -40 | quote
+ls /sys/fs/bpf/ 2>&1 | quote
 echo "=== END snapshot-after ==="
 echo "=== end verify_kernel ==="
 """
@@ -669,15 +681,18 @@ class VerifyRequest:
 
 
 def _parse_marked_block(output: str, tag: str) -> str | None:
+    """Return the tool output of one block without its line prefix."""
     match = re.search(
         # A block may be empty: a load can succeed without a word.
-        r"=== BEGIN %s ===(?:\n(.*?))??\n=== END %s ===" % (
+        r"^=== BEGIN %s ===(?:\n(.*?))??\n=== END %s ===$" % (
             re.escape(tag), re.escape(tag),
         ),
         output,
-        re.DOTALL,
+        re.DOTALL | re.MULTILINE,
     )
-    return (match.group(1) or "") if match else None
+    if match is None:
+        return None
+    return re.sub(r"^\| ", "", match.group(1) or "", flags=re.MULTILINE)
 
 
 def _parse_line_value(output: str, key: str) -> str | None:
