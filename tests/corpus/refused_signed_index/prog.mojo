@@ -15,7 +15,7 @@ def refused_signed_index(
     var table = tables.lookup(0)
     if not table:
         return 1
-    var i = Int(packet_len(XdpCtx.from_ctx(ctx)))
+    var i = Int(packet_len(XdpCtx.from_ctx(ctx))) - 64
     if i < 16:
         table[][i] += 1
     return 2
