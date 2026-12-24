@@ -102,12 +102,17 @@ Its usual limits apply, and a range with a step stays a loop. Unrolling
 comes after the checks, so it changes only one refusal: an unrolled loop
 can need more stack for the values it keeps, or less.
 
-The kernel has to see the limits of every index, and four things that LLVM
+The kernel has to see the limits of every index, and five things that LLVM
 does stand in its way. After the last optimization the lowering therefore
 
-- makes a signed comparison unsigned if LLVM knows that no side is negative,
+- makes a signed comparison unsigned if it is known that no side is negative,
   because the kernel learns only one limit from a signed one
-  (`compiler/tests/test_general_lowering.py::test_signed_comparison_of_numbers_that_are_not_negative`);
+  (`compiler/tests/test_general_lowering.py::test_signed_comparison_of_numbers_that_are_not_negative`).
+  The length of an XDP packet is such a number
+  (`compiler/tests/test_general_lowering.py::test_the_length_of_a_packet_is_not_negative`);
+- compares a number with a constant right before the branch that asks. If the
+  number moves to the stack in between, the kernel may not connect the two
+  (`compiler/tests/test_general_lowering.py::test_an_index_is_checked_next_to_the_branch`);
 - computes the address of an element of a map value or local variable in the
   block that uses it, not before the check of the index
   (`compiler/tests/test_general_lowering.py::test_address_is_computed_after_the_check_of_its_index`).
