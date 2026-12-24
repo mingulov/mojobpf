@@ -887,7 +887,7 @@ class _SetupSeal:
     recorded environment IS the spawn environment even when
     the ambient environment moves after capture.
     ``lowering_tools`` are the tools the packaged adapter runs, as
-    far as they were found and hashed; the adapter reports a missing one.
+    far as they were found; the adapter reports a missing one.
     """
 
     tool_paths: dict[str, str]
@@ -1800,7 +1800,7 @@ def _setup_inputs(
         lowering_tools = tuple(
             tool
             for tool in (find_lowerer(adapter_env)[0], find_opt(adapter_env))
-            if tool.status == TOOL_PRESENT and tool.sha256
+            if tool.status == TOOL_PRESENT
         )
     return _SetupSeal(
         tool_paths={
@@ -1849,6 +1849,8 @@ _LOWERING_TOOL_ENV = {LOWERER_NAME: LOWERER_ENV, OPT_NAME: OPT_ENV}
 def _changed_lowering_tool(tools: tuple[ToolInfo, ...]) -> str | None:
     """Name a recorded tool whose file no longer has its hash."""
     for tool in tools:
+        if tool.sha256 is None:
+            continue  # Unreadable: the evidence says so.
         try:
             if _sha256_file(tool.path) == tool.sha256:
                 continue

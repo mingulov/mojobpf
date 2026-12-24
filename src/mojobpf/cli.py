@@ -1171,8 +1171,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--kernels-lock",
         default=None,
         metavar="LOCK",
-        help="enforce the runner and kernel lanes that this lockfile "
-        "pins (default: use your own vng and QEMU, unpinned)",
+        help="accept only the vng and QEMU that this lockfile pins, "
+        "and only a release that it lists (default: use your own vng "
+        "and QEMU, unpinned)",
     )
     verify.add_argument(
         "--keep-evidence",

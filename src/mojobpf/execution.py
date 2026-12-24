@@ -3508,6 +3508,15 @@ def admit_execution(
     )
 
 
+def last_output_lines(text: str) -> str:
+    """Return the last lines a tool printed, as one printable line."""
+    lines = [
+        "".join(char for char in line if char.isprintable()).strip()
+        for line in text.splitlines()
+    ]
+    return " | ".join([line for line in lines if line][-5:])[-800:]
+
+
 def _run_version_probe(
     request: ExecutionRequest,
     provisional: AdmittedExecution,
@@ -3558,8 +3567,12 @@ def _run_version_probe(
     if proc.returncode != 0:
         raise AdmissionError(
             REASON_PROBE_FAILED,
-            "version probe exited %d for %r"
-            % (proc.returncode, request.name),
+            "version probe exited %d for %r: %s"
+            % (
+                proc.returncode, request.name,
+                last_output_lines(out.stderr or out.stdout)
+                or "it printed nothing",
+            ),
         )
     version = first_output_line(out.stdout, out.stderr)
     if version is None:

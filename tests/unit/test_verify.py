@@ -727,6 +727,7 @@ guest-cmd: bpftool prog list; bpftool map list; bpftool link list; ls /sys/fs/bp
 === END snapshot-before ===
 guest-cmd: bpftool prog load /tmp/x/y.bpf.o /sys/fs/bpf/mojobpf-verify
 load_exit=0
+pin_created=1
 === BEGIN load-log ===
 
 === END load-log ===

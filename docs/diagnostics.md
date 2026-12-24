@@ -304,9 +304,12 @@ Its message says what to do, and none of these counts as a pass.
 | 2 | `this user cannot read the kernel image` | Run the `sudo chmod a+r` command from the message, or use `--release v6.12` |
 | 2 | `no image of kernel` | Install the package of that kernel, or use `--release v6.12` |
 | 2 | `this user cannot open /dev/kvm` | Only with `--accelerator kvm`: join the `kvm` group, or leave the option out |
+| 2 | `this machine has no /dev/kvm` | Only with `--accelerator kvm`: leave the option out |
+| 2 | `must name its interpreter directly` | Use another `vng` with `--vng PATH`, such as your distribution's |
 | 2 | `vng cannot take the temporary directory` | Set `TMPDIR` to a path without spaces or special characters |
-| 2 | `runner admission refused` | With `--kernels-lock`: a tool differs from its pin. Without: a tool did not run; the message has its output |
+| 2 | `runner admission refused` | With `--kernels-lock`: a tool differs from its pin. Without: a tool did not start or report its version; the message has the last lines it printed |
 | 3 | `the guest did not start` | The note ends with the last lines that vng printed |
+| 3 | `bpftool reported success, but nothing was loaded` | Check which `bpftool` the guest finds first |
 | 3 | `no load attempted: missing-btf` | Use a kernel built with `CONFIG_DEBUG_INFO_BTF=y`, such as `--release v6.12` |
 | 3 | `no load attempted: missing-bpftool` | Install a `bpftool` that runs on the guest's kernel in `/usr/local/bin` or `/usr/bin` |
 
