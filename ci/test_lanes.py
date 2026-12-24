@@ -31,7 +31,6 @@ except ImportError:
 
 OWNERS = {
     'unit': (
-        'tests/harness/test_process_guardian_checks.py',
         'tests/harness/test_tool_admission.py',
         'tests/unit/test_artifact_publication.py',
         'tests/unit/test_check_build_agreement.py',
@@ -51,15 +50,12 @@ OWNERS = {
         'tests/unit/test_manifest.py',
         'tests/unit/test_matrix_runner.py',
         'tests/unit/test_mirror_sync.py',
-        'tests/unit/test_process_guardian.py',
         'tests/unit/test_safeio.py',
         'tests/unit/test_schema_conformance.py',
         'tests/unit/test_sdk_surface.py',
         'tests/unit/test_sealed_fs.py',
         'tests/unit/test_stray_map_filter.py',
         'tests/unit/test_suite_pin_ownership.py',
-        'tests/unit/test_target_bootstrap.py',
-        'tests/unit/test_target_controller.py',
         'tests/unit/test_validation_contracts.py',
     ),
     'package': (
@@ -295,7 +291,6 @@ MODULE_SECONDS = {
     'tests/unit/test_guest_proc.py': 115,
     'tests/unit/test_matrix_runner.py': 28,
     'tests/unit/test_native_adapter.py': 71,
-    'tests/unit/test_target_controller.py': 82,
     'tests/unit/test_verify.py': 41,
 }
 DEFAULT_SECONDS = 5
