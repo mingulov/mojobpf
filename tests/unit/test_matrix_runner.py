@@ -42,6 +42,9 @@ REPO_ROOT = os.path.dirname(
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+
+from guest_proc import pid_dead  # noqa: E402
 from mojobpf import validation as validation_mod  # noqa: E402
 
 
@@ -437,21 +440,6 @@ def _craft_mixed_documents(specs, commit=_FAKE_COMMIT, manifest=None,
     )
 
 
-def _pid_dead(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        return False
-    try:
-        with open("/proc/%d/stat" % pid, "r", encoding="utf-8") as handle:
-            state = handle.read().rsplit(")", 1)[1].split()[0]
-    except OSError:
-        return True
-    return state in ("Z", "X")
-
-
 def test_quick_suite_passes():
     runner = _load_runner()
     root, out_dir, record = _run_fake(
@@ -567,7 +555,7 @@ def test_interrupt_reaps_the_suite_tree():
         with open(pidfile, "r", encoding="utf-8") as handle:
             grandchild = int(handle.read().strip())
         deadline = time.monotonic() + 15
-        while not _pid_dead(grandchild):
+        while not pid_dead(grandchild):
             assert time.monotonic() < deadline, (
                 "grandchild %d survived the interruption"
                 % grandchild
@@ -3286,7 +3274,7 @@ def test_timeout_kills_the_whole_suite_group():
             with open(pidfile, "r", encoding="utf-8") as handle:
                 grandchild = int(handle.read().strip())
             deadline = time.monotonic() + 15
-            while not _pid_dead(grandchild):
+            while not pid_dead(grandchild):
                 assert time.monotonic() < deadline, (
                     "grandchild %d survived the suite timeout"
                     % grandchild
