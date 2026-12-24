@@ -38,6 +38,7 @@ RELEASE_LOCK = os.path.join(REPO_ROOT, "toolchains.lock.json")
 VM_MATRIX = os.path.join(
     REPO_ROOT, ".github", "workflows", "vm-matrix.yml"
 )
+HOSTED_COMPILER = os.path.join(REPO_ROOT, "ci", "hosted_compiler.sh")
 RELEASE_WORKFLOW = os.path.join(
     REPO_ROOT, ".github", "workflows", "release.yml"
 )
@@ -1194,6 +1195,52 @@ def test_ci_python_installs_are_hashed():
         assert len(hashes) >= 10, block
         for digest in hashes:
             assert len(digest) == 64, digest
+
+
+def _run_hosted_compiler(workdir, *args, path=None):
+    env = dict(os.environ, RUNNER_TEMP=workdir)
+    if path is not None:
+        env["PATH"] = path + os.pathsep + env["PATH"]
+    return subprocess.run(
+        ["bash", HOSTED_COMPILER, *args], cwd=workdir, env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+def test_hosted_compiler_refuses_a_corrupt_cached_download():
+    # A cache may restore these files; the first one each step uses
+    # stands for the rest, which go through the same function.
+    for step, name in (
+        ("provision", "fedora-gpg-keys-44-1.noarch.rpm"),
+        ("install", "pixi-x86_64-unknown-linux-musl.tar.gz"),
+    ):
+        with tempfile.TemporaryDirectory() as workdir:
+            os.mkdir(os.path.join(workdir, "mojobpf-downloads"))
+            cached = os.path.join(workdir, "mojobpf-downloads", name)
+            with open(cached, "wb") as handle:
+                handle.write(b"not the pinned file")
+            if step == "install":
+                os.mkdir(os.path.join(workdir, "mojobpf-compiler"))
+                open(os.path.join(workdir, "mojobpf-compiler", "ld.so.cache"), "w").close()
+            result = _run_hosted_compiler(workdir, step)
+            assert result.returncode != 0, (step, result.stdout, result.stderr)
+            assert name + ": FAILED" in result.stdout, (step, result.stdout, result.stderr)
+
+
+def test_hosted_compiler_runs_tests_without_a_network():
+    with tempfile.TemporaryDirectory() as workdir:
+        os.mkdir(os.path.join(workdir, "mojobpf-compiler"))
+        open(os.path.join(workdir, "mojobpf-compiler", "ld.so.cache"), "w").close()
+        # Record the sandbox's arguments instead of starting it.
+        fake = os.path.join(workdir, "bwrap")
+        with open(fake, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        os.chmod(fake, 0o755)
+        result = _run_hosted_compiler(workdir, "run", "the-command", path=workdir)
+        argv = result.stdout.splitlines()
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert argv[-2:] == ["--", "the-command"], argv
+        assert "--unshare-net" in argv and "--clearenv" in argv, argv
 
 
 def _parse_hash_stanzas(text):
