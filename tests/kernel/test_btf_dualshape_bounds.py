@@ -81,8 +81,8 @@ closed with a nonzero exit. Every bound copy invokes the
 reviewed ``"$BPFTOOL"`` launcher (admission prologue); the
 Python program is byte-identical across all bound copies.
 
-WP-1 complete scope: all six copies bound below, every one invoking the
-reviewed ``"$BPFTOOL"`` launcher:
+WP-1 complete scope: all six copies bound below, every one
+invoking the reviewed ``"$BPFTOOL"`` launcher:
 
 * tests/kernel/test_tracing_lifecycle.py
 * tests/kernel/test_arch_portability.py
