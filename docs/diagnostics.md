@@ -216,13 +216,13 @@ Several of these codes do have a Mojo spelling there.
 | MBPF307 | A reserved ring buffer record that is not submitted or discarded once on every path, a second reservation before that, a second `unsafe_reserve_ptr`, or a map handle that is used as a number. Also a constant key past the last entry of an array map, and a value slot that is used but never written |
 | MBPF309 | Constant or global data, such as a string or a lookup table |
 | MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
-| MBPF311 | A value used before it is set, a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
+| MBPF311 | A value used before it is set (also `max` and `min` of more than two numbers), a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
 | MBPF312 | A function that calls itself |
 | MBPF313 | A helper or map operation called with the wrong operands |
 | MBPF314 | A helper could read or write past the end of a local variable, or a function that is not inlined past a variable it gets, or the program or a helper past the end of a slot, an event record or a reserved record: the length or the position is too large, or not limited. Or the length can be 0, which the kernel refuses. The verifier does not check this, because it knows only the stack as a whole. Also: a map function without a map handle, a reserved record that is used before the null check or after its release, or one whose size is not a constant |
 | MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned; or a result of `bpf_ringbuf_submit` or `bpf_ringbuf_discard`, which the kernel does not give |
 | MBPF318 | A key or value slot from one round of a loop kept after its round |
-| MBPF321 | An instruction BPF does not have, such as signed division, or a constant expression that may overflow |
+| MBPF321 | An instruction BPF does not have, or a constant expression that may overflow |
 | MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer; also those two on a local variable. An atomic add to packet bytes is not found here: it builds, and the kernel refuses to load the program |
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
