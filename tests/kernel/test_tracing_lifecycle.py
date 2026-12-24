@@ -118,7 +118,10 @@ XDP_OBJECT_HASH = (
 
 EXIT_N = 500
 EXIT_M = 100
-KILL_N = 2000000
+# The interruption cases need the workload still running when the
+# signal lands, about 0.35 s after its start. Guests reach several
+# million counted calls per second.
+KILL_N = 20000000
 KILL_M = 1000
 MINI_N = 200
 MINI_M = 100
