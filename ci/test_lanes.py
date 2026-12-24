@@ -37,6 +37,7 @@ OWNERS = {
         'tests/unit/test_check_build_agreement.py',
         'tests/unit/test_ci_workflow_contract.py',
         'tests/unit/test_cleanup_guest_filter.py',
+        'tests/unit/test_control_flow.py',
         'tests/unit/test_corpus_compare.py',
         'tests/unit/test_event_decoder.py',
         'tests/unit/test_exec_chain.py',
