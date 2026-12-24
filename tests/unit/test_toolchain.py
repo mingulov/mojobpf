@@ -2063,16 +2063,13 @@ def test_run_admitted_caps_chatty_probe():
     assert "CHATTY-VERDICT-MARKER" not in record.log_excerpt
 
 
-def test_capture_capped_scans_full_stream_with_bounded_head():
-    # The capture keeps a bounded head per stream and still
-    # reports a marker past the cap.
+def test_capped_capture_drains_everything_and_keeps_a_bounded_head():
     parent = tempfile.mkdtemp(prefix="toolchain-chatty-")
     script = os.path.join(parent, "chatty.sh")
     _write_executable(
         script,
         "#!/bin/sh\n"
         "yes 'noise-line' | head -c 2097152\n"
-        "echo 'CAPTURE-MARKER-7q'\n"
         "echo 'small-stderr' >&2\n",
     )
     proc = subprocess.Popen(
@@ -2081,10 +2078,9 @@ def test_capture_capped_scans_full_stream_with_bounded_head():
         stderr=subprocess.PIPE,
         text=True,
     )
-    out = execution_module.capture_capped(
-        proc, 1 << 20, scan_marker="CAPTURE-MARKER-7q"
-    )
-    assert out.marker_found is True
+    capture = execution_module._CappedCapture(proc, 1 << 20)
+    assert capture.join(60)
+    out = capture.output()
     assert out.truncated is True
     assert len(out.stdout) < (1 << 20) + 500, len(out.stdout)
     assert "truncat" in out.stdout, out.stdout[-200:]

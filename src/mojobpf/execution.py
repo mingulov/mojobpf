@@ -3909,15 +3909,12 @@ class CapturedOutput:
 
     ``stdout``/``stderr`` hold the retained head per stream (with
     a truncation note appended when capped); ``truncated`` reports
-    whether either stream exceeded the cap; ``marker_found``
-    reports whether ``scan_marker`` appeared anywhere in the full
-    streams, independently of the retained heads.
+    whether either stream exceeded the cap.
     """
 
     stdout: str
     stderr: str
     truncated: bool
-    marker_found: bool
 
 
 def _spool_note(discarded: int, label: str, limit: int) -> str:
@@ -3943,13 +3940,10 @@ def cap_captured_text(
     stdout: str | None,
     stderr: str | None,
     limit_per_stream: int,
-    *,
-    scan_marker: str | None = None,
 ) -> CapturedOutput:
     """Cap already-collected streams (``communicate`` results).
 
-    The marker scan sees the full collected text; only the
-    stored heads are capped. Used where the drain itself must
+    Used where the drain itself must
     stay on ``communicate`` (a poll loop that resumes it).
     """
     stdout = stdout or ""
@@ -3960,14 +3954,10 @@ def cap_captured_text(
     capped_err, drop_err = _cap_spooled_text(
         stderr, limit_per_stream, "stderr"
     )
-    found = bool(scan_marker) and (
-        scan_marker in stdout or scan_marker in stderr
-    )
     return CapturedOutput(
         stdout=capped_out,
         stderr=capped_err,
         truncated=drop_out or drop_err,
-        marker_found=found,
     )
 
 
@@ -3975,8 +3965,8 @@ class _CappedCapture:
     """Threaded streaming drain of a live child, race-free.
 
     Reader threads start at construction, so pipes drain from
-    spawn (no pipe-buffer deadlock) and the marker scan sees
-    every byte while only the head is retained. :meth:`join`
+    spawn (no pipe-buffer deadlock) while only the head is
+    retained. :meth:`join`
     waits under a shared deadline; callers kill, then rejoin
     the SAME object (never a fresh one), so no byte is lost or
     double-read across a timeout. :meth:`output` raises the
@@ -3985,16 +3975,9 @@ class _CappedCapture:
     successful join.
     """
 
-    def __init__(
-        self,
-        proc,
-        limit_per_stream: int,
-        *,
-        scan_marker: str | None = None,
-    ) -> None:
+    def __init__(self, proc, limit_per_stream: int) -> None:
         self._proc = proc
         self._limit = limit_per_stream
-        self._marker = scan_marker or None
         self._chunks: dict[str, list[str]] = {
             "stdout": [],
             "stderr": [],
@@ -4005,7 +3988,6 @@ class _CappedCapture:
             "stdout": None,
             "stderr": None,
         }
-        self._found = {"stdout": False, "stderr": False}
         self._threads: list[threading.Thread] = []
         for label in ("stdout", "stderr"):
             stream = getattr(proc, label, None)
@@ -4020,19 +4002,11 @@ class _CappedCapture:
             self._threads.append(thread)
 
     def _pump(self, stream, label: str) -> None:
-        marker = self._marker
-        carry = ""
         try:
             while True:
                 data = stream.read(_SPOOL_CHUNK)
                 if not data:
                     return
-                if marker is not None:
-                    window = carry + data
-                    if marker in window:
-                        self._found[label] = True
-                    if len(marker) > 1:
-                        carry = window[-(len(marker) - 1):]
                 kept = self._kept[label]
                 if kept < self._limit:
                     room = self._limit - kept
@@ -4102,34 +4076,7 @@ class _CappedCapture:
             stdout=heads["stdout"],
             stderr=heads["stderr"],
             truncated=truncated,
-            marker_found=self._found["stdout"]
-            or self._found["stderr"],
         )
-
-
-def capture_capped(
-    proc,
-    limit_per_stream: int,
-    *,
-    scan_marker: str | None = None,
-    timeout: float | None = None,
-) -> CapturedOutput:
-    """Drain one child with per-stream caps (one shot).
-
-    Like ``communicate`` with ``timeout`` (raising
-    :class:`subprocess.TimeoutExpired` on expiry), but the
-    retained heads stay bounded while the marker scan sees the
-    full streams. Callers that kill on timeout must rejoin the
-    same capture object instead of calling this twice.
-    """
-    capture = _CappedCapture(
-        proc, limit_per_stream, scan_marker=scan_marker
-    )
-    if not capture.join(timeout):
-        raise subprocess.TimeoutExpired(
-            getattr(proc, "args", None), timeout
-        )
-    return capture.output()
 
 
 def child_pins_group(pid: int, pgid: int) -> bool:
