@@ -8,7 +8,8 @@
 //               values
 //   check       functions, calls, map facts, instructions, module data,
 //               stack size, kernel addresses
-//   lower       target, license, maps, map operations, helpers, map BTF
+//   lower       target, license, maps, map operations, helpers, zeroed stack,
+//               map BTF
 #include "mojobpf/General.h"
 #include "mojobpf/Lowering.h"
 #include "llvm/ADT/SmallVector.h"
@@ -31,6 +32,7 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/Transforms/Scalar/DeadStoreElimination.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/Scalarizer.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -961,6 +963,11 @@ private:
   Error lower() {
     if (auto E = retarget()) return E;
     defineShiftCounts();
+    // The author's variables, not the cells the map operations will add.
+    DenseMap<Function *, SmallVector<AllocaInst *, 4>> Locals;
+    for (Function *F : functions())
+      for (Instruction &I : instructions(*F))
+        if (auto *A = dyn_cast<AllocaInst>(&I)) Locals[F].push_back(A);
     emitLicenseAndMaps();
     lowerMapCalls();
     for (auto [Call, ID] : HelperCalls) Call->setCalledOperand(helperAddress(ID));
@@ -969,6 +976,8 @@ private:
       if (!F.use_empty()) return internal("'" + F.getName() + "' still has uses");
       F.eraseFromParent();
     }
+    for (Function *F : functions())
+      if (!Locals[F].empty()) clearStack(*F, Locals[F]);
     if (!Maps.empty()) {
       SmallVector<MapDescription, 8> Rows;
       for (const MapFacts &X : Maps)
@@ -1022,6 +1031,26 @@ private:
         IRBuilder<> B(&I);
         I.setOperand(1, B.CreateAnd(I.getOperand(1), Width - 1));
       }
+  }
+
+  // Old stack bytes can hold kernel addresses, and the kernel lets privileged
+  // programs read them. Zero every variable that is still in memory; the
+  // zeros that the program overwrites anyway are removed again.
+  void clearStack(Function &F, ArrayRef<AllocaInst *> Locals) {
+    // A lifetime would make the zeros undefined again where it starts.
+    for (Instruction &I : make_early_inc_range(instructions(F)))
+      if (I.isLifetimeStartOrEnd()) I.eraseFromParent();
+    for (AllocaInst *A : Locals) {
+      uint64_t Size = A->getAllocationSize(M.getDataLayout())->getFixedValue();
+      if (!Size) continue;
+      // Whole registers keep the block within the backend's 128 stores.
+      if (Size >= 8) A->setAlignment(std::max(A->getAlign(), Align(8)));
+      IRBuilder<> B(A->getNextNode());
+      B.CreateMemSet(A, B.getInt8(0), Size, A->getAlign());
+    }
+    FunctionPassManager FPM;
+    FPM.addPass(DSEPass());
+    runPasses(F, FPM);
   }
 
   void emitLicenseAndMaps() {

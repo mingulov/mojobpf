@@ -11,8 +11,9 @@
 // map's facts: "__mojobpf_map_lookup_v2.<name>.<kind>.<key bytes>.<value
 // bytes>.<max_entries>". The lowering checks general properties of the
 // program, never its shape: helper counts, instruction lists, map names and
-// entry counts are free. Null checks, packet bounds, loop bounds and stack
-// initialization belong to the kernel verifier.
+// entry counts are free. Null checks, packet bounds and loop bounds belong to
+// the kernel verifier. Stack memory starts as zeros, because the kernel lets
+// privileged programs read what was left there.
 namespace mojobpf {
 
 struct GeneralSpec {
