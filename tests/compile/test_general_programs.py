@@ -120,8 +120,10 @@ def build(tmp_path, source, *, entry="program", profile="linux-bpfel-v3",
 
 def execute(path, section):
     """Run over a few packets. The interpreter faults when the program uses
-    a register or stack byte that it never set."""
+    a register or stack byte that it never set. Linux 6.6 must accept the
+    program's loops."""
     machine = Machine(path, section=section)
+    assert machine.refused_back_edge() is None
     for packet in packets(40):
         machine.run(packet, None if section == "xdp" else bytes(192))
 
@@ -482,6 +484,34 @@ return 2
         return PASS
 
     compare(path, model, ("out",), count=20)
+
+
+def test_only_jumps_close_a_loop(tmp_path):
+    # The lookup and the result set before "break" once made LLVM put the end
+    # of the loop in front of its head. `built` checks for that.
+    path = built(tmp_path, program(
+        'comptime digits = ArrayMap["digits", UInt64, 16]',
+        """\
+var frame = XdpCtx.from_ctx(ctx)
+var result = Int32(3)
+for i in range(200):
+    var byte = packet_addr(frame, UInt64(i))
+    if addr_short(byte, frame, 1):
+        result = 2
+        break
+    var count = digits.lookup(UInt32(load_u8(packet_base(byte), 0) & 15))
+    if count:
+        count[] += 1
+return result
+""",
+    ))
+
+    def model(state, packet):
+        for byte in packet[:200]:
+            bump(state["digits"], byte & 15)
+        return 3 if len(packet) >= 200 else 2
+
+    compare(path, model, ("digits",))
 
 
 def test_long_loop_with_a_check_in_every_round(tmp_path):

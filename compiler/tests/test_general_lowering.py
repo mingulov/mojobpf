@@ -92,11 +92,13 @@ def accepted(tmp_path, text, request=None):
     assert report["output_digest"] == digest(output)
     built = tmp_path / "out.o"
     checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3",
-             "-filetype=obj", output, "-o", built])
+             "-filetype=obj", "-disable-block-placement", output,
+             "-o", built])
     # The interpreter faults when the program uses a register or stack byte
-    # that it never set.
+    # that it never set. Linux 6.6 must accept the program's loops.
     section = (request or spec())["section"]
     machine = Machine(built, section=section)
+    assert machine.refused_back_edge() is None
     for name, (_, key_size, value_size, _) in machine.facts.items():
         machine.insert(name, (1).to_bytes(key_size, "little"),
                        bytes(value_size))
@@ -604,6 +606,33 @@ def test_admitted_intrinsics_become_instructions(tmp_path, call, width):
     ))
     symbols = checked([llvm_tool("llvm-readelf"), "-s", "-r", built]).stdout
     assert "UND __" not in symbols and "R_BPF_64_32" not in symbols
+
+
+def test_loop_heads_come_first(tmp_path):
+    # In this input, the end of the loop runs on into its head.
+    code, stored = results(tmp_path, module(f"""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  br label %head
+latch:
+  %next = add i64 %i, 1
+  br label %head
+head:
+  %i = phi i64 [ 0, %start ], [ %next, %latch ]
+  %sum = phi i64 [ 0, %start ], [ %more, %latch ]
+  %more = add i64 %sum, %n
+  %last = icmp eq i64 %i, 199
+  br i1 %last, label %done, label %body
+done:
+  %r = call i64 @{UPDATE}(i64 1, i64 %more, i64 0)
+  ret i32 2
+body:
+  %h = call i64 @{LOOKUP}(i64 %i)
+  %found = icmp ne i64 %h, 0
+  br i1 %found, label %hit, label %latch
+hit:
+  %u = call i64 @{UPDATE}(i64 2, i64 %sum, i64 0)
+  br label %latch"""))
+    assert (code, stored) == (2, {1: 200 * KTIME})
 
 
 # --- operations that LLVM leaves undefined for some operands -------------

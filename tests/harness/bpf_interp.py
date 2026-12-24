@@ -102,6 +102,45 @@ class Machine:
                     self.insert(name, struct.pack("<I", index), bytes(size))
         self.steps = 0
 
+    def refused_back_edge(self):
+        """The edge for which check_cfg() of Linux 6.6 refuses the program.
+
+        That check walks the code depth first, the next instruction before
+        the jump target. Only a jump may lead back to an instruction that is
+        still on the path; running on into one is refused. Linux 6.12 and
+        later take both. Returns (from, to), or None if there is no such edge.
+        """
+        on_path, done, walk = set(), set(), [(0, None)]
+        while walk:
+            at, edges = walk.pop()
+            if edges is None:
+                on_path.add(at)
+                edges = iter(self._edges(at))
+            for to, is_jump in edges:
+                if to in on_path and not is_jump:
+                    return at, to
+                if to not in on_path and to not in done:
+                    walk += [(at, edges), (to, None)]
+                    break
+            else:
+                on_path.discard(at)
+                done.add(at)
+        return None
+
+    def _edges(self, at):
+        """Where control goes from here, and whether a jump takes it there."""
+        op, registers, offset, immediate = self.code[at]
+        if op & 7 not in (5, 6):
+            return [(at + 1, False)]
+        if op == 0x95:
+            return []
+        if op == 0x85:
+            called = self.calls.get(at, at + 1 + immediate)
+            return [(at + 1, False)] + [(called, True)] * (registers >> 4)
+        if op >> 4 == 0:
+            return [(at + 1 + (immediate if op == 0x06 else offset), True)]
+        return [(at + 1, True), (at + 1 + offset, True)]
+
     def insert(self, name, key, value):
         address = VALUES + VALUE_STRIDE * len(self.values)
         self.values[address] = bytearray(value)

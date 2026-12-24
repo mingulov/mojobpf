@@ -454,6 +454,11 @@ ADAPTER_SIBLING_FILES = (
 # How the LLVM BPF backend reports a frame past 512 bytes.
 BACKEND_STACK_MARKER = "BPF stack limit"
 
+# The general lowering puts the head of every loop before its body, because
+# Linux 6.6 refuses a loop that runs on into its head. The backend must not
+# reorder the blocks again.
+GENERAL_BACKEND_FLAGS = ("-disable-block-placement",)
+
 # MIR fixed-frame assertion for map-mode objects: no fixed frame
 # objects after prologue/epilogue lowering. Managed stack slots
 # are parsed by _mir_frame_slots (empty for Lane-A frameless
@@ -2934,6 +2939,7 @@ def _build_stages(
                 "-mtriple=bpfel",
                 "-mcpu=v3",
                 "-filetype=obj",
+                *(GENERAL_BACKEND_FLAGS if adapter_route == "general" else ()),
                 adapted_path,
                 "-o",
                 staged_obj,

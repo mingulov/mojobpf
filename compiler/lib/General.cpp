@@ -19,9 +19,10 @@
 //   check       functions, calls, map facts, instructions, module data,
 //               stack size, kernel addresses
 //   lower       target, defined operations, license, maps, map operations,
-//               helpers, zeroed stack, unrolled loops, map BTF
+//               helpers, zeroed stack, unrolled loops, block order, map BTF
 #include "mojobpf/General.h"
 #include "mojobpf/Lowering.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -1069,6 +1070,7 @@ private:
       clearStack(*F, Locals[F]);
       unrollLoops(*F);
       if (!Locals[F].empty()) removeDeadStores(*F);
+      putLoopHeadsFirst(*F);
     }
     if (!Maps.empty()) {
       SmallVector<MapDescription, 8> Rows;
@@ -1256,6 +1258,16 @@ private:
       for (auto [From, To] : zip(Copy->args(), F.args())) From.replaceAllUsesWith(&To);
     }
     Copy->eraseFromParent();
+  }
+
+  // Linux 6.6 refuses a loop whose last instruction runs on into the loop's
+  // head instead of jumping to it. That cannot happen where the head comes
+  // before the rest of its loop, as in this order. The driver tells the
+  // backend to keep it (-disable-block-placement).
+  void putLoopHeadsFirst(Function &F) {
+    removeUnreachableBlocks(F);
+    ReversePostOrderTraversal<Function *> Order(&F);
+    for (BasicBlock *Block : Order) Block->moveAfter(&F.back());
   }
 
   // Remove the zeros that LLVM can show to be overwritten.

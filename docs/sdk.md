@@ -336,7 +336,7 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   as `range(0, 12, 3)`, stays a loop. Write `range(4)` and multiply by 3
   instead (`tests/compile/test_general_programs.py::test_loop_with_steps`).
   A loop over packet bytes that stays a loop needs a length check in every
-  round: Linux 7.4 (seen on 7.4-rc4) can refuse one that relies on a check
+  round: Linux 7.4 can refuse one that relies on a check
   in front of it. A check in every round is always safe. Compute the
   address once and use it for the check and for the read:
 
