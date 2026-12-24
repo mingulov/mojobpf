@@ -495,7 +495,7 @@ def test_core_btfext_negatives_refused():
         report = verify_object(zero, CORE_PROFILE, apache, apache)
         assert report.ok is False, "zero-record .BTF.ext accepted"
         assert [item.code for item in report.unsupported] == ["MBPF407"]
-        assert "no CO-RE relocation records" in (
+        assert "no CO-RE relocation" in (
             report.unsupported[0].explanation
         ), report.unsupported[0].explanation
         corrupt = _mutate_ext(
@@ -513,7 +513,7 @@ def test_core_btfext_negatives_refused():
         report = verify_object(moved, CORE_PROFILE, apache, apache)
         assert report.ok is False, "moved insn offset accepted"
         assert [item.code for item in report.unsupported] == ["MBPF407"]
-        assert "insn offset 144" in report.unsupported[0].explanation, (
+        assert "at offset 144" in report.unsupported[0].explanation, (
             report.unsupported[0].explanation
         )
         print("PASS core .BTF.ext negatives refused (distinct codes)")
@@ -552,8 +552,8 @@ def test_reader_parses_trailing_group():
 
 
 def test_trailing_group_refused_by_gate():
-    # The gate parses to the end too, then fails closed: three
-    # relocation shapes are not the pinned two (MBPF407).
+    # The check reads to the end, too, and refuses the third record, which is
+    # not at an instruction.
     check_tools("mojo", "llc", "bpftool")
     workdir = tempfile.mkdtemp(prefix="core-trailing-gate-")
     try:
@@ -567,7 +567,7 @@ def test_trailing_group_refused_by_gate():
         report = verify_object(trailing, CORE_PROFILE, apache, apache)
         assert report.ok is False, "trailing group accepted"
         assert [item.code for item in report.unsupported] == ["MBPF407"]
-        assert "insn offset 200" in report.unsupported[0].explanation, (
+        assert "at offset 200" in report.unsupported[0].explanation, (
             report.unsupported[0].explanation
         )
         print("PASS trailing group refused by the gate (MBPF407)")

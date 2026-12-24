@@ -223,12 +223,12 @@ def test_core_builds_under_core_profile():
     print("PASS core driver build (profile, gates, relocations)")
 
 
-def test_bytes_value_refused_on_base_profile():
+def test_relocations_refused_on_base_profile():
     check_tools()
     result, _objects = run_build(CORE_SOURCE, BASE_PROFILE, False,
                                  value_type="bytes4096")
-    assert_failure(result, "MBPF205", "bytes4096 on base profile")
-    print("PASS bytes4096 refused on base profile (MBPF205)")
+    assert_failure(result, "MBPF407", "relocations on base profile")
+    print("PASS relocations refused on base profile (MBPF407)")
 
 
 def test_core_flag_refused_on_base_profile():

@@ -5,7 +5,7 @@ BPF_PSEUDO_CALL is the UAPI value 1 carried in
 the src_reg of a 0x85 call insn; the imm is a
 relocation placeholder (-1) resolved by an
 R_BPF_64_32 (type 10) relocation against the
-defined callee. The production parsed-route
+defined callee. The production
 build of the committed subprog example emits
 exactly one static call at 0x38. Admission is
 exactly one profile: subprog_supported is True
@@ -106,10 +106,7 @@ def check_tools(*tools):
 
 
 def build_production():
-    """Build the committed example via the production route.
-
-    Returns the object bytes. The parsed route is
-    asserted on the evidence transforms.
+    """Build the committed example and return the object's bytes.
     """
     check_tools("mojo", "llc")
     for path in (

@@ -1942,7 +1942,7 @@ def test_tracepoint_matches_pins():
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(general)" in evidence["transforms"], (
+        assert "ir-adapter" in evidence["transforms"], (
             evidence["transforms"]
         )
     finally:
@@ -2059,7 +2059,7 @@ def test_event_matches_pins():
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(general)" in evidence["transforms"], (
+        assert "ir-adapter" in evidence["transforms"], (
             evidence["transforms"]
         )
     finally:
@@ -2343,7 +2343,7 @@ def _check_skb_pins(entry, pins_key, artifact):
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(general)" in evidence["transforms"], (
+        assert "ir-adapter" in evidence["transforms"], (
             evidence["transforms"]
         )
     finally:

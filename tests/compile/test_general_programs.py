@@ -30,6 +30,7 @@ from mojobpf.inspect import (  # noqa: E402
     object_map_key_sizes,
     object_map_specs,
     object_map_value_sizes,
+    verify_object,
 )
 
 M64 = (1 << 64) - 1
@@ -187,10 +188,7 @@ def compare(path, model, names, *, count=400):
 
 
 def test_a_kernel_field_with_a_map_declared_in_the_source(tmp_path):
-    # The statements of tests/core/core_read.mojo: the object check accepts
-    # these two records, at the places where this shape has them, and no
-    # other. The value is too small for the read on a real kernel; this
-    # only builds.
+    # The value is too small for the read on a real kernel; this only builds.
     source = program(
         'comptime seen = ArrayMap["seen", UInt64, 1]',
         """\
@@ -1699,6 +1697,26 @@ _ = hits.update(0, v)
 return 2
 """), "MBPF314", "unsafe_offset(1)", ("local variable of 8 bytes",), "",
         profile="linux-bpfel-v3-subprog")
+
+
+FIELDS = "from mojobpf.core import core_exists_task_scx, core_read_task_pid\n"
+
+
+@pytest.mark.parametrize("body,count", [
+    ("return core_exists_task_scx()\n", 1),
+    ("var first = core_exists_task_scx()\n"
+     "if first != 0 and packet_short(XdpCtx.from_ctx(ctx), 34):\n"
+     "    return 1 + core_exists_task_scx()\nreturn 2\n", 2),
+], ids=["one", "two"])
+def test_relocated_fields_anywhere_in_a_program(tmp_path, body, count):
+    path = built(tmp_path, program(FIELDS, body), core=True,
+                 profile="linux-bpfel-v3-core", runs=False)
+    report = verify_object(
+        str(path), "linux-bpfel-v3-core",
+        "Apache-2.0 WITH LLVM-exception", "Apache-2.0 WITH LLVM-exception")
+    assert report.ok, report
+    assert ".BTF.ext holds %d CO-RE relocations" % count in " ".join(
+        item.explanation for item in report.observations)
 
 
 def test_mentioned_maps_and_a_free_entry_name(tmp_path):

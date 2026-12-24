@@ -580,7 +580,7 @@ def _general_response(text, request):
     if refusal is not None:
         return failed(refusal.to_diagnostic(location=input_ir))
     return _response(
-        True, {"adapted_ir": adapted_path, "route": "general"}, warnings
+        True, {"adapted_ir": adapted_path}, warnings
     )
 
 

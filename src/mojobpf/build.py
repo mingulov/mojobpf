@@ -339,27 +339,8 @@ REGISTRY_PROGRAM_SECTIONS = frozenset(
     for pair in profile.allowed_pairs
 )
 
-# The adapter entry of a build's evidence names the route that produced the
-# IR: ``ir-adapter(general)``, or ``ir-adapter(parsed)`` for a program with
-# CO-RE relocations.
-ADAPTER_ROUTES = ("general", "parsed")
-
-
-def _transforms_for_routes(routes):
-    """Build the evidence transform list for the observed routes.
-
-    One adapter entry per route taken (sorted, so multi-program
-    builds mixing routes record every transform deterministically).
-    """
-    seen = sorted(set(routes))
-    unknown = [route for route in seen if route not in ADAPTER_ROUTES]
-    if unknown:
-        raise ValueError("unknown adapter route: %r" % (unknown[0],))
-    return (
-        ("mojo-frontend",)
-        + tuple("ir-adapter(%s)" % route for route in seen)
-        + ("llc-backend",)
-    )
+# The steps that a build's evidence names.
+BUILD_STEPS = ("mojo-frontend", "ir-adapter", "llc-backend")
 
 # Adapter implementation files sealed with the build: the service
 # wrapper itself (always) plus these siblings when present next
@@ -2175,7 +2156,6 @@ def _build_stages(
         )[1]
 
     staged: list[tuple[str, str]] = []
-    routes: list[str] = []
     used_maps: set[str] = set()
     multi = len(manifest.programs) > 1
     for index, (program, source_abs) in enumerate(zip(
@@ -2262,7 +2242,7 @@ def _build_stages(
             )
 
         reported = len(diagnostics)
-        adapted = _run_adapter(
+        adapted_path = _run_adapter(
             request, manifest, workdir, entry, raw_path, adapter_dir,
             diagnostics, commands,
             seal.adapter_execution,
@@ -2298,13 +2278,11 @@ def _build_stages(
         # A warning of the lowering names a line of its input, too.
         if len(diagnostics) > reported:
             name_source_lines()
-        if adapted is None:
+        if adapted_path is None:
             kept = _finish_workdir(request, workdir)
             return _fail_result(
                 diagnostics, commands, provenance, work_dir=kept
             )
-        adapted_path, adapter_route = adapted
-        routes.append(adapter_route)
 
         for flags in ((), KEEP_BLOCK_ORDER):
             record, _, stderr, saw_marker = _run_step(
@@ -2379,7 +2357,7 @@ def _build_stages(
 
     return _publish_generation(
         request, manifest, seal, workdir, staged, provenance,
-        diagnostics, commands, tuple(routes),
+        diagnostics, commands,
     )
 
 
@@ -2468,7 +2446,6 @@ def _publish_generation(
     provenance: BuildProvenance,
     diagnostics: list[Diagnostic],
     commands: list[CommandRecord],
-    routes: tuple[str, ...],
 ) -> BuildResult:
     """Capture evidence and publish objects plus sidecar atomically.
 
@@ -2545,7 +2522,7 @@ def _publish_generation(
             manifest,
             project_dir=manifest_dir,
             out_dir=request.out_dir,
-            transforms=_transforms_for_routes(routes),
+            transforms=BUILD_STEPS,
             sdk_files=seal.sdk_files,
             imported_sources=seal.import_files,
             adapter_files=seal.adapter_files,
@@ -2930,10 +2907,10 @@ def _core_flag_outcome(manifest, staged_obj: str) -> list[Diagnostic]:
         return []
     if manifest.target.core:
         explanation = (
-            "manifest requests CO-RE relocations but built object "
-            "%r carries no .BTF.ext records" % (staged_obj,)
+            "the manifest has core = true, but the program relocates no "
+            "kernel field"
         )
-        remedy = "build a core program shape under this manifest"
+        remedy = "use an operation of mojobpf.core, or remove core = true"
     else:
         explanation = (
             "built object %r carries CO-RE relocation records the "
@@ -2968,8 +2945,8 @@ def _run_adapter(
     spawn_unset: tuple[str, ...] | None = None,
     snapshot: BuildSnapshot | None = None,
     env_redirect: dict[str, str] | None = None,
-) -> tuple[str, str] | None:
-    """Run the adapter service; return (adapted IR path, route)."""
+) -> str | None:
+    """Run the adapter service; return the path of its output."""
     try:
         os.makedirs(adapter_dir, exist_ok=True)
     except OSError as exc:
@@ -3118,15 +3095,14 @@ def _interpret_response(
     response: object, response_path: str,
     diagnostics: list[Diagnostic], *, exit_code: int | None,
     adapter_dir: str,
-) -> tuple[str, str] | None:
-    """Validate an adapter response; return (adapted IR path, route).
+) -> str | None:
+    """Validate an adapter response; return the path of its output.
 
     The exit code, the ``ok`` flag and the diagnostics must agree
     (exit 0 with a clean success, exit 1 with a reported failure);
     any contradiction fails with ``MBPF212``. A successful output
     must name an existing file inside this invocation's adapter
-    directory, so a stale or foreign path can never be trusted,
-    and must name its route, one of ``ADAPTER_ROUTES``.
+    directory, so a stale or foreign path can never be trusted.
     """
     if not isinstance(response, dict):
         diagnostics.append(
@@ -3287,19 +3263,5 @@ def _interpret_response(
             )
         )
         return None
-    route = outputs.get("route")
-    if route not in ADAPTER_ROUTES:
-        diagnostics.append(
-            Diagnostic(
-                code="MBPF212",
-                stage=STAGE_BUILD_ADAPTER,
-                severity=SEVERITY_ERROR,
-                explanation="adapter reported success without a "
-                "known route: %r" % (route,),
-                location="%s: outputs.route" % response_path,
-                remedy="check the adapter service script",
-            )
-        )
-        return None
     diagnostics.extend(propagated)
-    return (adapted, route)
+    return adapted
