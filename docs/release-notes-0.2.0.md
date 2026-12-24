@@ -48,7 +48,7 @@ The release board — unit, structural contract, packaging
 (including the independent external-consumer canary),
 reproducibility, and the full two-lane matrix including
 tracing — is recorded in
-[`docs/evidence-0.2.0.md`](evidence-0.2.0.md) with the
+[`docs/evidence-0.2.0.md`](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-0.2.0.md) with the
 toolchain pins, object hashes, and rerun commands. The
 [quickstart](quickstart.md) was executed verbatim from a
 fresh environment; its outputs are transcribed from that

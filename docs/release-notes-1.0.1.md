@@ -42,12 +42,12 @@ its own qualifying run.
   7.0.14-070014-generic, 7.2.0-070200-generic (KVM finals),
   and the exact 7.4.0-070400rc4-generic build — 140 cells
   green 140/140 at one clean commit (see
-  [evidence](evidence-1.0.1.md)).
+  [evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)).
 * Capability registry: 147 IMPLEMENTED of 1451 records
   (1304 PLANNED) at the candidate tree.
 * Host lanes: unit 27/27, compiler 84/84, package 2/2,
   smoke 4/4, re-run green on the release commit (see
-  [evidence](evidence-1.0.1.md)).
+  [evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)).
 
 ## Preview set
 

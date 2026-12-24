@@ -76,10 +76,17 @@ python3 -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
 python3 -m pip install --no-index dist/mojobpf-*-py3-none-any.whl
 ```
 
-For a comparison with the [release checksums](checksums-1.0.2.md),
-build from the exact release sources with that backend version.
-Compare extracted contents; wheel timestamps can change the container
-hash. A later checkout's README also changes the wheel metadata.
+Two builds of the same source have different wheel hashes, because a
+wheel stores times. To compare your build with a published wheel, build
+from the release's own sources and compare the files inside. Run this in
+a clone of `main`, with the paths of the two wheels:
+
+```bash
+python3 ci/release.py compare build.whl published.whl
+```
+
+Releases up to 1.0.3 used setuptools 80.10.2. Later ones use the version
+in `ci/canonical-test-requirements.txt` at their tag.
 
 ## Verify a release
 

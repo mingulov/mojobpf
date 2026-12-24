@@ -40,7 +40,7 @@ XDP slice — not a general eBPF toolchain.
 The release board — unit, structural contract, packaging
 (including the independent external-consumer canary),
 reproducibility, and the full two-lane matrix — is recorded
-in [`docs/evidence-0.1.0.md`](evidence-0.1.0.md) with the
+in [`docs/evidence-0.1.0.md`](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-0.1.0.md) with the
 toolchain pins, object hashes, and rerun commands. The
 [quickstart](quickstart.md) was executed verbatim from a
 fresh environment; its outputs are transcribed from that

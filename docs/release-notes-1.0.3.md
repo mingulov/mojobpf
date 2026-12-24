@@ -14,5 +14,5 @@ is still an error. The package does not bundle proprietary compiler
 binaries or grant new rights to redistribute the toolchain.
 
 See the [install guide](install.md#portable-source-build) and the
-[candidate evidence](evidence-1.0.3.md). No guest, deployment or
+[candidate evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.3.md). No guest, deployment or
 release claim is inherited from 1.0.2.

@@ -50,9 +50,8 @@ build/wheel-env/bin/python -m pip wheel . --no-index --no-deps --no-build-isolat
 Successfully built mojobpf
 ```
 
-Compare the [extracted contents](checksums-1.0.2.md), not the zip
-metadata, for a local rebuild of the release sources. For the
-published wheel, check the release's `SHA256SUMS` instead.
+The hash of the wheel differs in every build. To compare your build with
+a published wheel, [compare the files inside](install.md#build-the-wheel-from-source-instead).
 
 The counter lowers through the parsed route, which needs the
 `mojobpf-lower` binary (not shipped in the wheel). Build it

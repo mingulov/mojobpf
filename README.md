@@ -11,7 +11,7 @@ to build and inspect an XDP counter on Linux without root.
 The [12 examples](examples/) also cover tracepoints and socket filters.
 
 **[MojoBPF 1.0.3 Beta](https://github.com/mingulov/mojobpf/tree/v1.0.3)**
-is available as a Git tag. See the [build results](docs/evidence-1.0.3.md) and
+is available as a Git tag. See the [build results](https://github.com/mingulov/mojobpf/blob/f395d05b324a892c9f112c6da57a773c1f57dc7f/docs/evidence-1.0.3.md) and
 [release notes](docs/release-notes-1.0.3.md) for the scope of this preview.
 
 ## Try the XDP counter
@@ -132,7 +132,7 @@ the CLI and SDK 1.8. The source quickstart above first appeared in 1.0.3.
   [compatibility table](docs/compatibility.md) for the exact
   limits on programs, maps and helpers.
 
-The [release evidence](docs/evidence-1.0.2.md) records 28 suites
+The [release evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.2.md) records 28 suites
 on five exact x86-64 KVM guest builds (140/140). The
 [1.0.2 release notes](docs/release-notes-1.0.2.md) explain why
 this release carries forward the 1.0.1 guest results. This is
