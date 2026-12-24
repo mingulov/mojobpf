@@ -689,6 +689,22 @@ def test_cli_verify_wiring():
     assert cli_module._command_verify(args) == cli_module.EXIT_USAGE
 
 
+def test_module_run_refuses_and_names_the_command():
+    """``python -m mojobpf.verify`` must not pass without a check."""
+    for arguments in ([], ["--kernel", "--object", "nope.o"]):
+        proc = subprocess.run(
+            [sys.executable, "-m", "mojobpf.verify", *arguments],
+            env={**os.environ, "PYTHONPATH": os.path.join(REPO_ROOT, "src")},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 2, proc
+        assert proc.stdout == "", proc.stdout
+        assert len(proc.stderr.splitlines()) == 1, proc.stderr
+        assert "`mojobpf verify`" in proc.stderr, proc.stderr
+
+
 # A complete successful guest transcript: clean load plus clean
 # unload, exactly as the guest script prints them.
 _SUCCESS_TRANSCRIPT = """\
