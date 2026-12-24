@@ -10,7 +10,7 @@ one trailing 0x95: map route 22 insns with the
 exit at index 21, core route 15 insns with the
 exit at index 14. This suite pins the opcode,
 the encoding shape, and the trailing-singleton
-emission on production parsed-route builds.
+emission on production builds.
 
 Requires a working Mojo compiler and LLVM ``llc``
 on PATH for the pipeline tests. A missing tool is reported

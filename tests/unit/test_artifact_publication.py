@@ -2542,7 +2542,7 @@ def test_evidence_records_lane_a_transform():
             evidence = json.load(handle)
         assert evidence["transforms"] == [
             "mojo-frontend",
-            "ir-adapter(general)",
+            "ir-adapter",
             "llc-backend",
         ], evidence["transforms"]
 

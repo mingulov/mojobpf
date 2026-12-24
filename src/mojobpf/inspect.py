@@ -61,7 +61,7 @@ New diagnostic codes (all ``error``):
   the named profile.
 * ``MBPF407``: unsupported code or metadata feature (non-plain
   calls, unknown helper IDs, CO-RE-style metadata, or
-  relocation records outside the pinned CO-RE shapes).
+  relocation records other than those of mojobpf.core).
 * ``MBPF701``: malformed SPDX expression.
 * ``MBPF702``: a program source header disagrees with the declared
   source grant.
@@ -1527,7 +1527,9 @@ def _inspect_parsed(path: str, elf: Elf,
 
     maps_present = any(s.name == ".maps" for s in elf.sections)
     btf_present = any(s.name == ".BTF" for s in elf.sections)
-    if maps_present != btf_present:
+    # Relocated fields need BTF, too, with or without a map.
+    fields_present = any(s.name == ".BTF.ext" for s in elf.sections)
+    if btf_present != (maps_present or fields_present):
         structural.append(
             _object_finding(
                 "MBPF405",
@@ -1598,35 +1600,42 @@ def _inspect_parsed(path: str, elf: Elf,
                         )
                     )
                 else:
-                    want_lane_a = sorted(CORE_RELO_SHAPES, key=repr)
-                    want_parsed = sorted(
-                        CORE_RELO_SHAPES_PARSED, key=repr
-                    )
-                    got = sorted(shapes, key=repr)
-                    if got != want_lane_a and got != want_parsed:
+                    code = {
+                        section.name: section_bytes(elf, section)
+                        for section in executable
+                    }
+                    refusals = [
+                        problem for shape in shapes
+                        if (problem := _core_shape_refusal(shape, code))
+                    ]
+                    for problem in refusals:
                         unsupported.append(
                             _object_finding(
                                 "MBPF407",
-                                _core_shape_refusal(shapes),
+                                problem,
                                 "section:.BTF.ext",
-                                "emit only the pinned task_struct.pid "
-                                "byte-offset read and task_struct.scx "
-                                "existence check; wider relocations "
-                                "need a reviewed route",
+                                "use only the operations of mojobpf.core",
                             )
                         )
-                    else:
-                        offsets = (
-                            "96; task_struct.scx 0:4 kind 2 at 112"
-                            if got == want_lane_a
-                            else "64; task_struct.scx 0:4 kind 2 at 80"
+                    if not shapes:
+                        unsupported.append(
+                            _object_finding(
+                                "MBPF407",
+                                ".BTF.ext holds no CO-RE relocation",
+                                "section:.BTF.ext",
+                                "rebuild the object with mojobpf build",
+                            )
                         )
+                    elif not refusals:
                         observations.append(
                             Observation(
                                 None,
-                                ".BTF.ext carries the 2 pinned CO-RE "
-                                "relocations (task_struct.pid 0:1 "
-                                "kind 0 at " + offsets + ")",
+                                ".BTF.ext holds %d CO-RE relocations: %s"
+                                % (len(shapes), ", ".join(
+                                    "%s.%s at %d" % (name, member, offset)
+                                    for _, name, member, _, _, offset
+                                    in shapes
+                                )),
                             )
                         )
         else:
@@ -2064,26 +2073,12 @@ def _parse_btf_map_attrs(blob: bytes, path: str) -> dict[str, dict]:
     return found
 
 
-# The only admitted CO-RE relocation shapes, as (section, type,
-# member, kind, accessor, insn_off): the pinned
-# ``task_struct.pid`` byte-offset read at instruction offset 96
-# plus the pinned ``task_struct.scx`` existence check at
-# instruction offset 112. Any other ``.BTF.ext`` content is
-# refused.
-CORE_RELO_SHAPES = (
-    ("xdp", "task_struct", "pid", 0, "0:1", 96),
-    ("xdp", "task_struct", "scx", 2, "0:4", 112),
-)
-# The parsed-route relocation layout: the same two reviewed
-# records (pid byte-offset read, scx existence check) at the
-# parsed instruction offsets. The parsed lowering folds the
-# key slot into one store where Lane-A spells three slot
-# instructions, so both records sit 32 bytes earlier. The
-# inspection gate accepts exactly one reviewed layout or the
-# other; per-route byte exactness lives in the pipeline pins.
-CORE_RELO_SHAPES_PARSED = (
-    ("xdp", "task_struct", "pid", 0, "0:1", 64),
-    ("xdp", "task_struct", "scx", 2, "0:4", 80),
+# The CO-RE relocations of mojobpf.core, as (type, member, kind, accessor):
+# the byte offset of ``task_struct.pid`` and whether ``task_struct.scx``
+# exists.
+CORE_FIELDS = (
+    ("task_struct", "pid", 0, "0:1"),
+    ("task_struct", "scx", 2, "0:4"),
 )
 
 
@@ -2095,8 +2090,7 @@ def _core_relo_shapes(btf_blob: bytes, ext_blob: bytes, path: str
     Returns one (section, type, member, kind, accessor,
     insn_off) tuple per relocation record across every info
     section in the core blob; ``member`` is None when the
-    accessor does not select a single struct member (such
-    shapes never match the pinned set), and ``insn_off`` is
+    accessor does not select a single struct member, and ``insn_off`` is
     the relocated instruction byte offset. Raises
     :class:`ElfError` (``MBPF402``) on malformed
     bytes: a bad ``.BTF.ext`` header, overrunning tables, an
@@ -2209,33 +2203,30 @@ def _core_relo_shapes(btf_blob: bytes, ext_blob: bytes, path: str
 
 
 def _core_shape_refusal(
-    shapes: list[tuple[str, str, str | None, int, str, int]],
-) -> str:
-    """Explain why parsed relocation shapes miss the pinned set."""
-    pinned = (
-        "the pinned task_struct.pid 0:1 kind-0 read plus the "
-        "pinned task_struct.scx 0:4 kind-2 check, at insn "
-        "offsets 96/112 (Lane-A) or 64/80 (parsed)"
+    shape: tuple[str, str, str | None, int, str, int],
+    code: dict[str, bytes],
+) -> str | None:
+    """Why a relocation is not one of ``mojobpf.core``, or ``None``."""
+    section, name, member, kind, access, offset = shape
+    what = "CO-RE relocation (%s %s.%s kind %d access %s at offset %d)" % (
+        section, name, member or "?", kind, access, offset
     )
-    if not shapes:
-        return (
-            ".BTF.ext carries no CO-RE relocation records, "
-            "expected exactly " + pinned
+    if (name, member, kind, access) not in CORE_FIELDS:
+        return "%s is not one of: %s" % (
+            what, ", ".join(
+                "%s.%s kind %d access %s" % field for field in CORE_FIELDS
+            ),
         )
-    for section, name, member, kind, access, insn_off in shapes:
-        key = (section, name, member, kind, access, insn_off)
-        if key not in CORE_RELO_SHAPES and key not in CORE_RELO_SHAPES_PARSED:
-            return (
-                ".BTF.ext relocation (%s %s.%s kind %d access %s "
-                "at insn offset %d) is outside the pinned set, "
-                "expected exactly %s"
-                % (section, name, member or "?", kind, access,
-                   insn_off, pinned)
-            )
-    return (
-        ".BTF.ext carries %d CO-RE relocation records, expected "
-        "exactly %s" % (len(shapes), pinned)
-    )
+    body = code.get(section, b"")
+    if offset % 8 or offset >= len(body):
+        return "%s is not at an instruction" % what
+    # libbpf changes the immediate of an ALU operation, the offset of a
+    # memory access, or a 64-bit constant.
+    opcode = body[offset]
+    if not (opcode & 0x0F in (0x04, 0x07) or opcode & 0x07 in (1, 2, 3)
+            or opcode == 0x18):
+        return "%s is at an instruction that cannot hold it" % what
+    return None
 
 
 def object_map_specs(path: str) -> tuple[tuple[str, int, int], ...]:

@@ -11,7 +11,7 @@ uprobe, plus 9/26 in -net, plus 131/132/133 in
 (reconciled in the leaf packet, review-verified).
 This suite pins the opcode, the encoding shape, and
 the representative emission (map route calls [1, 2],
-core route calls [1]) on production parsed-route
+core route calls [1]) on production
 builds. Register ABI roles are carried from
 F-ISA/registers/v3, not re-pinned.
 

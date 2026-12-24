@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""The route a build reports, and a lowering that cannot run.
+"""Warnings of the lowering, and a lowering that cannot run.
 
-The service's answer must name the route it took, and the driver records
-it. A missing or failing ``mojobpf-lower`` refuses the build. The lowering
+A missing or failing ``mojobpf-lower`` refuses the build. The lowering
 and the LLVM verifier are stubs here; no toolchain is needed.
 
 Runnable under pytest. Standard library only.
@@ -28,7 +27,7 @@ from mojobpf import build as build_module  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# Driver response contract: success must name its route.
+# What the driver takes from the service.
 # ---------------------------------------------------------------------------
 
 def _staged_output(root):
@@ -47,99 +46,24 @@ def _interpret(response, root):
     return result, diagnostics
 
 
-def test_response_without_route_rejected():
-    root = tempfile.mkdtemp(prefix="route-missing-")
-    staged = _staged_output(root)
-    result, diagnostics = _interpret({
-        "schema_version": 1,
-        "ok": True,
-        "outputs": {"adapted_ir": staged},
-        "diagnostics": [],
-    }, root)
-    assert result is None
-    assert [item.code for item in diagnostics] == ["MBPF212"]
-    assert "route" in diagnostics[0].explanation
-
-
-def test_response_with_unknown_route_rejected():
-    root = tempfile.mkdtemp(prefix="route-unknown-")
-    staged = _staged_output(root)
-    result, diagnostics = _interpret({
-        "schema_version": 1,
-        "ok": True,
-        "outputs": {"adapted_ir": staged, "route": "side-channel"},
-        "diagnostics": [],
-    }, root)
-    assert result is None
-    assert [item.code for item in diagnostics] == ["MBPF212"]
-
-
-def test_response_general_route_accepted():
-    root = tempfile.mkdtemp(prefix="route-general-")
-    staged = _staged_output(root)
-    result, diagnostics = _interpret({
-        "schema_version": 1,
-        "ok": True,
-        "outputs": {"adapted_ir": staged, "route": "general"},
-        "diagnostics": [],
-    }, root)
-    assert result == (staged, "general"), diagnostics
-    assert diagnostics == []
-
-
-def test_response_parsed_route_accepted():
-    root = tempfile.mkdtemp(prefix="route-parsed-")
-    staged = _staged_output(root)
-    result, diagnostics = _interpret({
-        "schema_version": 1,
-        "ok": True,
-        "outputs": {"adapted_ir": staged, "route": "parsed"},
-        "diagnostics": [],
-    }, root)
-    assert result == (staged, "parsed"), diagnostics
-    assert diagnostics == []
-
-
-def test_transforms_for_mixed_routes_sorted():
-    assert build_module._transforms_for_routes(
-        ("parsed", "general", "parsed")
-    ) == (
-        "mojo-frontend",
-        "ir-adapter(general)",
-        "ir-adapter(parsed)",
-        "llc-backend",
-    )
-
-
-def test_transforms_for_unknown_route_refuses():
-    try:
-        build_module._transforms_for_routes(("side-channel",))
-    except ValueError as exc:
-        assert "side-channel" in str(exc)
-    else:
-        raise AssertionError("unknown route must refuse")
-
-
 def test_driver_propagates_success_warnings():
-    # The driver contract already forwards non-error diagnostics
-    # on success; the MBPF220 warning survives the boundary.
     root = tempfile.mkdtemp(prefix="route-warn-")
     staged = _staged_output(root)
     result, diagnostics = _interpret({
         "schema_version": 1,
         "ok": True,
-        "outputs": {"adapted_ir": staged, "route": "parsed"},
+        "outputs": {"adapted_ir": staged},
         "diagnostics": [{
-            "code": "MBPF220",
+            "code": "MBPF340",
             "stage": "adapter.transform",
             "severity": "warning",
-            "explanation": "parsed lowering left 2 properties unproved",
+            "explanation": "a lookup has no null check",
             "location": os.path.join(root, "input.ll"),
-            "remedy": "review the unproved properties",
+            "remedy": "test the result",
         }],
     }, root)
-    assert result == (staged, "parsed"), diagnostics
-    assert [item.code for item in diagnostics] == ["MBPF220"]
+    assert result == staged, diagnostics
+    assert [item.code for item in diagnostics] == ["MBPF340"]
     assert diagnostics[0].severity == "warning"
 
 
