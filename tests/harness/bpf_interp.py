@@ -68,7 +68,12 @@ class Execution:
 class Machine:
     """One loaded object: its code, its maps and their contents."""
 
-    def __init__(self, path, section="xdp"):
+    def __init__(self, path, section="xdp", forget_operands=False):
+        """With ``forget_operands``, the stack bytes that a map operation
+        took as key or value count as never written after it. The copies for
+        two operations may have the same place on the stack, so this finds a
+        copy that keeps bytes of the one before."""
+        self.forget_operands = forget_operands
         program = read_program(Path(path).read_bytes(), str(path), section)
         self.code, self.calls = program.code, program.calls
         self.map_loads = program.map_loads
@@ -158,6 +163,21 @@ class Machine:
             raise Fault("helper %d is not modelled" % number)
         if not MAPS <= self._set(r, 1) < MAPS + len(self.names):
             raise Fault("helper %d without a map in r1" % number)
+        result = self._map_operation(number, r)
+        if self.forget_operands:
+            _, key_size, value_size, _ = self.facts[self.names[r[1] - MAPS]]
+            self._forget(r[2], key_size)
+            if number == 2:
+                self._forget(r[3], value_size)
+        return result
+
+    def _forget(self, address, size):
+        memory, at = self._region(address, size)
+        for _, stack, written in self.now.frames:
+            if memory is stack:
+                written[at:at + size] = bytes(size)
+
+    def _map_operation(self, number, r):
         name = self.names[r[1] - MAPS]
         kind, key_size, value_size, entries = self.facts[name]
         key, table = self._read(self._set(r, 2), key_size), self.maps[name]

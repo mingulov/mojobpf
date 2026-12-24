@@ -754,6 +754,102 @@ attributes #1 = { noinline }""", request=spec(subprograms=True))
     assert got == {words(7, 0): words(0, 3, 0, 0)}
 
 
+FILL = "store { i64, i64 } { i64 -1, i64 -1 }, ptr"
+
+
+def test_copies_of_structs_share_the_stack(tmp_path):
+    # 30 pairs of 24 bytes. What a copy leaves unset is zero, and not what
+    # the copy before it had in the same place.
+    symbol = FLOW_UPDATE + "0"
+    body = "".join(f"""\
+  %k{i} = alloca {{ i32, i32 }}
+  %s{i} = alloca {{ i64, i64 }}
+""" for i in range(30)) + "".join(f"""\
+  {FILL if i % 2 else "store i64 9, ptr"} %s{i}
+  store i32 {i}, ptr %k{i}
+  %u{i} = call i64 @{symbol}(ptr %k{i}, ptr %s{i}, i64 0)
+""" for i in range(30)) + "  ret i32 2"
+    _, built = accepted(tmp_path, module(
+        body, declarations=FLOW.replace(FLOW_UPDATE, symbol)
+    ))
+    machine = Machine(built, forget_operands=True)
+    machine.run(bytes(64))
+    assert {
+        key: bytes(machine.values[at]) for key, at in machine.maps["f"].items()
+    } == {
+        words(i, 0): b"\xff" * 16 if i % 2 else words(9, 0, 0, 0)
+        for i in range(30)
+    }
+
+
+# The second operation in each round may not get the place of %s.
+IN_A_LOOP = f"""\
+  store i64 3, ptr %k3
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %loop ]
+BODY  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  {FILL} %s3
+  %v = call i64 @{FLOW_UPDATE}(ptr %k3, ptr %s3, i64 0)
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 3
+  br i1 %more, label %loop, label %done
+done:
+  ret i32 2"""
+
+
+@pytest.mark.parametrize("body,expected", [
+    (f"""\
+  store i64 1, ptr %k
+  store i64 5, ptr %s
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  %v = call i64 @{FLOW_UPDATE}(ptr %k2, ptr %s2, i64 0)
+  %old = load i64, ptr %s
+  store i64 %old, ptr %s3
+  %w = call i64 @{FLOW_UPDATE}(ptr %k3, ptr %s3, i64 0)
+  ret i32 2""", {words(1, 0): words(5, 0, 0, 0),
+                 words(0, 0): words(5, 0, 0, 0)}),
+    (f"""\
+  store i64 1, ptr %k
+  store i64 5, ptr %s
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  %v = call i64 @{FLOW_UPDATE}(ptr %k2, ptr %s2, i64 0)
+  %w = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  ret i32 2""", {words(1, 0): words(5, 0, 0, 0),
+                 words(0, 0): b"\xff" * 16}),
+    (f"""\
+  store i64 1, ptr %k
+  store i64 5, ptr %s
+  %v = call i64 @{FLOW_UPDATE}(ptr %k2, ptr %s2, i64 0)
+  br label %next
+next:
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  ret i32 2""", {words(1, 0): words(5, 0, 0, 0),
+                 words(0, 0): b"\xff" * 16}),
+    (IN_A_LOOP.replace("BODY", """\
+  %q = getelementptr i32, ptr %s, i64 %i
+  store i32 7, ptr %q
+"""), {words(0, 0): words(7, 7, 7, 0), words(3, 0): b"\xff" * 16}),
+    (IN_A_LOOP.replace("BODY", """\
+  %old = load i64, ptr %s
+  %new = add i64 %old, 1
+  store i64 %new, ptr %s
+"""), {words(0, 0): words(3, 0, 0, 0), words(3, 0): b"\xff" * 16}),
+], ids=["read-later", "used-twice", "set-in-another-block", "one-per-round",
+        "counted-in-each-round"])
+def test_a_struct_that_is_needed_later_keeps_its_place(
+        tmp_path, body, expected):
+    assert flows_after(tmp_path, f"""\
+  %k = alloca {{ i32, i32 }}
+  %k2 = alloca {{ i32, i32 }}
+  %k3 = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  %s2 = alloca {{ i64, i64 }}
+  %s3 = alloca {{ i64, i64 }}
+  {FILL} %s2
+""" + body) == expected
+
+
 def test_what_a_struct_or_an_atomic_add_gets_is_frozen(tmp_path):
     # Each field by itself: in the struct, in one it is copied from, and in a
     # function that is not inlined.

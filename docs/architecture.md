@@ -113,7 +113,10 @@ names, map names, helper counts, loops and arithmetic are free:
    are not tracked, so a program can still learn an address bit by bit.
 6. Allocations have constant sizes and the frame fits 512 bytes. All
    stack slots are placed by LLVM. A local array starts as zeros, except
-   where the compiler can show that the program writes it first.
+   where the compiler can show that the program writes it first. The copy
+   of a struct for a map operation starts as zeros too, and lives only from
+   its first write to the call, so LLVM can give several copies one place
+   (`compiler/tests/test_general_lowering.py::test_copies_of_structs_share_the_stack`).
 
 After these checks, LLVM's full-unroll pass unrolls short loops with a
 constant number of rounds, because Linux 7.4 refuses some loops over
