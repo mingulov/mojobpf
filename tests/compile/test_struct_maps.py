@@ -724,6 +724,72 @@ return Int32(cells[i])
     compare(path, model, ("hits",))
 
 
+def test_copies_of_arrays_take_no_stack_for_their_elements(tmp_path):
+    path = built(tmp_path, program(
+        """
+from mojobpf.maps import FixedArray
+
+
+@fieldwise_init
+struct Row(TrivialRegisterPassable):
+    var number: UInt64
+    var cells: FixedArray[UInt8, 64]
+
+
+comptime rows = HashMap["rows", UInt32, Row, 4]
+comptime plain = HashMap["plain", UInt32, FixedArray[UInt8, 64], 4]
+""",
+        GUARD.format(need=34) + """\
+var cells = FixedArray[UInt8, 64](fill=3)
+var found = plain.lookup(1)
+if found:
+    cells = found[]
+cells[load_u8(data, 0) & 63] += 1
+_ = plain.update(1, cells)
+_ = rows.update(2, Row(4, cells))
+return Int32(cells[load_u8(data, 1) & 63])
+""",
+    ))
+    cells = [3] * 64
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        cells[packet[0] & 63] = cells[packet[0] & 63] + 1 & 255
+        state["plain"][1] = number("64B", *cells)
+        state["rows"][2] = number("Q64B", 4, *cells)
+        return cells[packet[1] & 63]
+
+    compare(path, model, ("plain", "rows"))
+
+
+@pytest.mark.parametrize("kind", [
+    "Int", "UInt64", "UInt32", "UInt16", "UInt8", "Int32",
+])
+def test_index_of_any_integer_type(tmp_path, kind):
+    path = built(tmp_path, program(
+        HISTOGRAM % ("UInt64", 16),
+        GUARD.format(need=34) + f"""\
+var value = sizes.lookup(0)
+var i = {kind}(load_u8(data, 0))
+if value and i < 16:
+    value[].cells[i] += 1
+return 2
+""",
+    ))
+    cells = [0] * 16
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        if packet[0] < 16:
+            cells[packet[0]] += 1
+        return PASS
+
+    machine = compare(path, model, ())
+    assert machine.read_map("sizes")[0] == number("17Q", 0, *cells)
+
+
 def test_documented_histogram(tmp_path):
     text = (ROOT / "docs" / "sdk.md").read_text()
     section = text.split("### Arrays in keys and values", 1)[1]
@@ -735,7 +801,8 @@ def test_documented_histogram(tmp_path):
     def model(state, packet):
         nonlocal packets_seen
         packets_seen += 1
-        cells[min(len(packet) // 100, 15)] += 1
+        if len(packet) < 1600:
+            cells[len(packet) // 100] += 1
         return PASS
 
     machine = compare(path, model, ())
@@ -939,6 +1006,12 @@ REFUSED = {
         "var h = m.lookup(1)\nif h:\n    h[].b[1] += 1\n",
         "MBPF305", "h[].b[1] += 1", ("array",), "FixedArray",
     ),
+    "large-array-set-as-a-whole": (
+        types("a: FixedArray[UInt64, 100]") + VALUED,
+        "var h = m.lookup(1)\nif h:\n"
+        "    h[] = Flawed(FixedArray[UInt64, 100](fill=0))\n",
+        "MBPF305", "", ("array",), "in a loop to set or copy",
+    ),
     "float-key": (
         'comptime m = HashMap["m", Float32, UInt64, 4]',
         "_ = m.delete(1.5)\n",
@@ -1034,6 +1107,22 @@ def make(frame: XdpCtx) -> Flawed:
         ("'m'", "520 bytes"), "512",
     ),
 }
+
+
+def test_array_given_to_a_function_that_is_not_inlined(tmp_path):
+    source = program(FLOW + """
+
+@no_inline
+def total(cells: FixedArray[UInt32, 4]) -> UInt32:
+    return cells[0] + cells[3]
+
+
+comptime m = HashMap["m", UInt32, UInt32, 4]
+""", "_ = m.update(1, total(FixedArray[UInt32, 4](fill=2)))\n" + END)
+    check_refusal(
+        tmp_path, source, "MBPF305", "", ("array",), "remove its @no_inline",
+        profile="linux-bpfel-v3-subprog",
+    )
 
 
 @pytest.mark.parametrize("case", sorted(REFUSED))

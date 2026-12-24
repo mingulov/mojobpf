@@ -1110,6 +1110,35 @@ def test_refused_program_names_code_line_and_remedy(tmp_path, case):
     )
 
 
+def test_minimum_of_a_negative_number_compared_in_a_loop(tmp_path):
+    # As near as Mojo comes to a fault in llc 22.1.8 that is described in
+    # compiler/tests/test_general_lowering.py::test_minimum_compared_in_a_loop.
+    path = built(tmp_path, program(HITS, GUARD.format(need=34) + """\
+var low = min(Int(load_u8(data, 0)) - 128, 8)
+var high = max(Int(load_u8(data, 1)) - 128, 0)
+var count: UInt64 = 0
+for i in range(60):
+    if UInt64(low) <= UInt64(i):
+        count += 1
+    if UInt64(high) > UInt64(i):
+        count += 100
+_ = hits.update(1, count)
+return 2
+"""))
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        low = min(packet[0] - 128, 8) & (1 << 64) - 1
+        high = max(packet[1] - 128, 0)
+        state["hits"][1] = sum(
+            (low <= i) + 100 * (high > i) for i in range(60)
+        )
+        return PASS
+
+    compare(path, model, ("hits",))
+
+
 # --- kernel addresses ---------------------------------------------------
 
 FRAME = "var f = XdpCtx.from_ctx(ctx)\n"

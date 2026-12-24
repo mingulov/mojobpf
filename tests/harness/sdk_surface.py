@@ -392,8 +392,8 @@ SDK_SIGNATURES = {
             "Int]( Sized, TrivialRegisterPassable, _Array ):"
         ),
         "FixedArray.__getitem__": (
-            "@inline(.always) def __getitem__(ref self, index: Int) "
-            "-> ref[self] Self.T:"
+            "@inline(.always) def __getitem__[I: Indexer](ref self, "
+            "index: I) -> ref[self] Self.T:"
         ),
         "FixedArray.__init__": (
             "@inline(.always) def __init__(out self, *, fill: "
