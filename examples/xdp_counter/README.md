@@ -19,14 +19,14 @@ glibc 2.34 or later. Allow about 6 GiB of free disk space for the first
 build. Pixi downloads the compiler and build tools.
 
 ```sh
-git clone --depth 1 --branch v1.0.3 https://github.com/mingulov/mojobpf.git
+git clone --depth 1 --branch v1.1.0 https://github.com/mingulov/mojobpf.git
 cd mojobpf
 sh quickstart/counter
 ```
 
 Look for `ELF inspection OK` and `helper IDs observed: 1, 2`. These are
 the map lookup and update helpers. The object is `out/xdp_counter.bpf.o`.
-You can stop here or [edit the counter and rebuild](../../README.md#try-the-xdp-counter).
+You can stop here.
 See [build troubleshooting](../../docs/install.md#portable-source-build) if needed.
 
 ## 2. Open the object with libbpf-mojo
@@ -54,7 +54,7 @@ No packets have been counted. The demo ends here.
 ## How the counter works
 
 The kernel verifier checks memory access before an eBPF program can run.
-MojoBPF supports a [small subset of Mojo](../../docs/supported-subset.md)
+MojoBPF supports a [subset of Mojo](../../docs/supported-subset.md)
 that can run without the Mojo runtime.
 
 `counter.mojo` is a Mojo-authored XDP program that counts
@@ -71,7 +71,7 @@ for behavior-change proofs.
 
 ## Build
 
-The rest of this page covers the older wheel workflow and manual builds.
+The rest of this page covers the build with the installed wheel.
 You can skip it if you used the source demo above.
 
 From the source root, follow the [installation steps](../../docs/install.md#build-the-bundled-counter)
@@ -100,12 +100,6 @@ attaches to an interface. The compiler does not depend on the bridge.
 On x86-64-v2 Linux with glibc 2.38+, libelf, zlib and the same Mojo 1.2.0
 environment, download `libbpf-mojo-0.2.2.tar.gz` from that release to
 the source root. The following digest is the one in its `SHA256SUMS.txt`.
-
-The original 1.0.2 tag and release source archive don't include the
-reader. If you're using either, run `mkdir -p examples/xdp_counter/host`
-from the source root, then save the linked consumer as
-`examples/xdp_counter/host/inspect_counter.mojo`. It's a host program,
-not another XDP entry point.
 
 ```bash
 set -euo pipefail
@@ -137,51 +131,5 @@ nonempty XDP program.
 
 ## Scope
 
-This program counts invocations unconditionally: its action is a
-constant pass and it never inspects packet bytes. It stays as
-subset documentation for the single-entry map shape (one address
-reinterpretation, one read-modify-write pair, no cross-call packet
-values). The packet workload whole — content action plus both
-counters in one program — is the `packet_counter` example,
-admitted under the combined count vector; partial combined forms
-that match neither vector stay refused with named diagnostics
-under `tests/compile/counter_*_attempt.mojo`. Content actions
-without a map are demonstrated by the `packet_classifier` example
-instead. The kernel suite runs this counter over that example's
-shared packet corpus (`examples/packet_classifier/corpus/`) with
-per-invocation map reads and a nonzero userspace initialization,
-so every accumulated value is checked exactly.
-
-## Appendix: equivalent manual pipeline (checkout only)
-
-The same object through the manual stages, for checkout
-residents who want to see every step. Prefer the `mojobpf`
-route above; it passes the identical flags.
-
-From the repository root, with the project Mojo environment active so
-that `mojo` resolves:
-
-```bash
-mkdir -p out
-mojo build --emit llvm \
-    --target-cpu znver4 \
-    --target-features +adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,+avx512dq,+avx512f,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vl,+avx512vnni,+avx512vpopcntdq,+bmi,+bmi2,+clflushopt,+clwb,+clzero,+crc32,+cx16,+cx8,+f16c,+fma,+fsgsbase,+fxsr,+gfni,+invpcid,+lzcnt,+mmx,+movbe,+mwaitx,+pclmul,+pku,+popcnt,+prfchw,+rdpid,+rdpru,+rdrnd,+rdseed,+sahf,+sha,+shstk,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+sse4a,+ssse3,+vaes,+vpclmulqdq,+wbnoinvd,+x87,+xsave,+xsavec,+xsaveopt,+xsaves \
-    -I src/mojobpf/resources/sdk \
-    -o out/counter.ll examples/xdp_counter/counter.mojo
-python3 src/mojobpf/resources/adapter/mojo_ir_adapter.py --input out/counter.ll \
-    --output out/counter.bpf.ll
-llc -mtriple=bpfel -mcpu=v3 -filetype=obj out/counter.bpf.ll \
-    -o out/counter.bpf.o
-```
-
-The `--target-cpu`/`--target-features` pair pins the frontend to
-the frozen producer shape the exact-match adapter expects (the
-same flags the `mojobpf build` route passes); without it the
-frontend emits the build machine's CPU and the adapter refuses
-the IR.
-
-The adapter retargets module metadata, lowers the two helper
-pseudo-calls to their standard BPF helper-call encoding, and appends
-the standard map declaration with map BTF; every other body
-instruction in the adapted IR is byte-identical to the frontend
-output. The resulting object loads with unmodified libbpf/bpftool.
+This program only counts. It does not read packet bytes. To count by
+protocol, see the [protocol counter](../protocol_counter/README.md).

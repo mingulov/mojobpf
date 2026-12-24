@@ -8,40 +8,35 @@ the compilers.** You can try the Python decoder immediately. To build
 an object, you also need the matching source tree and external tools.
 Neither path loads a program or needs root.
 
-For **[1.0.3 Beta](https://github.com/mingulov/mojobpf/tree/v1.0.3)**,
-start with the [portable source build](#portable-source-build).
-From the root of that tag, run `sh quickstart/counter`. Pixi supplies
-Python and the compilers for this example. The wheel instructions below
-use the published 1.0.2 packages.
+To build an example without installing anything, use the
+[portable source build](#portable-source-build). The sections below install
+the wheel of a release.
 
 ## Obtain
 
-Use the [v1.0.2 GitHub Release](https://github.com/mingulov/mojobpf/releases/tag/v1.0.2).
-Download `mojobpf-1.0.2-py3-none-any.whl` and `SHA256SUMS`. For a
-build, also download `mojobpf-1.0.2.tar.gz` or use the matching Git tag:
+From the [v1.1.0 GitHub Release](https://github.com/mingulov/mojobpf/releases/tag/v1.1.0),
+download `mojobpf-1.1.0-py3-none-any.whl` and `SHA256SUMS`. For a build,
+also download `mojobpf-1.1.0.tar.gz` or use the Git tag:
 
 ```bash
-git clone --branch v1.0.2 --depth 1 https://github.com/mingulov/mojobpf.git
+git clone --branch v1.1.0 --depth 1 https://github.com/mingulov/mojobpf.git
 ```
 
 ## Install
 
-On x86-64 Linux, use Python 3.11 or later with `venv` and `pip`.
-From the directory containing the downloaded wheel and `SHA256SUMS`,
-verify the wheel and install it offline:
+On x86-64 Linux, use Python 3.11 or later with `venv` and `pip`. From the
+directory with the downloaded wheel and `SHA256SUMS`, check the wheel and
+install it offline:
 
 ```bash
 python3 -m venv build/install-env
 source build/install-env/bin/activate
-wheel=mojobpf-1.0.2-py3-none-any.whl
-awk -v name="$wheel" '$2 == "dist/" name {print $1 "  " name}' SHA256SUMS | sha256sum -c - &&
-    python3 -m pip install --no-index "$wheel" &&
+sha256sum --ignore-missing -c SHA256SUMS &&
+    python3 -m pip install --no-index mojobpf-1.1.0-py3-none-any.whl &&
     mojobpf --version
 ```
 
-Expect `mojobpf 1.0.2 (sdk 1.8)`. The release manifest uses paths
-relative to the build tree (`dist/` for the wheel), so the command
-checks just that row against the file in the current directory.
+Expect `mojobpf 1.1.0 (sdk 1.10)`.
 
 ### Try the decoder without a compiler
 
@@ -71,7 +66,7 @@ command needs access to the build backend. The rest run offline:
 ```bash
 python3 -m venv build/install-env
 source build/install-env/bin/activate
-python3 -m pip install "setuptools==80.10.2"
+python3 -m pip install "setuptools==84.2.1"
 python3 -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
 python3 -m pip install --no-index dist/mojobpf-*-py3-none-any.whl
 ```
@@ -98,7 +93,7 @@ maintainer's key in `docs/allowed_signers` has the fingerprint
 ```bash
 set -euo pipefail
 repo=mingulov/mojobpf
-tag=v1.0.3
+tag=v1.1.0
 git fetch "https://github.com/$repo.git" "refs/tags/$tag:refs/tags/$tag"
 git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "$tag"
 commit=$(git rev-parse "$tag^{commit}")
@@ -108,20 +103,15 @@ gh attestation verify "$files/SHA256SUMS" --repo "$repo" \
     --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref "refs/tags/$tag" --source-digest "$commit" \
     --deny-self-hosted-runners
-(cd "$files" && sed 's#  .*/#  #' SHA256SUMS | sha256sum --strict --check)
+(cd "$files" && sha256sum --strict --check SHA256SUMS)
 ```
 
 The tag names the commit, the attestation says that the release workflow
 made `SHA256SUMS` from that commit, and `SHA256SUMS` covers every other
-file. The `sed` command drops the directories that the 1.0.2 file lists.
-GitHub's own "Source code" archives are not covered.
+file. GitHub's own "Source code" archives are not covered.
 
-Release 1.0.1 has no `SHA256SUMS`. Verify the attestation of its wheel and
-its `.tar.gz` in the same way. Earlier versions exist only as tags.
-
-This proves where the files come from, not how they behave. Releases
-after 1.0.3 include the kernel test report. Earlier ones include a written
-evidence record.
+This proves where the files come from, not how they behave. A release also
+has the report of its kernel tests.
 
 ## Requirements
 
@@ -169,18 +159,17 @@ compare the paths and versions with `mojobpf doctor` and
 `llc --version`. For a deliberate local build, follow
 [Lockfile for your machine](#lockfile-for-your-machine) below.
 Resolve missing or broken tools (`MBPF103`) first. A missing guest
-runner is fine. The strict check gates Mojo, `llc` and `bpftool`. From
-1.1.0 it also fails when `mojobpf-lower` or `opt` is missing or broken. No
-lock pins these two, so check their version yourself. Both must report
-LLVM 22.1.8:
+runner is fine. The strict check gates Mojo, `llc` and `bpftool`, and it
+fails when `mojobpf-lower` or `opt` is missing or broken. No lock pins these
+two, so check their version yourself. Both must report LLVM 22.1.8:
 
 ```bash
 "$MOJOBPF_LOWER" --version
 "${MOJOBPF_OPT:-$(llvm-config --bindir)/opt}" --version
 ```
 
-From 1.1.0, `mojobpf doctor` lists both with version and hash, and each
-build records them in its evidence.
+`mojobpf doctor` lists both with version and hash, and each build records
+them in its evidence.
 
 Then build and inspect the object:
 
@@ -199,10 +188,8 @@ This checks compilation and object structure.
 
 ### Check it against a kernel
 
-This works from 1.1.0, not with the 1.0.2 wheel that this page installs:
-1.0.2 accepts only the exact tools that a lock file pins. With virtme-ng,
-QEMU and a kernel image that you can read, load the object in a
-disposable virtual machine:
+With virtme-ng, QEMU and a kernel image that you can read, load the object
+in a disposable virtual machine:
 
 ```bash
 mojobpf verify --kernel --object out/xdp_counter.bpf.o
@@ -216,8 +203,8 @@ and separates the optional guest tests.
 
 ## Build the lowering (`mojobpf-lower`)
 
-Parsed-route builds lower Mojo-emitted LLVM IR through the
-`mojobpf-lower` binary. It is not shipped in the wheel: build it
+A build lowers the LLVM IR of the Mojo compiler with the `mojobpf-lower`
+binary. It is not shipped in the wheel: build it
 from the `compiler/` sources carried by the checkout or source
 archive, with the pinned LLVM 22.1.8
 (`compiler/CMakeLists.txt` requires exactly that version):
@@ -392,15 +379,10 @@ intended. Then run this in your project directory:
 mojobpf lock
 ```
 
-This command is new in 1.1.0. With 1.0.2 or 1.0.3, use the script in the
-[1.0.2 version of this page](https://github.com/mingulov/mojobpf/blob/v1.0.2/docs/install.md#lockfile-for-your-machine).
-
 It creates `toolchains.local.lock.json` with the version and hash of
 `mojo`, `llc` and `bpftool`, plus the hashes of the installed adapter.
-A lock from an earlier release has `LLVM (http://llvm.org/):` as the version
-of `llc`. It still works.
-Reuse the file for later builds. After you upgrade a tool on purpose,
-run `mojobpf lock --force`. A local lock does not extend the release's
+Reuse the file for later builds. After you upgrade a tool or MojoBPF on
+purpose, run `mojobpf lock --force`. A local lock does not extend the release's
 support claim. Maintainers refreshing the reviewed pins use the
 [inventory procedure](maintenance.md).
 
@@ -444,13 +426,6 @@ another coherent LLVM 22.1.x install. The release identity checks do not
 change. A successful developer build and clean ELF inspection are not a
 kernel verifier result or a release qualification.
 
-The edit example changes the value increment from one to two, not a
-stack offset. For the emitted one-slot counter instruction layout, the
-loader-free path can distinguish a scalar increment (1–255) from
-pointer arithmetic and requires all other instruction bytes to match
-the reviewed counter. Other instruction layouts still face the normal
-spill/shape checks; this is not support for arbitrary Mojo programs.
-
 | What failed? | What to do |
 |---|---|
 | `pixi` missing | Install Pixi for Linux, reopen the shell if needed, and run `sh quickstart/counter`. |
@@ -462,7 +437,7 @@ spill/shape checks; this is not support for arbitrary Mojo programs.
 | Mojo source error | Fix the reported source location and rerun. Older good artifacts may still exist; require a successful exit before using them. |
 
 If Linux kills `cc1plus` under memory pressure, you can finish the native
-build with one job. In a fresh checkout of `v1.0.3` with the default Pixi
+build with one job. In a fresh checkout of `v1.1.0` with the default Pixi
 environment, run this from the source root after CMake has configured the
 build. The wildcard should match exactly one build directory.
 
