@@ -251,26 +251,49 @@ SERIAL_MODULES = (
     'tests/packaging/test_uprobe_consumer.py',
 )
 
-# Approximate seconds for modules over about 20 s; any other module
-# counts as DEFAULT_SECONDS. These balance shards and start long
-# modules first. They never decide whether a module runs.
+# Approximate seconds on a hosted runner with four jobs, for modules
+# over about 20 s; any other module counts as DEFAULT_SECONDS. These
+# balance shards and start long modules first. They never decide
+# whether a module runs.
 MODULE_SECONDS = {
-    'tests/codegen_cost/test_collect.py': 150,
-    'tests/unit/test_artifact_publication.py': 36,
-    'tests/unit/test_capability_inventory.py': 600,
-    'tests/unit/test_check_build_agreement.py': 60,
-    'tests/unit/test_ci_workflow_contract.py': 70,
-    'tests/unit/test_coverage_ledger.py': 80,
-    'tests/unit/test_guard_screens.py': 185,
-    'tests/unit/test_guard_spawns.py': 185,
-    'tests/unit/test_guest_proc.py': 195,
-    'tests/unit/test_lock_refresh.py': 52,
-    'tests/unit/test_matrix_runner.py': 65,
-    'tests/unit/test_portability_locks.py': 29,
-    'tests/unit/test_qualification_producer.py': 22,
-    'tests/unit/test_target_controller.py': 115,
-    'tests/unit/test_toolchain.py': 28,
-    'tests/unit/test_verify.py': 300,
+    'compiler/tests/test_calls_abi.py': 21,
+    'compiler/tests/test_exit_return.py': 21,
+    'compiler/tests/test_parsed_elf.py': 232,
+    'compiler/tests/test_parsed_lowering.py': 431,
+    'compiler/tests/test_target_model.py': 29,
+    'tests/codegen_cost/test_collect.py': 47,
+    'tests/compile/subset/test_subset_audit.py': 53,
+    'tests/compile/test_build_pipeline.py': 528,
+    'tests/compile/test_diagnostic_catalog.py': 280,
+    'tests/compile/test_example_cli_builds.py': 87,
+    'tests/compile/test_subset_rejection.py': 77,
+    'tests/core/test_core_build.py': 27,
+    'tests/elf/test_artifact_contract.py': 30,
+    'tests/elf/test_elf_sections.py': 26,
+    'tests/elf/test_enum_btf.py': 27,
+    'tests/elf/test_event_struct.py': 26,
+    'tests/elf/test_float_btf.py': 27,
+    'tests/elf/test_fwd_btf.py': 22,
+    'tests/elf/test_generalized_maps.py': 179,
+    'tests/elf/test_layouts.py': 53,
+    'tests/elf/test_map_contract.py': 52,
+    'tests/elf/test_modifier_btf.py': 27,
+    'tests/elf/test_mutations.py': 26,
+    'tests/elf/test_net_struct.py': 45,
+    'tests/ir/test_optimization_invariants.py': 40,
+    'tests/packaging/test_adapter_generation.py': 23,
+    'tests/packaging/test_installed_diagnostics.py': 21,
+    'tests/packaging/test_sdk_compat.py': 66,
+    'tests/unit/test_build_commands.py': 121,
+    'tests/unit/test_ci_workflow_contract.py': 28,
+    'tests/unit/test_frontend_cfg_oracle.py': 29,
+    'tests/unit/test_guard_screens.py': 32,
+    'tests/unit/test_guard_spawns.py': 33,
+    'tests/unit/test_guest_proc.py': 115,
+    'tests/unit/test_matrix_runner.py': 28,
+    'tests/unit/test_native_adapter.py': 71,
+    'tests/unit/test_target_controller.py': 82,
+    'tests/unit/test_verify.py': 41,
 }
 DEFAULT_SECONDS = 5
 
