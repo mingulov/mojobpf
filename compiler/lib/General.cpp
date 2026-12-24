@@ -1474,11 +1474,53 @@ private:
     }
   }
 
+  // The offset of V from the variable that all of V's sources point into.
+  Value *offsetInVariable(Value *V, DenseMap<Value *, Value *> &Known) {
+    if (Value *Offset = Known.lookup(V)) return Offset;
+    auto *I = cast<Instruction>(V);
+    IRBuilder<> B(I);
+    if (auto *Phi = dyn_cast<PHINode>(I)) {
+      auto *Offset = B.CreatePHI(B.getInt64Ty(), Phi->getNumIncomingValues());
+      Known[V] = Offset;
+      for (auto [From, Block] : zip(Phi->incoming_values(), Phi->blocks()))
+        Offset->addIncoming(offsetInVariable(From, Known), Block);
+      return Offset;
+    }
+    Value *Offset;
+    if (auto *S = dyn_cast<SelectInst>(I)) {
+      Value *Yes = offsetInVariable(S->getTrueValue(), Known);
+      Offset = B.CreateSelect(S->getCondition(), Yes, offsetInVariable(S->getFalseValue(), Known));
+    } else {
+      auto *G = cast<GetElementPtrInst>(I);
+      Offset = B.CreateAdd(offsetInVariable(G->getPointerOperand(), Known),
+                           emitGEPOffset(&B, M.getDataLayout(), G));
+    }
+    return Known[V] = Offset;
+  }
+
   // The backend adds with an "or" where the bits of an offset and of an aligned
   // variable's address cannot overlap. The kernel refuses that on an address.
   // An empty template hides what the backend knows about a variable offset; the
   // kernel still sees the register and its bounds.
   void hideStackOffsets(Function &F) {
+    // The same happens to a choice between two elements, "a[5 if c else 3]":
+    // make it the variable plus the chosen offset.
+    SmallVector<Instruction *, 4> Choices;
+    for (Instruction &I : instructions(F))
+      if (isa<PHINode, SelectInst>(I) && I.getType()->isPointerTy()) Choices.push_back(&I);
+    for (Instruction *I : Choices) {
+      SmallVector<const Value *, 4> Objects;
+      getUnderlyingObjects(I, Objects, /*LI=*/nullptr, /*MaxLookup=*/0);
+      auto *A = dyn_cast<AllocaInst>(const_cast<Value *>(Objects[0]));
+      if (!A || Objects.size() != 1) continue;
+      DenseMap<Value *, Value *> Known{{A, ConstantInt::get(M.getContext(), APInt(64, 0))}};
+      Value *Offset = offsetInVariable(I, Known);
+      IRBuilder<> B(I->getParent(), isa<PHINode>(I) ? I->getParent()->getFirstInsertionPt()
+                                                    : I->getIterator());
+      I->replaceAllUsesWith(B.CreatePtrAdd(A, Offset));
+    }
+    for (Instruction *I : Choices)
+      if (I->use_empty()) I->eraseFromParent();
     for (Instruction &I : make_early_inc_range(instructions(F))) {
       auto *G = dyn_cast<GetElementPtrInst>(&I);
       if (!G || G->hasAllConstantIndices()) continue;
