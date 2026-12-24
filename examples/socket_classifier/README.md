@@ -2,7 +2,7 @@
 
 # Socket classifier example
 
-`socket.mojo` is a Mojo-authored socket-filter program. Classic
+`socket.mojo` is a socket-filter program. Classic
 socket filters cannot read the kernel socket-filter context
 (`struct __sk_buff` `data`/`data_end` words) directly — the
 verifier rejects those context offsets for this program type —
@@ -16,10 +16,7 @@ helper into an initialized key slot and returns a verdict:
 
 Short frames take the pass path through the helper status:
 `skb_load_bytes` fails closed on overrun, and the program
-returns `64` on any nonzero status. Short frames are ordinary
-traffic under this rule, so the short-input action passes,
-mirroring the packet classifier's documented short-input
-convention rather than the SDK's fail-closed guard idiom.
+returns `64` on any nonzero status.
 
 ## Build
 

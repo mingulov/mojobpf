@@ -2,7 +2,7 @@
 
 # XDP classifier example
 
-`xdp_pass.mojo` is a Mojo-authored XDP program. It reads the kernel XDP
+`xdp_pass.mojo` is an XDP program. It reads the kernel XDP
 context (packet `data`/`data_end` offsets) and returns an action code:
 
 | input                                   | result              |

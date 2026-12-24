@@ -1,27 +1,18 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
-# Subprogram-call decision example
+# Function call example
 
-`decision.mojo` is a Mojo-authored XDP program that classifies
-packets through one static subprogram call: frames of at least
-15 bytes with bit 0 of byte 14 set return `XDP_DROP` (1),
-everything else returns `XDP_PASS` (2). Frames shorter than 15
-bytes take the pass path through the explicit bounds check. The
-bit test itself lives in the `decide` subprogram, so every
-full-size frame's action is computed through the call: a
-`pkt_drop.bin` frame (byte 14 = `0x01`) returns exactly 1, a
-`pkt_pass.bin` frame (byte 14 = `0x00`) returns exactly 2, and
-the 10-byte `pkt_short.bin` frame returns exactly 2.
+`decision.mojo` is an XDP program whose decision is made in a function that is
+not inlined, so the object holds a real BPF-to-BPF call. It drops a packet of
+at least 15 bytes when bit 0 of byte 14 is set, and passes all others.
 
-`decision_mutated.mojo` is the call-free inverted mutant: the
-same rule with the bit test flipped inline and no call at all,
-so the two full-size fixtures swap their actions (drop returns
-2, pass returns 1). It builds under the base profile and proves
-the suites notice when the call disappears.
+| Fixture | Bytes | Byte 14 | Result |
+|---|---|---|---|
+| `pkt_drop.bin` | 60 | `0x01` | `1` (`XDP_DROP`) |
+| `pkt_pass.bin` | 60 | `0x00` | `2` (`XDP_PASS`) |
+| `pkt_short.bin` | 10 | none | `2` (`XDP_PASS`) |
 
-`mojobpf.toml` declares the decision program under the
-subprogram capability profile (`linux-bpfel-v3-subprog`) with
-no maps: the call shape needs no map or helper vocabulary.
+`decision_mutated.mojo` has no call and the opposite rule; tests use it.
 
 ## Build
 
@@ -38,26 +29,11 @@ mojobpf inspect --object out/subprog_decision.bpf.o \
     --kernel-license "Apache-2.0 WITH LLVM-exception"
 ```
 
-## Call discipline
+## Notes
 
-This profile allows one function that is not inlined, spelled here as
-`@export` and `@no_inline` with the C ABI and the signature
-`(UInt64) -> UInt64`. It cannot access maps. Other profiles refuse the
-call. See the [supported subset](../../docs/supported-subset.md).
+The profile `linux-bpfel-v3-subprog` allows one function that is not inlined,
+marked `@export` and `@no_inline`, with the C ABI. It cannot access maps. Other
+profiles refuse the call. Mark all other functions `@inline(.always)`. See the
+[supported subset](../../docs/supported-subset.md).
 
-## Measured behavior
-
-In a disposable guest on each supported kernel lane, the base
-board is drop/pass/short = 1/2/2 with distinct actions across
-the two full-size fixtures, the rebuilt mutant boards 2/1/2, and
-the entry-first twin matches the base rule — so the callee
-executes and computes an input-dependent result through the
-call. The verifier log of a successful load shows the
-subprogram (`func#0`/`func#1` with the relocated call and
-caller/callee frames). Every load reports `cleanup_ok`, both
-pins are absent afterwards, and the final program/map listing
-carries none of our names. The kernel suite proving this is
-`tests/kernel/test_subprog_calls.py` (eleven tests: fixture
-bytes, base, mutant, second order, stale, verifier log,
-callee null-load, FD lifecycle, provenance, object hashes,
-license).
+The test on real kernels is `tests/kernel/test_subprog_calls.py`.

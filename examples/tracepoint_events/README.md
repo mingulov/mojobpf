@@ -2,42 +2,21 @@
 
 # Tracepoint events example
 
-`emitter.mojo` is a Mojo-authored tracepoint program that emits one
-32-byte event record per `getpid` call from one thread: on every
-`syscalls:sys_enter_getpid` event it compares the low 32 bits of
-the helper-14 word (the TID) against the filter in entry 0 of the
-four-entry array map and returns `0` on a mismatch without
-emitting anything. On a match it takes the next per-run sequence
-number from entry 1, stamps the record (version `1`, size `32`,
-TGID, TID, CPU, sequence, monotonic nanoseconds), initializes
-every byte, and emits it through the ring-buffer map with the
-copy-output helper 130. A zero status increments the
-successful-output count in entry 2; a nonzero status increments
-the failed-output count in entry 3. With entry 0 holding a
-monitored TID and entries 1-3 starting at 0, the producer side
-reconciles attempted = successful + failed. After the producer
-stops and the ring is fully drained, check received = successful
-against the final counters for that run.
+`emitter.mojo` sends one 32-byte event record through a ring buffer for each
+`getpid` call of one thread. It fills the record on the stack and copies it
+into the ring with `bpf_ringbuf_output`.
 
-`check_event_run` counts gaps only **between** received records.
-Sequences `0, 1` look the same whether the producer stopped after
-two successes or a third output failed. For a nonempty contiguous
-prefix starting at zero, `attempted - 1 - report.last_sequence`
-counts the missing tail. Include it in `check_accounting`'s gap
-total. If the third output succeeded but never reached the drain,
-received differs from successful: do not count it as a producer
-failure.
+| Array entry | Holds |
+|---|---|
+| 0 | the thread ID to watch; you set it |
+| 1 | the number of attempts, which is the next sequence number |
+| 2 | the records sent |
+| 3 | the failed outputs, when the ring was full |
 
-`emitter_small.mojo` is the same program against the one-page
-saturation ring (4096 bytes); `emitter.mojo` uses the healthy
-128 KiB ring. `emitter_tgid_mutated.mojo` compares the high 32
-bits (the TGID) instead of the low 32 bits (same shape, emits
-nothing) and exists for behavior-change proofs.
-`emitter_v2_mutated.mojo` stamps version `2` on every record
-(same shape, undecodable) and exists for decoder-liveness proofs.
-`mojobpf.toml` declares the healthy shape (four-entry array plus
-the 128 KiB ring); `mojobpf-small.toml` declares the saturation
-shape (four-entry array plus the one-page ring).
+`emitter_small.mojo` with `mojobpf-small.toml` is the same program with a ring
+of one page, 4096 bytes, to see what happens when it is full.
+`emitter_tgid_mutated.mojo` compares the process ID instead of the thread ID,
+and `emitter_v2_mutated.mojo` writes another version number; tests use them.
 
 ## Build
 
@@ -53,33 +32,18 @@ mojobpf inspect --object out/tracepoint_events.bpf.o \
     --kernel-license "Apache-2.0 WITH LLVM-exception"
 ```
 
-## Scope
+## Lost records
 
-The filter uses the low 32 bits of the helper-14 word only; both
-sides observe the initial PID namespace, where the helper result
-and `gettid()` agree. The program reads no tracepoint context
-payload fields, and it attaches only to
-`syscalls:sys_enter_getpid`. This example publishes through the
-copy-output helper only; explicit reservations (reserve, submit,
-discard) are supported under the reservation capability profile
-— see the `ringbuf_reserve` example.
+A lost record leaves a gap in the sequence numbers. `check_event_run` counts
+gaps only between received records: if the last attempts failed, there is no
+gap to see. The number of missing records at the end is
+`attempted - 1 - report.last_sequence`; add it to the gaps that you give to
+`check_accounting`. When the consumer has read everything, the records
+received equal entry 2.
 
-## Measured behavior
+The process and thread IDs are those of the first PID namespace, so in a
+container they differ from what `gettid()` returns.
 
-In a disposable guest on each supported kernel lane, the producer
-side reconciles attempted = successful + failed and the drained
-records reconcile received = successful on every run: a healthy
-consumer drains the full workload with zero loss and contiguous
-sequences; a stopped consumer on the one-page ring observes
-nonzero explicit loss with the drained records forming the exact
-successful prefix; SIGKILLing the consumer between completed drain
-batches loses no kernel records, and the restarted consumer resumes
-with 2500 contiguous records, failed=0, at byte offset 80000; a TGID
-mutant emits
-nothing while the reloaded base still emits exactly; version-2
-records are produced but rejected by the decoder; and an
-independent C control producer validates the observer. The kernel
-suite proving this is `tests/kernel/test_tracepoint_events.py`
-(six tests: control, healthy, saturation, crash, mutant-plus-stale,
-version gate). The loss accounting above is what the suite checks
-on the forced saturation run with a stopped consumer.
+To write the record straight into the ring, see
+[ring buffer reservation](../ringbuf_reserve/README.md). The test on real
+kernels is `tests/kernel/test_tracepoint_events.py`.

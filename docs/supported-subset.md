@@ -88,7 +88,8 @@ map value or stack; see [arrays](sdk.md#arrays-in-keys-and-values).
   such an object again; if the loop stays, it warns with `MBPF339`.
 * Struct keys and values are described in the object by size only, so
   `bpftool` shows their bytes without field names.
-* Ring buffers must be declared in the manifest, with 4096 or 131072 bytes.
+* Ring buffers must be declared in the manifest. The size is a power of two and
+  a multiple of 4096 bytes.
   So must all other maps of such a program.
 * The only atomic operation is adding to a 32-bit or 64-bit integer in a map.
 

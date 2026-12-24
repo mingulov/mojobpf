@@ -2,18 +2,9 @@
 
 # Hash counter example
 
-`counter.mojo` is a Mojo-authored XDP program that counts
-invocations through a hash map: on every execution it adds one to
-the value stored under key 0 of the single-entry hash map and
-returns `2` (`XDP_PASS`). On a lookup miss (key 0 absent) it
-returns `2` without touching the map. With the value initialized
-to N by userspace, K sequential invocations observe exactly N +
-K; on a fresh map every key misses until an update creates it,
-so the program never inserts entries by itself.
-
-`mojobpf.toml` declares the counter shape under the hash
-capability profile (`linux-bpfel-v3-hash`): key 0 holds the
-invocation count as a `u64`.
+`counter.mojo` is an XDP program that adds one to the value under key 0 of a
+hash map and passes the packet. If the key does not exist, it changes nothing,
+so create the entry before you attach the program.
 
 ## Build
 
