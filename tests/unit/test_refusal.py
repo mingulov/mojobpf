@@ -238,6 +238,24 @@ KNOWN = [
      "program\n",
      "Cannot access kernel 'struct task_struct' from non-GPL compatible "
      "program", "uses something of the kernel", 9),
+    ("6.6: length for a helper can be 0, second field of a map value",
+     "9: (85) call bpf_probe_read_kernel#113\n"
+     "invalid access to map value, value_size=64 off=8 size=0\n"
+     "R1 min value is outside of the allowed memory range\n",
+     "invalid access to map value, value_size=64 off=8 size=0; "
+     "R1 min value is outside of the allowed memory range",
+     "max(min(length, 64), 1)", 9),
+    ("6.6: length for a helper can be 0, packet",
+     "9: (85) call bpf_csum_diff#28\n"
+     "invalid access to packet, off=14 size=0, R2(id=0,off=14,r=34)\n"
+     "R2 offset is outside of the packet\n",
+     "invalid access to packet, off=14 size=0, R2(id=0,off=14,r=34); "
+     "R2 offset is outside of the packet", "max(min(length, 64), 1)", 9),
+    ("6.6 and 7.4: a map value without bytes is not a length of 0",
+     "9: (71) r1 = *(u8 *)(r0 +0)\n"
+     "invalid access to map value, value_size=0 off=0 size=1\n",
+     "invalid access to map value, value_size=0 off=0 size=1",
+     "size of the map's value", 9),
     ("6.6 and 7.4: address changed by a bitwise operator",
      "9: (4f) r4 |= r1\nR4 bitwise operator |= on pointer prohibited\n",
      "R4 bitwise operator |= on pointer prohibited",
@@ -365,6 +383,20 @@ def test_unknown_words_are_shown_and_not_explained():
     text = "\n".join(lines)
     assert "MojoBPF has no explanation for these words" in text
     assert "  | 6: (7a) *(u64 *)(r0 +4) = 0\n" in text
+
+
+def test_the_end_of_a_long_explanation_does_not_pass_for_the_check():
+    # The result keeps only the end of a long log.
+    log = wrapped(
+        "6: (7a) *(u64 *)(r0 +4) = 0\nmisaligned access off 4 size 8\n"
+        "\nVerification failed: Memory Safety: Access\n\nReason:\n"
+        + "  The history of this value.\n" * 200
+    )
+    found = refusal.read_refusal(log, b"")
+    text = "\n".join(refusal.refusal_lines(found, log[-4000:]))
+    assert "no explanation for these words. See the log below." in text
+    assert "last lines" not in text and "history" not in text
+    assert "  | 6: (7a)" in "\n".join(refusal.refusal_lines(found, log))
 
 
 def test_the_advice_of_the_kernel_stands_in_for_a_missing_one():

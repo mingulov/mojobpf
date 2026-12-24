@@ -47,9 +47,9 @@ REASONS = (
         "return when `record.is_null()`.",
     ),
     # Before the rows for the packet, the map value and other memory: Linux 6.6
-    # says it with their words, as an access of size 0 at the start.
+    # says it with their words, as an access of size 0.
     Reason(
-        r"invalid zero-sized read|invalid access to .*\boff=0 size=0\b",
+        r"invalid zero-sized read|invalid access to .*\bsize=0\b",
         "a helper gets a length that can be 0, and it does not accept 0.",
         "keep the length above 0, for example `max(min(length, 64), 1)`, or "
         "return before the call when it is 0.",
@@ -79,9 +79,11 @@ REASONS = (
         r"unbounded min value|min value is negative",
         "an index, an offset or a length can be negative for the kernel. "
         "Often it is an Int that was only checked from above.",
-        "keep the number unsigned (UInt32 or UInt64) until it is checked: "
-        "`if n < 16:` before `cells[Int(n)]`, or `cells[Int(n & 15)]`. Do "
-        "not convert it to Int before the check.",
+        "keep the number unsigned (UInt32 or UInt64) until it is checked, "
+        "and do not convert it to Int before. For an array `cells` of 16 "
+        "elements: `if n < 16:` before `cells[Int(n)]`, or "
+        "`cells[Int(n & 15)]`. For the length of a helper: "
+        "`min(length, 64)`.",
     ),
     Reason(
         r"unbounded memory access|pointer be out of bounds",
@@ -163,8 +165,8 @@ REASONS = (
         r"from non-GPL compatible program",
         "the program uses something of the kernel, usually a helper, that "
         "only programs under a GPL-compatible license may use.",
-        "use another helper or do without it. If you may license the program that way, "
-        "choose a GPL-compatible kernel_license in mojobpf.toml.",
+        "use another helper or do without it. If you may license the program "
+        "that way, choose a GPL-compatible kernel_license in mojobpf.toml.",
     ),
 )
 
@@ -333,15 +335,22 @@ def refusal_lines(refusal: dict, log: str = "") -> list[str]:
         lines.append("  this usually means: %s" % refusal["meaning"])
         lines.append("  what to change: %s" % refusal["remedy"])
     elif words is not None:
-        lines.append(
-            "  MojoBPF has no explanation for these words. The last lines "
-            "of the check:"
-        )
         begin = _BEGIN.search(log)
         check = _lines_of_the_check(log[begin.end():] if begin else log)
-        lines += quoted_log(
-            "\n".join([line for line in check if line][-_LAST_LINES:])
-        )
+        # The end of a long log can lie behind the check, in the explanation.
+        if begin or any(_INSTRUCTION.match(line) for line in check):
+            lines.append(
+                "  MojoBPF has no explanation for these words. The last "
+                "lines of the check:"
+            )
+            lines += quoted_log(
+                "\n".join([line for line in check if line][-_LAST_LINES:])
+            )
+        else:
+            lines.append(
+                "  MojoBPF has no explanation for these words. See the log "
+                "below."
+            )
         if refusal["kernel_advice"]:
             lines.append(
                 "  the kernel suggests: %s" % refusal["kernel_advice"]

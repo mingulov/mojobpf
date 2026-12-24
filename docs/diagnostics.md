@@ -310,7 +310,7 @@ The kernel refused the program: R0 invalid mem access 'map_value_or_null'
   a loop that is too long or does not end, a ring buffer record that is not
   released, and memory that is read before it is written. A fault of MojoBPF
   itself is named as one. For other words the output says that there is no
-  explanation, and shows the last lines of the check.
+  explanation, and shows the last lines of the check or points to the log.
 * In the words of the kernel, `off` is where an access starts and `size` is its
   length. `r` is how many bytes of the packet are checked.
 * `where` counts instructions as `llvm-objdump -d` does. A function that is
