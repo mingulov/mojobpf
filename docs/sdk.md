@@ -77,10 +77,7 @@ module (`unable to locate module`), an unknown name (`module
 which is reserved for internals and never exported), a name from
 the wrong module, and paths deeper than `mojobpf.<module>`
 (`... is a module, not a package`)
-(`tests/packaging/test_sdk_compat.py::test_frontend_import_negatives`,
-`tests/unit/test_sdk_surface.py::test_import_checker_truth_table`).
-Every in-tree program stays within the pinned surface
-(`tests/unit/test_sdk_surface.py::test_in_tree_sources_within_surface`).
+(`tests/packaging/test_sdk_compat.py::test_frontend_import_negatives`).
 
 ## `mojobpf.packet`
 

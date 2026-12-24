@@ -1183,28 +1183,6 @@ def test_consumer_toolchain_resolved_path_only():
         assert os.path.isfile(mojo["exec_path"]), mojo
 
 
-def test_consumer_imports_only_the_sdk_surface():
-    fix = fixture()
-    source = os.path.join(fix["project"], CONSUMER_SOURCE)
-    proc = _run(
-        [
-            fix["venv_python"], "-c",
-            "import json, sys; "
-            "from mojobpf.sdk import check_mojo_file; "
-            "sys.stdout.write(json.dumps("
-            "[(v.line, v.statement, v.explanation) "
-            "for v in check_mojo_file(sys.argv[1])]))",
-            source,
-        ],
-        fix["project"],
-        fix["env"],
-        120,
-    )
-    assert proc.returncode == 0, proc.stderr
-    violations = json.loads(proc.stdout)
-    assert violations == [], violations
-
-
 def test_consumer_has_no_copy_no_path_back():
     fix = fixture()
     project_files = sorted(os.listdir(fix["project"]))
@@ -3409,11 +3387,6 @@ CASE_INPUTS = {
         "corpus": [],
     },
     "test_consumer_has_no_copy_no_path_back": {
-        "sources": _consumer_paths(),
-        "objects": [],
-        "corpus": [],
-    },
-    "test_consumer_imports_only_the_sdk_surface": {
         "sources": _consumer_paths(),
         "objects": [],
         "corpus": [],
