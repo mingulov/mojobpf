@@ -387,9 +387,10 @@ def test_x86_matrix_shape_unchanged():
         "v6.12-tcg",
     ]
     runner = _load_runner_module()
-    # 23 suites of the release cut + packaging-installed + 12 R2 kernel-isa-* qual suites + R3
-    # kernel-percpu-hash + kernel-corpus; new suites bump this count
-    # with their SUITES registration (same commit).
+    # 23 suites of the release cut + packaging-installed + 12 R2
+    # kernel-isa-* qual suites + R3 kernel-percpu-hash +
+    # kernel-corpus; new suites bump this count with their SUITES
+    # registration (same commit).
     assert len(runner.SUITES) == 38
     paths = [relpath for (_suite_id, relpath, _timeout) in runner.SUITES]
     assert "tests/kernel/test_arch_portability.py" not in paths

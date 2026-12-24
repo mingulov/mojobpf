@@ -97,29 +97,27 @@ release-scope guest-backed suite wired at the cut (the 28
 suites) in both lanes on the same committed bits
 (`ci/run_vm_tests.py`, `tests/kernel/test_cleanup.py` for the
 lane-identity assertions); the portability suite runs as its
-own lane (next section), never in the matrix. The runner now
-registers 38 suites: 24 release-matrix suites, the 12 `kernel-isa-*`
-qualification suites, `kernel-percpu-hash` and `kernel-corpus`, which
-compares programs with source-declared maps with C and is newer than
-release 1.0.3. The one suite `packaging-installed` replaces five of the
-28 suites that release 1.0.3 ran (`ci/run_vm_tests.py` `SUITES`,
-`tests/unit/test_portability_locks.py::test_x86_matrix_shape_unchanged`).
+own lane (next section), never in the matrix. The suites that
+the runner registers now are listed in `ci/run_vm_tests.py` `SUITES`. They
+differ from the 28 of release 1.0.3: `kernel-corpus` compares programs with
+source-declared maps with C, and `packaging-installed` replaces five suites
+that each tested the installed package with one project.
 
 Five kernels form the gating scope: 6.6.0-060600-generic,
 6.12.0-061200-generic, 7.0.14-070014-generic, 7.2.0-070200-generic,
 and 7.4.0-070400-generic. Releases up to 1.0.3 ran on
 7.4.0-070400rc4-generic, a release candidate, in place of the last
-one. A lane passes only when its full 28-suite gating scope passes (41
-registry suites minus the `kernel-joint` and `kernel-percpu-hash`
-exclusions minus the 11 nightly `kernel-isa-*` suites, including
-the `kernel-isa-cpu` smoke): 28 suites x 5 lanes = 140 cells
-via `ci/run_vm_tests.py` per-lane runs plus a scoped `--merge`.
-Release verdict: 140/140 green at board commit 7b0d8b2 (see
-[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)). Ruled
-out of the gating scope: the joint suite (needs
-libbpf-mojo inputs, labelled experimental),
-`kernel-percpu-hash` (non-gating exclusion), and the 11
-nightly ISA suites (reported outside the tally). The lane
+one. A lane passes only when every suite in `GATING_SUITES` passes that the
+lane does not exclude. Release 1.0.1 passed all its 140 cells, 28 suites on
+5 lanes, at board commit 7b0d8b2 (see
+[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)).
+
+Outside the gating scope are `kernel-joint` (needs libbpf-mojo inputs,
+labelled experimental), `kernel-percpu-hash` and the `kernel-isa-*` suites
+except `kernel-isa-cpu`; the ISA suites are reported separately.
+`packaging-installed` gates on Linux 6.12 only, because the content of a
+wheel does not depend on the kernel; `kernel-corpus` builds the same
+projects from the checkout and runs them on every lane. The lane
 exclusions are mechanized as `LANE_SUITE_EXCLUSIONS`
 in `ci/run_vm_tests.py` (pinned by
 `tests/unit/test_ci_workflow_contract.py::test_matrix_exclusions_are_pinned_and_valid`):
