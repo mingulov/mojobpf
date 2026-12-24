@@ -299,13 +299,14 @@ Its message says what to do, and none of these counts as a pass.
 
 | Exit | What happened | What to do |
 | ---- | ------------- | ---------- |
-| 2 | `vng is not on PATH` | Install the package `virtme-ng` |
+| 2 | `vng is not on PATH` | Install the package `virtme-ng`. Where there is none, see [step 7 of the quickstart](quickstart.md#7-load-in-a-disposable-guest) |
 | 2 | `qemu-system-x86_64 is not on PATH` | Install `qemu-system-x86` (Debian, Ubuntu) or `qemu-system-x86-core` (Fedora) |
 | 2 | `this user cannot read the kernel image` | Run the `sudo chmod a+r` command from the message, or use `--release v6.12` |
 | 2 | `no image of kernel` | Install the package of that kernel, or use `--release v6.12` |
 | 2 | `this user cannot open /dev/kvm` | Only with `--accelerator kvm`: join the `kvm` group, or leave the option out |
 | 2 | `this machine has no /dev/kvm` | Only with `--accelerator kvm`: leave the option out |
 | 2 | `must name its interpreter directly` | Use another `vng` with `--vng PATH`, such as your distribution's |
+| 2 | `cannot tell which program this file starts` | The tool is a wrapper script. Pass the path of `vng` itself with `--vng PATH`, or put QEMU itself first on `PATH` |
 | 2 | `vng cannot take the temporary directory` | Set `TMPDIR` to a path without spaces or special characters |
 | 2 | `runner admission refused` | With `--kernels-lock`: a tool differs from its pin. Without: a tool did not start or report its version; the message has the last lines it printed |
 | 3 | `the guest did not start` | The note ends with the last lines that vng printed |

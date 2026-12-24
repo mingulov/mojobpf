@@ -904,7 +904,9 @@ def _launcher_pins(runner: dict) -> tuple[str, ExecutionPins]:
 # What to install when a tool of the runner is missing.
 _INSTALL = {
     "vng": "sudo apt install virtme-ng (Debian, Ubuntu) or "
-    "sudo dnf install virtme-ng (Fedora)",
+    "sudo dnf install virtme-ng (Fedora). Without such a package: "
+    "python3 -m venv ~/vng && ~/vng/bin/pip install virtme-ng, then add "
+    "~/vng/bin to PATH",
     "qemu-system-x86_64": "sudo apt install qemu-system-x86 (Debian, "
     "Ubuntu) or sudo dnf install qemu-system-x86-core (Fedora)",
 }
@@ -933,11 +935,21 @@ def _observed_pins(
             "%s is not on PATH. Install it: %s" % (name, _INSTALL[name])
         )
     if chain.form == FORM_UNKNOWN:
+        if "resolves through PATH" in chain.note:
+            reason = (
+                "The first line must name its interpreter directly, such as "
+                "#!/usr/bin/python3"
+            )
+        else:
+            reason = "mojobpf cannot tell which program this file starts"
+        remedy = (
+            "Put another one first on PATH"
+            if name.startswith("qemu")
+            else "For another vng, pass its path with --vng"
+        )
         raise VerifyError(
-            "cannot use %s at %s: %s. Its first line must name its "
-            "interpreter directly, such as #!/usr/bin/python3. For "
-            "another vng, pass its path with --vng"
-            % (name, entry, chain.note)
+            "cannot use %s at %s: %s. %s. %s"
+            % (name, entry, chain.note, reason, remedy)
         )
     if chain.form != FORM_EXEC_LAUNCHER:
         return ExecutionPins()

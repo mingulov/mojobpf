@@ -259,6 +259,7 @@ def test_missing_tool_names_the_package(machine, capsys, monkeypatch, tool, pack
     assert "%s is not on PATH" % tool in err
     assert "sudo apt install %s" % package in err
     assert "sudo dnf install" in err
+    assert ("python3 -m venv ~/vng" in err) == (tool == "vng")
 
 
 def test_finds_virtme_run_beside_vng(machine, capsys, monkeypatch):
@@ -522,6 +523,23 @@ def test_launcher_that_cannot_be_followed_says_what_is_needed(
     code, _out, err = _verify(machine, capsys)
     assert code == cli.EXIT_USAGE
     assert "must name its interpreter directly" in err and "--vng" in err
+
+
+@pytest.mark.parametrize("tool, remedy", [
+    ("vng", "pass its path with --vng"),
+    ("qemu-system-x86_64", "first on PATH"),
+])
+def test_shell_wrapper_is_not_blamed_on_its_first_line(
+    machine, capsys, tool, remedy
+):
+    (machine / "bin" / tool).write_text(
+        '#!/bin/bash\nif true; then exec /opt/tool "$@"; fi\n'
+    )
+    code, _out, err = _verify(machine, capsys)
+    assert code == cli.EXIT_USAGE
+    assert "unsupported shell logic" in err and "first line" not in err
+    assert "cannot tell which program this file starts" in err
+    assert remedy in err
 
 
 def test_vng_given_by_name_and_empty_release(machine, capsys):
