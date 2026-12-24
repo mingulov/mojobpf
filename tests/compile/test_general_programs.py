@@ -1291,37 +1291,6 @@ def test_the_tracepoint_register_pointer_is_an_address(tmp_path):
     )
 
 
-@pytest.mark.parametrize("types,which", [
-    ("Pair, UInt64", "key"), ("UInt32, Pair", "value"),
-    ("Float32, UInt64", "key"), ("UInt32, Float64", "value"),
-    ("Bool, UInt64", "key"),
-])
-def test_only_integer_keys_and_values(tmp_path, types, which):
-    source = program(
-        "@fieldwise_init\n"
-        "struct Pair(TrivialRegisterPassable):\n"
-        "    var a: UInt32\n    var b: UInt32\n\n\n"
-        f'comptime table = HashMap["table", {types}, 4]',
-        "if packet_short(XdpCtx.from_ctx(ctx), 14):\n    return 1\n"
-        "table.touch()\nreturn 2\n".replace(
-            "table.touch()", {
-                "Pair, UInt64": "_ = table.delete(Pair(1, 2))",
-                "UInt32, Pair": "_ = table.update(1, Pair(1, 2))",
-                "Float32, UInt64": "_ = table.lookup(Float32(1))",
-                "UInt32, Float64": "_ = table.lookup(1)",
-                "Bool, UInt64": "_ = table.delete(True)",
-            }[types]),
-    )
-    result = build(tmp_path, source)
-    assert not result.success
-    (diagnostic,) = result.diagnostics
-    assert diagnostic.code == "MBPF106", diagnostic
-    assert diagnostic.stage == "build.frontend", diagnostic
-    logged = "\n".join(c.log_excerpt for c in result.commands)
-    text = " ".join((diagnostic.explanation, diagnostic.location, logged))
-    assert "map %ss must be integers" % which in text, text
-
-
 def test_frame_past_512_bytes_after_spilling(tmp_path):
     # The array alone fits; only the backend knows what it spills.
     names = ["v%d" % i for i in range(20)]

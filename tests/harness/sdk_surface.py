@@ -120,6 +120,7 @@ SDK_EXPORTS = {
         "PercpuHandle",
         "PercpuHashHandle",
         "PercpuHashMap",
+        "atomic_add",
         "key_slot",
         "key_slot1",
         "key_slot2",
@@ -385,6 +386,13 @@ SDK_SIGNATURES = {
             "@inline(.always) def __getitem__(self) -> "
             "ref[MutAnyOrigin] Self.V:"
         ),
+        "MapValue.add": (
+            "@inline(.always) def add(self, amount: Self.V):"
+        ),
+        "atomic_add": (
+            "@inline(.always) def atomic_add[T: "
+            "TrivialRegisterPassable](mut target: T, amount: T):"
+        ),
         "Map": (
             "struct Map[ name: StaticString, kind: StaticString, "
             "K: TrivialRegisterPassable, V: "
@@ -600,6 +608,10 @@ class ParsedModule:
     signatures: dict[str, str]
 
 
+def _is_internal(name: str) -> bool:
+    return name.startswith("_") and not name.startswith("__")
+
+
 def parse_sdk_module(path: str) -> ParsedModule:
     """Parse one SDK ``.mojo`` file into names and signatures.
 
@@ -612,6 +624,8 @@ def parse_sdk_module(path: str) -> ParsedModule:
     Multi-line headers are joined through their closing ``:`` and
     normalized by collapsing every whitespace run to one space, so
     the result is deterministic for one declaration spelling.
+    Names with one leading underscore are internals of the SDK, not
+    part of its surface, and are left out.
     """
     with open(path, encoding="utf-8") as handle:
         lines = handle.read().splitlines()
@@ -694,7 +708,12 @@ def parse_sdk_module(path: str) -> ParsedModule:
     if module.endswith(".mojo"):
         module = module[: -len(".mojo")]
     return ParsedModule(
-        name=module, names=tuple(sorted(names)), signatures=signatures
+        name=module,
+        names=tuple(sorted(n for n in names if not _is_internal(n))),
+        signatures={
+            key: text for key, text in signatures.items()
+            if not any(_is_internal(part) for part in key.split("."))
+        },
     )
 
 
