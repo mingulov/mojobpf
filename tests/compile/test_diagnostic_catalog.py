@@ -2134,6 +2134,22 @@ def test_enrich_seam_foreign_bytes_untouched():
     print("PASS seam foreign bytes keep the original")
 
 
+def test_phi_edge_order_does_not_hide_the_source_line():
+    from mojobpf.build import _debug_aligns
+
+    raw = ["  %3 = phi i64 [ 0, %1 ], [ %9, %8 ]"]
+    swapped = ["  %3 = phi i64 [ %9, %8 ], [ 0, %1 ], !dbg !4"]
+    assert _debug_aligns(raw, swapped, any_phi_order=True)
+    assert not _debug_aligns(raw, swapped)
+    for other in (
+        "  %3 = phi i64 [ %9, %1 ], [ 0, %8 ], !dbg !4",
+        "  %4 = phi i64 [ %9, %8 ], [ 0, %1 ], !dbg !4",
+        "  %3 = phi i32 [ %9, %8 ], [ 0, %1 ], !dbg !4",
+    ):
+        assert not _debug_aligns(raw, [other], any_phi_order=True), other
+    print("PASS phi edges compare without order")
+
+
 def test_enrich_seam_deleted_path_untouched():
     from mojobpf.build import _enrich_audit_diagnostics
     from mojobpf.diagnostics import Diagnostic

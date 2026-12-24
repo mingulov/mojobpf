@@ -20,11 +20,13 @@ sys.path.insert(
     ),
 )
 
+from mojobpf.build import reconcile_manifest  # noqa: E402
 from mojobpf.diagnostics import MojobpfError  # noqa: E402
 from mojobpf.manifest import (  # noqa: E402
     SUPPORTED_PROFILE_IDS,
     ManifestError,
     ProfileError,
+    fixed_map_problem,
     lookup_profile,
     parse_manifest,
 )
@@ -1137,6 +1139,99 @@ def test_parse_rejects_control_char_license():
         'kernel_license = "Apache-2.0\\u0007 WITH LLVM-exception"\n',
     )
     expect_code(text, "MBPF209")
+
+
+# --- maps declared in the source ---------------------------------------
+
+SOURCE_MAP = (
+    'from mojobpf.maps import HashMap\n'
+    'comptime seen = HashMap["seen", UInt16, UInt32, 1000]\n'
+)
+SOURCE_MAP_TABLE = """
+[[maps]]
+name = "seen"
+map_type = "hash"
+key_type = "u16"
+value_type = "u32"
+max_entries = 1000
+"""
+NO_MAPS = VALID_MANIFEST[:VALID_MANIFEST.index("[[maps]]")]
+
+
+def write_source_map_project(manifest_text, source=SOURCE_MAP, **modules):
+    manifest_path, tmpdir = write_project(manifest_text)
+    texts = {"xdp": source, **modules}
+    for name, text in texts.items():
+        with open(
+            os.path.join(tmpdir, "src", name + ".mojo"), "w",
+            encoding="utf-8",
+        ) as handle:
+            handle.write(text)
+    return manifest_path
+
+
+def test_source_maps_may_be_listed_with_their_facts():
+    path = write_source_map_project(NO_MAPS + SOURCE_MAP_TABLE)
+    (entry,) = parse_manifest(path).maps
+    assert (entry.name, entry.max_entries) == ("seen", 1000)
+
+
+def test_source_maps_have_no_count_limit_of_two():
+    tables = "".join(
+        SOURCE_MAP_TABLE.replace('"seen"', '"seen%d"' % index)
+        for index in range(5)
+    )
+    path = write_source_map_project(NO_MAPS + tables)
+    assert len(parse_manifest(path).maps) == 5
+
+
+def test_source_maps_in_an_imported_module():
+    path = write_source_map_project(
+        NO_MAPS + SOURCE_MAP_TABLE, source="from shared import seen\n",
+        shared=SOURCE_MAP,
+    )
+    assert len(parse_manifest(path).maps) == 1
+
+
+def test_wide_map_tables_need_a_source_declaration():
+    expect_code(NO_MAPS + SOURCE_MAP_TABLE, "MBPF205")
+
+
+def test_listed_source_map_facts_are_bounded():
+    for anchor, line, word in (
+        ('map_type = "hash"', 'map_type = "queue"\n', "percpu_array"),
+        ('key_type = "u16"', 'key_type = "u128"\n', "u64"),
+        ("max_entries = 1000", "max_entries = 0\n", "4294967295"),
+        ('name = "seen"', 'name = "sixteen_letters_"\n', "15"),
+    ):
+        path = write_source_map_project(
+            NO_MAPS + mutate_in(SOURCE_MAP_TABLE, anchor, line)
+        )
+        try:
+            parse_manifest(path)
+        except ManifestError as exc:
+            assert exc.diagnostic.code == "MBPF205", exc.diagnostic
+            assert word in exc.diagnostic.explanation, exc.diagnostic
+            assert "[[maps]]" in exc.diagnostic.remedy, exc.diagnostic
+        else:
+            raise AssertionError("accepted %s" % line)
+
+
+def test_any_entry_and_pair_with_source_maps():
+    text = mutate_in(
+        NO_MAPS, 'entry = "xdp_entry"', 'entry = "count_packets"\n'
+    )
+    path = write_source_map_project(text)
+    assert reconcile_manifest(parse_manifest(path)) is None
+    path = write_source_map_project(text, source="# no maps\n")
+    assert reconcile_manifest(parse_manifest(path)).code == "MBPF213"
+
+
+def test_fixed_map_rules_can_be_applied_later():
+    path = write_source_map_project(NO_MAPS + SOURCE_MAP_TABLE)
+    assert fixed_map_problem(parse_manifest(path)).code == "MBPF205"
+    path, _ = write_project(VALID_MANIFEST)
+    assert fixed_map_problem(parse_manifest(path)) is None
 
 
 def _direct_run():
