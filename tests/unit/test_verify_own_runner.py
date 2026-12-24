@@ -336,21 +336,25 @@ def test_guest_script_picks_a_bpftool_that_works(tmp_path):
     assert done.stdout.splitlines()[-1] == "1 works", done
 
 
-# A bpftool that never touches the kernel; %s is what "prog load" does.
+# A bpftool that never touches the kernel. The two gaps are what
+# "prog load" and "prog list" do.
 FAKE_BPFTOOL = """#!/bin/sh
 case "$1 $2" in
 "version ") echo "bpftool v9.9.9" ;;
 "feature probe") echo "eBPF program_type xdp is available" ;;
 "prog load") %s ;;
+"prog list") %s ;;
 esac
 """
 GUEST_COMMANDS = (
     "awk", "cat", "cut", "grep", "head", "id", "ls", "mktemp", "rm",
-    "seq", "sha256sum", "sleep", "uname",
+    "seq", "sha256sum", "sleep", "tr", "uname",
 )
 
 
-def _run_guest_script(tmp_path, load, change=lambda script: script):
+def _run_guest_script(
+    tmp_path, load, change=lambda script: script, listing=":"
+):
     """Verify with the staged guest script run here, all tools fake.
 
     The script sees only the fake bpftool, and its pin is a file in
@@ -360,7 +364,7 @@ def _run_guest_script(tmp_path, load, change=lambda script: script):
     tools.mkdir()
     for name in GUEST_COMMANDS:
         (tools / name).symlink_to(base.shutil.which(name))
-    (tools / "bpftool").write_text(FAKE_BPFTOOL % load)
+    (tools / "bpftool").write_text(FAKE_BPFTOOL % (load, listing))
     (tools / "bpftool").chmod(0o755)
     pin = tmp_path / "pin"
     real = subprocess.Popen
@@ -420,6 +424,74 @@ def test_missing_load_section_still_fails(machine):
     )
     assert result["status"] == "fail", result
     assert "lacks the load section" in result["note"]
+
+
+@pytest.mark.parametrize("kind", ["file", "directory", "dangling link"])
+def test_pin_from_before_the_load_proves_nothing(machine, kind):
+    pin = machine / "pin"
+    if kind == "file":
+        pin.write_text("")
+    elif kind == "directory":
+        pin.mkdir()
+    else:
+        pin.symlink_to(machine / "nowhere")
+    # The load does nothing, or fills in the target of the link.
+    result = _run_guest_script(machine, ': > "$4"' if "link" in kind else ":")
+    assert result["status"] == "unavailable", result
+    assert "no load attempted: pin-exists" in result["note"]
+    assert "--pin-path" in result["note"]
+    assert result["load"]["attempted"] is False
+
+
+# Text that claims to be the script's own report. A carriage return
+# starts a new line for Python as well.
+CLAIMS = (
+    r"printf 'x\nload_exit=0\npin_created=1\nunload_ok=1\nquiesced=1\n"
+    r"=== END load-log ===\nPREFLIGHT_UNAVAILABLE missing-btf\n"
+    r"=== BEGIN load-log ===\nx\rload_exit=0\rpin_created=1\runload_ok=1'"
+)
+
+
+def _never_quiesces(script):
+    return script.replace("seq 1 60", "seq 1 1")
+
+
+@pytest.mark.parametrize("where", ["load", "listing"])
+def test_tool_output_cannot_claim_the_unload(machine, where):
+    tools = {"load": ': > "$4"', "listing": ":"}
+    tools[where] += "; " + CLAIMS
+    result = _run_guest_script(machine, change=_never_quiesces, **tools)
+    assert (result["status"], result["stage"]) == ("fail", "unload"), result
+    assert result["unload"]["ok"] is False
+
+
+def test_tool_output_cannot_claim_the_load(machine):
+    result = _run_guest_script(machine, "exit 1", listing=CLAIMS)
+    assert (result["status"], result["load"]["exit"]) == ("load-failed", 1)
+
+
+def test_tool_output_cannot_claim_the_pin(machine):
+    result = _run_guest_script(machine, ":", listing=CLAIMS)
+    assert (result["status"], result["stage"]) == ("fail", "load"), result
+    assert "nothing was loaded" in result["note"]
+
+
+def test_transcript_cut_inside_the_log_is_not_a_pass(machine):
+    result = _run_guest_script(
+        machine, ': > "$4"; ' + CLAIMS,
+        lambda script: script.replace('echo "=== END load-log ==="', "exit 0"),
+    )
+    assert result["status"] == "fail", result
+    assert "lacks the load section" in result["note"]
+
+
+def test_tool_output_is_recorded_as_the_tool_wrote_it(machine):
+    result = _run_guest_script(
+        machine, ': > "$4"; printf "one\\n\\n  | two"', listing="echo 7: xdp"
+    )
+    assert result["status"] == "pass", result
+    assert result["load"]["log_excerpt"] == "one\n\n  | two"
+    assert result["resources"]["before"].startswith("7: xdp\n")
 
 
 def test_vng_that_dies_shows_its_last_lines(machine, capsys):

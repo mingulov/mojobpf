@@ -312,6 +312,7 @@ Its message says what to do, and none of these counts as a pass.
 | 3 | `bpftool reported success, but nothing was loaded` | Check which `bpftool` the guest finds first |
 | 3 | `no load attempted: missing-btf` | Use a kernel built with `CONFIG_DEBUG_INFO_BTF=y`, such as `--release v6.12` |
 | 3 | `no load attempted: missing-bpftool` | Install a `bpftool` that runs on the guest's kernel in `/usr/local/bin` or `/usr/bin` |
+| 3 | `no load attempted: pin-exists` | Choose another path with `--pin-path` |
 
 ### Runtime and test (MBPF6xx)
 
