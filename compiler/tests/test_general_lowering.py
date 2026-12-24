@@ -445,6 +445,35 @@ attributes #1 = { noinline }
 """), spec(subprograms=True))
 
 
+@pytest.mark.parametrize("test", [
+    "%c = icmp ult i64 %count, 60", "%c = icmp eq ptr %p, null",
+])
+def test_a_condition_does_not_help_if_no_variable_is_large_enough(
+        tmp_path, test):
+    refused(tmp_path, module("""\
+  %one = alloca i64
+  %two = alloca i64
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  store i64 %n, ptr %one
+  store i64 %n, ptr %two
+  call void @last(ptr %one, i64 %n)
+  call void @last(ptr %two, i64 %n)
+  %v = load i64, ptr %two""" + STORE, extra=f"""\
+define internal void @last(ptr %p, i64 %count) #1 {{
+  {test}
+  br i1 %c, label %done, label %second
+second:
+  %q = getelementptr i8, ptr %p, i64 8
+  store i64 8, ptr %q
+  br label %done
+done:
+  ret void
+}}
+attributes #1 = {{ noinline }}
+"""), "MBPF314", "8 bytes at byte 8", "local variable of 8 bytes",
+            line="store i64 8, ptr %q", request=spec(subprograms=True))
+
+
 def test_the_packet_pointer_stays_an_address_in_such_a_function(tmp_path):
     refused(tmp_path, module(
         "  %v = call i64 @read(ptr %ctx)" + STORE,
@@ -1545,8 +1574,12 @@ in:
   %y = load i{n}, ptr %p1, align 1
   %q = sdiv i{n} %x, {by}
   %m = srem i{n} %x, {by}
+  %back = mul i{n} %q, {by}
+  %rest = sub i{n} %x, %back
+  %same = icmp eq i{n} %rest, %m
 {cut}  %s = mul i64 {q}, 1000003
-  %v = add i64 %s, {r}
+  %t = add i64 %s, {r}
+  %v = select i1 %same, i64 %t, i64 -1
 """ + STORE))
     machine = Machine(built)
     numbers = [0, 1, 2, 3, 7, 8, 100, lowest, lowest + 1, -lowest - 1,
@@ -1559,6 +1592,28 @@ in:
                 i & (1 << n) - 1 for i in divided(a & (1 << n) - 1, b & (1 << n) - 1, n))
             assert machine.read_map("m")[1] == (
                 quotient * 1000003 + rest) & M64, (a, b)
+
+
+@pytest.mark.parametrize("operation,result", [
+    ("sdiv i64 5, 0", 0), ("srem i64 5, 0", 5), ("srem i64 -5, 0", -5),
+    ("sdiv i64 -7, 2", -3), ("srem i64 -7, 2", -1),
+])
+def test_signed_division_of_constants(tmp_path, operation, result):
+    # The branch would take any way if the result were undefined.
+    _, built = accepted(tmp_path, module(f"""\
+  %number = {operation}
+  %same = icmp eq i64 %number, {result}
+  br i1 %same, label %yes, label %no
+yes:
+  br label %out
+no:
+  br label %out
+out:
+  %v = phi i64 [ 1, %yes ], [ 2, %no ]
+""" + STORE))
+    machine = Machine(built)
+    machine.run(bytes(64))
+    assert machine.read_map("m")[1] == 1
 
 
 @pytest.mark.parametrize("operation,kept", [
