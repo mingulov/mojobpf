@@ -2,152 +2,113 @@
 
 # MojoBPF
 
-MojoBPF lets you write eBPF programs for the Linux kernel in Mojo.
-It compiles a [small subset of Mojo](docs/supported-subset.md) into
-standard eBPF ELF objects that libbpf and bpftool can open.
+MojoBPF compiles eBPF programs written in Mojo into standard BPF object
+files that libbpf and `bpftool` load into the Linux kernel.
 
-**[Try MojoBPF and libbpf-mojo together](examples/xdp_counter/README.md)**
-to build and inspect an XDP counter on Linux without root.
-The [12 examples](examples/) also cover tracepoints and socket filters.
-
-**[MojoBPF 1.0.3 Beta](https://github.com/mingulov/mojobpf/tree/v1.0.3)**
-is available as a Git tag. See the [build results](https://github.com/mingulov/mojobpf/blob/f395d05b324a892c9f112c6da57a773c1f57dc7f/docs/evidence-1.0.3.md) and
-[release notes](docs/release-notes-1.0.3.md) for the scope of this preview.
-
-## Try the XDP counter
-
-Use Linux on an x86-64-v3 CPU with glibc 2.34 or later,
-[Pixi](https://pixi.sh/latest/installation/) and about 6 GiB of free
-disk space. The first run downloads the toolchain.
-If you already have the source, run just the last command from its root.
-
-```sh
-git clone --depth 1 --branch v1.0.3 https://github.com/mingulov/mojobpf.git
-cd mojobpf
-sh quickstart/counter
-```
-
-Look for `ELF inspection OK` and helper IDs `1, 2`. The build writes
-`out/xdp_counter.bpf.o` and `out/xdp_counter.evidence.json`.
-It does not load the program into the kernel or attach it to an interface.
-You do not need root, KVM, bpftool or a system compiler.
-
-To try a change, double the increment in a copy and build it again.
-
-```sh
-cp -r examples/xdp_counter my-counter
-sed -i 's/old + 1/old + 2/' my-counter/counter.mojo
-sh quickstart/counter --manifest my-counter/mojobpf.toml --out-dir out/mine
-```
-
-Compare the two printed SHA-256 values. The object changes with the source.
-See the [portable toolchain notes](docs/install.md#portable-source-build)
-for prerequisites, offline use and troubleshooting.
-
-## What runs where
-
-The eBPF program and SDK are written in Mojo. Much of the build tooling
-is Python, including the CLI, project checks, build steps and ELF inspection.
-A C++ adapter prepares the Mojo compiler's LLVM IR for LLVM's BPF backend.
-The resulting eBPF program needs no Python runtime.
-
-The [XDP counter](examples/xdp_counter/counter.mojo) increments
-entry 0 of an array map and returns `XDP_PASS` (2). It counts
-invocations without reading packet bytes. The update is not atomic,
-so concurrent calls can lose increments.
+This program counts the IPv4 packets of each IP protocol:
 
 ```mojo
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+from mojobpf.maps import ArrayMap
+from mojobpf.packet import XdpCtx, load_u8, packet_addr, packet_base, packet_short
+
+comptime packets = ArrayMap["proto_packets", UInt64, 256]
+
+
 @export
-def xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
-    var key = key_slot()
-    var found = bpf_map_lookup(MapHandle.load().addr, key)
-    if found.is_null():
-        return Int32(2)
-    var slot = value_slot()
-    var old = found.unsafe_value_ptr()[unsafe_offset=0]
-    slot[unsafe_offset=0] = old + 1
-    var key2 = key_slot()
-    _ = bpf_map_update(MapHandle.load().addr, key2, slot, Int64(BPF_ANY))
-    return Int32(2)
+def count(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
+    var frame = XdpCtx.from_ctx(ctx)
+    if packet_short(frame, 34):
+        return 2  # XDP_PASS: let the packet continue
+    var data = packet_base(packet_addr(frame, 0))
+    if load_u8(data, 12) != 0x08 or load_u8(data, 13) != 0x00:
+        return 2  # not IPv4
+    var seen = packets.lookup(UInt32(load_u8(data, 23)))
+    if seen:
+        seen.add(1)  # atomic, so that CPUs do not lose counts
+    return 2
 ```
 
-## Open the same object from Mojo
+The map is declared in the source. You write ordinary `if` statements,
+loops and functions, and the kernel checks that the program is safe.
 
-[libbpf-mojo](https://github.com/mingulov/libbpf-mojo) is a separate
-user-space library. It calls libbpf through a small C bridge.
-If you built the counter above, continue with
-[step 2 of the example](examples/xdp_counter/README.md#2-open-the-object-with-libbpf-mojo).
+## Try it
 
-## Read a manifest with Python
+You need Linux on an x86-64-v3 CPU with glibc 2.34 or later,
+[Pixi](https://pixi.sh/latest/installation/) and about 6 GiB of free disk
+space. The first run downloads the compilers. You do not need root.
 
-From the MojoBPF source root, use Python 3.11+ on x86-64 Linux to check the
-[project manifest](examples/xdp_counter/mojobpf.toml) without a compiler.
+```sh
+git clone --depth 1 --branch v1.1.0 https://github.com/mingulov/mojobpf.git
+cd mojobpf
+sh quickstart/counter --manifest examples/protocol_counter/mojobpf.toml
+```
+
+Look for `ELF inspection OK`. The object is `out/protocol_counter.bpf.o`.
+Nothing was loaded into a kernel. The
+[protocol counter](examples/protocol_counter/README.md) also counts bytes, and
+shows how to load it in a virtual machine and read the map.
+The [quickstart](docs/quickstart.md) takes you from an empty directory to a
+program that runs on a kernel.
+
+## What it can do
+
+* XDP programs. Also tracepoint (`sys_enter_getpid` only), socket filter, TC
+  classifier and uprobe programs, with the limits in
+  [compatibility](docs/compatibility.md#program-types).
+* Array, hash, LRU hash and per-CPU maps with names, sizes and types of your
+  own, and ring buffers.
+* Struct keys and values, arrays inside them, atomic add.
+* Integers of 8 to 64 bits, loops and functions.
+
+## What it cannot do
+
+* It compiles a [subset of Mojo](docs/supported-subset.md). There is no heap,
+  no strings, no floating point, no exceptions and no recursion.
+* It offers only the kernel helpers that the [SDK](docs/sdk.md) wraps. You
+  cannot call another one.
+* CO-RE (reading kernel structures on different kernels) covers one field.
+
+## The kernel verifier
+
+The Linux kernel checks every eBPF program before it runs. A missing null
+check or a read past the end of a packet builds without an error, and the
+kernel refuses it. To see the answer of your kernel, in a virtual machine:
 
 ```bash
-PYTHONPATH=src python3 - <<'PY'
-from mojobpf import parse_manifest
-
-project = parse_manifest("examples/xdp_counter/mojobpf.toml")
-fn, m = project.programs[0], project.maps[0]
-print(f"{fn.source}:{fn.entry} -> {fn.section} ({project.target.profile})")
-print(f"{m.name}: {m.map_type}[{m.max_entries}] of {m.value_type}")
-PY
+mojobpf verify --kernel --object out/protocol_counter.bpf.o
 ```
 
-```text
-counter.mojo:xdp_entry -> xdp (linux-bpfel-v3)
-mojobpf_map0: array[1] of u64
-```
+It needs the installed `mojobpf` command, virtme-ng and QEMU; see
+[step 7 of the quickstart](docs/quickstart.md#7-load-in-a-disposable-guest).
+When the kernel refuses a program, the output says why and what to change.
 
-## Published 1.0.2 Beta packages
+## The user-space side in Mojo
 
-The [1.0.2 release](https://github.com/mingulov/mojobpf/releases/tag/v1.0.2)
-includes a wheel, source archive, checksums and SBOMs. Its wheel contains
-the CLI and SDK 1.8. The source quickstart above first appeared in 1.0.3.
+[libbpf-mojo](https://github.com/mingulov/libbpf-mojo) is a separate library
+that opens BPF objects from a Mojo program, through libbpf. See the
+[XDP counter example](examples/xdp_counter/README.md).
 
-* **Build and inspect** the [bundled counter](docs/install.md#build-the-bundled-counter)
-  after [installing the wheel](docs/install.md#install). You will
-  need Mojo 1.2.0 via Pixi, LLVM 22.1.8, CMake, C/C++ and
-  `bpftool`. No root, guest or network interface is needed to
-  compile and inspect the object.
-* **Use the earlier libbpf-mojo 0.2.2 bundle** with the
-  [optional host example](examples/xdp_counter/README.md#optional-inspect-it-from-mojo).
-* **Write your own** with the [quickstart](docs/quickstart.md).
-  Stop at step 6 for host-only work. The optional load and packet
-  tests run in a disposable guest.
-* **Explore without a compiler** by
-  [decoding a synthetic event](docs/install.md#try-the-decoder-without-a-compiler)
-  with the installed wheel.
+## More
 
-## What 1.0.2 supports
+* [Examples](examples/) and [installation](docs/install.md)
+* [SDK](docs/sdk.md), [supported subset](docs/supported-subset.md),
+  [diagnostics](docs/diagnostics.md)
+* [Compatibility](docs/compatibility.md) and
+  [release notes](docs/release-notes-1.1.0.md)
+* [How it works](docs/architecture.md) and [artifact format](docs/artifact-format.md)
+* [Contributing](AGENTS.md)
 
-* Stable profiles: `linux-bpfel-v3` (base) and
-  `linux-bpfel-v3-hash`.
-* Preview profiles, tested without a stability promise:
-  `-core`, `-lru`, `-net`, `-reserve`, `-subprog` and `-uprobe`.
-  Per-CPU-hash maps are not admitted.
-* Examples cover XDP, tracepoints, socket filters, TC classifiers
-  and uprobes. See the [SDK](docs/sdk.md), [supported language
-  subset](docs/supported-subset.md) and
-  [compatibility table](docs/compatibility.md) for the exact
-  limits on programs, maps and helpers.
+## License
 
-The [release evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.2.md) records 28 suites
-on five exact x86-64 KVM guest builds (140/140). The
-[1.0.2 release notes](docs/release-notes-1.0.2.md) explain why
-this release carries forward the 1.0.1 guest results. This is
-not a claim about other kernels, hardware or performance.
+First-party material uses **Apache-2.0 WITH LLVM-exception**. See
+[LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
+[licensing](docs/licensing.md). Dependencies and your own BPF programs keep
+their own licenses. A license declaration in an ELF file must be true for the
+program; do not change it to get access to a kernel function.
 
-## Contributing
+MojoBPF is an independent open-source project and is not affiliated with or
+endorsed by Modular, Inc.
 
-Read the [contribution requirements](AGENTS.md) and
-[host test setup](docs/install.md#run-the-test-lanes). For the
-pipeline and its [limits](docs/architecture.md#explicit-non-claims),
-see [architecture](docs/architecture.md), [artifact format](docs/artifact-format.md),
-[diagnostics](docs/diagnostics.md) and [licensing](docs/licensing.md).
-
-First-party material uses **Apache-2.0 WITH LLVM-exception**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Dependencies and user-authored BPF programs retain their own licensing. An ELF license declaration must accurately reflect its program and must not be changed automatically to gain kernel API access.
-
-MojoBPF is an independent open-source project and is not affiliated with or endorsed by Modular, Inc.
-
-MAX® and Mojo® are trademarks of Modular, Inc. used under license. Attribution follows [Modular's policy](https://www.modular.com/legal/trademark).
+MAX® and Mojo® are trademarks of Modular, Inc. used under license.
+Attribution follows [Modular's policy](https://www.modular.com/legal/trademark).
