@@ -3,7 +3,7 @@
 
 Builds ``examples/packet_counter/packet_counter.mojo`` through the
 genuine pipeline (``mojo build --emit llvm`` with the packaged SDK
-on the import path -> ``compiler/mojo_ir_adapter.py`` ->
+on the import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``) and asserts the combined contract
 the kernel suite relies on:
 
@@ -59,9 +59,13 @@ BYTESUM_MUTATED_SOURCE = os.path.join(
     "packet_counter_bytesum_mutated.mojo",
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 import audit  # noqa: E402
 import mojo_ir_adapter as adapter  # noqa: E402

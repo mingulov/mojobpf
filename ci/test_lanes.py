@@ -32,6 +32,7 @@ except ImportError:
 OWNERS = {
     'unit': (
         'tests/harness/test_tool_admission.py',
+        'tests/unit/test_adapter_admission.py',
         'tests/unit/test_artifact_publication.py',
         'tests/unit/test_check_build_agreement.py',
         'tests/unit/test_ci_workflow_contract.py',
@@ -49,7 +50,6 @@ OWNERS = {
         'tests/unit/test_leakage_guard.py',
         'tests/unit/test_manifest.py',
         'tests/unit/test_matrix_runner.py',
-        'tests/unit/test_mirror_sync.py',
         'tests/unit/test_safeio.py',
         'tests/unit/test_schema_conformance.py',
         'tests/unit/test_sdk_surface.py',
@@ -133,7 +133,6 @@ OWNERS = {
         'tests/ir/test_helper_lowering.py',
         'tests/ir/test_optimization_invariants.py',
         'tests/ir/test_probe_abi.py',
-        'tests/packaging/test_adapter_generation.py',
         'tests/packaging/test_installed_build.py',
         'tests/packaging/test_installed_diagnostics.py',
         'tests/packaging/test_sdk_compat.py',
@@ -279,7 +278,6 @@ MODULE_SECONDS = {
     'tests/elf/test_mutations.py': 26,
     'tests/elf/test_net_struct.py': 45,
     'tests/ir/test_optimization_invariants.py': 40,
-    'tests/packaging/test_adapter_generation.py': 23,
     'tests/packaging/test_installed_diagnostics.py': 21,
     'tests/packaging/test_sdk_compat.py': 66,
     'tests/unit/test_build_commands.py': 121,
@@ -289,7 +287,6 @@ MODULE_SECONDS = {
     'tests/unit/test_guard_spawns.py': 33,
     'tests/unit/test_guest_proc.py': 115,
     'tests/unit/test_matrix_runner.py': 28,
-    'tests/unit/test_native_adapter.py': 71,
     'tests/unit/test_verify.py': 41,
 }
 DEFAULT_SECONDS = 5

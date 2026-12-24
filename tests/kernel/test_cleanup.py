@@ -74,7 +74,9 @@ OOB_SOURCE = os.path.join(
 CONSUMER_DIR = os.path.join(
     REPO_ROOT, "tests", "packaging", "external_consumer"
 )
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 SDK_INCLUDE = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "sdk"

@@ -114,7 +114,9 @@ def build(tmp_path, source, *, entry="program", profile="linux-bpfel-v3",
     return build_project(BuildRequest(
         manifest_path=str(path),
         out_dir=str(tmp_path / "out"),
-        adapter_path=str(ROOT / "compiler" / "adapter_service.py"),
+        adapter_path=str(
+            ROOT / "src/mojobpf/resources/adapter/adapter_service.py"
+        ),
         lockfile_path=str(ROOT / "toolchains.lock.json"),
     ))
 

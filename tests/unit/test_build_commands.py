@@ -67,8 +67,12 @@ import pytest
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
-SIBLING = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
+SIBLING = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 
 def _assemble_btf(directives):
@@ -2192,8 +2196,12 @@ def test_adapter_rejection_propagates_through_build():
     parent = tempfile.mkdtemp(prefix="build-reject-")
     manifest_path, out_dir = write_project(parent)
     # The fixture frontend emits canned text the real adapter rejects.
+    # A copy is an explicit adapter: the fixture lock pins no packaged one.
+    copied = os.path.join(parent, "adapter")
+    shutil.copytree(os.path.dirname(SERVICE), copied)
     result = build_fixture(
-        manifest_path, out_dir, parent, adapter=SERVICE
+        manifest_path, out_dir, parent,
+        adapter=os.path.join(copied, os.path.basename(SERVICE)),
     )
     assert result.success is False
     assert len(result.diagnostics) == 1

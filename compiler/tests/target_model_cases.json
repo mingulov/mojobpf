@@ -260,7 +260,7 @@
       "proof": "All function definitions and declarations are inventoried; no attached metadata has a proof in this source model, and none is stripped."
     }
   ],
-  "legacy_corpus_sha256": "062a4e7c080d43232ed2b1a1f1422b5855c64d54e5609e1aed14aa4f07f1e36a",
+  "legacy_corpus_sha256": "2dff3de3098c3f83e8b8f67a3434eed1d6923c111e061b90271906b322457be2",
   "legacy_cases": [
     {
       "id": "test_liveness_call_result_use_is_not_a_crossing",

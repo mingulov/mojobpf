@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Language-subset gates: positives validate, negatives fail precisely.
 
-Drives the frozen IR audit (``compiler/audit.py``) over genuine
+Drives the frozen IR audit (``audit.py``) over genuine
 frontend output for every fixture in this directory, plus the two
 source-level negatives the frontend itself refuses. Each negative
 names its rejecting layer and its exact evidence:
@@ -46,7 +46,9 @@ REPO_ROOT = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import audit
@@ -54,7 +56,9 @@ from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 SUBSET_DIR = os.path.dirname(os.path.abspath(__file__))
 COMPILE_DIR = os.path.dirname(SUBSET_DIR)
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 SDK_INCLUDE = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "sdk"
 )

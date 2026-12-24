@@ -51,7 +51,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import audit
@@ -76,8 +78,12 @@ DEEP_STACK_SOURCE = os.path.join(
 SDK_INCLUDE = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "sdk"
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 
 STAGE = "adapter.audit"

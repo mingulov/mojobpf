@@ -54,7 +54,9 @@ ROUNDTRIP_SOURCE = os.path.join(
 CORE_SOURCE = os.path.join(
     REPO_ROOT, "tests", "core", "core_read.mojo"
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 PIXI_BIN = os.path.join(REPO_ROOT, ".pixi", "envs", "default", "bin")
 
@@ -100,7 +102,6 @@ def test_btf_flags_uapi_bits():
 
 
 DESCRIPTOR_PATHS = (
-    os.path.join("compiler", "admission.json"),
     os.path.join("src", "mojobpf", "resources", "adapter",
                  "admission.json"),
 )

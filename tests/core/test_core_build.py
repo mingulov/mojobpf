@@ -47,7 +47,9 @@ CORE_SOURCE = os.path.join(REPO_ROOT, "tests", "core", "core_read.mojo")
 READER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "core", "btfext_reader.py"
 )
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 PIXI_BIN = os.path.join(REPO_ROOT, ".pixi", "envs", "default", "bin")
 MAP_SOURCE = os.path.join(

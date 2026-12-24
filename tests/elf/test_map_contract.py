@@ -3,7 +3,7 @@
 
 Builds ``tests/compile/maps_roundtrip_named.mojo`` through the genuine
 pipeline (``mojo build --emit llvm`` with the packaged SDK on the
-import path -> ``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
+import path -> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
 -mcpu=v3``) and asserts the map contract the kernel suites rely on:
 
 * the named-flags spelling (``BPF_ANY``) lowers to the exact canonical
@@ -55,9 +55,13 @@ from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 import audit  # noqa: E402
 
 EM_BPF = 247

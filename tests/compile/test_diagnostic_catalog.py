@@ -51,7 +51,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import audit
@@ -77,7 +79,9 @@ from mojobpf.toolchain import (  # noqa: E402
     probe_toolchain,
 )
 
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 FIXTURE_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "unsupported"

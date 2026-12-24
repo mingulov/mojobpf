@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Subset rejection: every prohibited behavior fails with its code.
 
-Drives ``compiler/audit.py`` over the ``tests/compile/unsupported/``
+Drives ``audit.py`` over the ``tests/compile/unsupported/``
 fixtures (one per prohibited reachable behavior) and asserts each
 rejection carries its exact MBPF3xx code at stage ``adapter.audit``.
 The one-lane positive fixture must validate. Genuine-frontend checks
@@ -23,7 +23,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import audit

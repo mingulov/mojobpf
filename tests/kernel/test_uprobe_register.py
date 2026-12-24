@@ -91,7 +91,9 @@ HOLDER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "uprobe_attach.c"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # Qualified object bytes (independent direct-path pins; the
 # structure suite pins the same bytes).
@@ -171,7 +173,7 @@ def stack_depth_line():
             "evidence; refusing to guess" % vng_release()
         )
 # Lowering model contract, pinned with
-# compiler/adapter_service.py LOWER_MODEL_ID; a skew fails
+# adapter_service.py LOWER_MODEL_ID; a skew fails
 # loudly at spec parse, never as a silent mismatch.
 GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 MUTANT_OBJECT_HASH = (

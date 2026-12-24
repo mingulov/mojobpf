@@ -4,7 +4,7 @@
 Builds the multi-pair round trips (2, 3, and 4 pairs) and the
 delete probes (1 to 4 deletions) through the genuine pipeline
 (``mojo build --emit llvm`` with the packaged SDK on the import
-path -> ``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
+path -> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
 -mcpu=v3``), then boots one disposable Linux guest and proves the
 behavior per shape:
 
@@ -63,7 +63,9 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 XDP_PASS = 2
 # Guest release under test. The VM matrix selects the lane through
@@ -78,7 +80,7 @@ VNG_TIMEOUT = 1500
 # route must earn its own builder.
 GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
 # Lowering model contract, pinned with
-# compiler/adapter_service.py LOWER_MODEL_ID; a skew fails
+# adapter_service.py LOWER_MODEL_ID; a skew fails
 # loudly at spec parse, never as a silent mismatch.
 GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 

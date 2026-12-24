@@ -68,8 +68,12 @@ from test_inspect_btf import _valid_blob as _map_attr_blob  # noqa: E402
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-AUDIT = os.path.join(REPO_ROOT, "compiler", "audit.py")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+AUDIT = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "audit.py"
+)
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 SCHEMA_DIR = os.path.join(REPO_ROOT, "schemas")
 
 APACHE = "Apache-2.0 WITH LLVM-exception"

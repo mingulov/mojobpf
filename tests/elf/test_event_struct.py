@@ -4,7 +4,7 @@
 Builds ``examples/tracepoint_events/emitter.mojo`` (and the small,
 TGID-mutant, and version-mutant siblings) through the genuine
 pipeline (``mojo build --emit llvm`` with the packaged SDK on the
-import path -> ``compiler/mojo_ir_adapter.py`` ->
+import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``) and asserts each resulting object
 is a conventional BPF relocatable for one tracepoint program:
 EM_BPF machine type, exactly one executable section
@@ -57,7 +57,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import mojo_ir_adapter as adapter  # noqa: E402
@@ -76,7 +78,9 @@ TGID_SOURCE = os.path.join(EVENT_DIR, "emitter_tgid_mutated.mojo")
 V2_SOURCE = os.path.join(EVENT_DIR, "emitter_v2_mutated.mojo")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 SDK_EVENTS = os.path.join(SDK_INCLUDE, "mojobpf", "events.mojo")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 ABI_RECORD = os.path.join(REPO_ROOT, "tests", "elf", "abi_layouts.json")
 EVENT_PROBE = os.path.join(
     REPO_ROOT, "tests", "elf", "event_layouts_probe.mojo"

@@ -2,7 +2,7 @@
 """Structural checks for the Mojo-built XDP object.
 
 Builds ``examples/xdp_pass/xdp_pass.mojo`` through the genuine pipeline
-(``mojo build --emit llvm`` -> ``compiler/mojo_ir_adapter.py`` ->
+(``mojo build --emit llvm`` -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``) and asserts the resulting object is a
 minimal single-entrypoint BPF relocatable: EM_BPF machine type, exactly one
 executable section holding exactly one function (``xdp_entry``), the exact
@@ -42,7 +42,9 @@ REPO_ROOT = os.path.dirname(
 EXAMPLE_SOURCE = os.path.join(
     REPO_ROOT, "examples", "xdp_pass", "xdp_pass.mojo"
 )
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 EM_BPF = 247
 ET_REL = 1

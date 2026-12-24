@@ -69,7 +69,7 @@ PINNED_GENERATED_DROPPED = (
 # of silently narrowing.
 REQUIRED_SHIPPED = (
     "src/mojobpf/cli.py",
-    "compiler/audit.py",
+    "compiler/lib/General.cpp",
     "src/mojobpf/resources/adapter/audit.py",
     "MANIFEST.in",
 )

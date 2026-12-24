@@ -8,7 +8,7 @@ Builds the one-pair per-CPU-hash round trip
 per-CPU-hash probe (``tests/compile/percpuhash_delete1.mojo``), and
 the out-of-bounds and unchecked negatives through the genuine
 pipeline (``mojo build --emit llvm`` with the packaged SDK on the
-import path -> ``compiler/mojo_ir_adapter.py`` ->
+import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable
 2-CPU Linux guest and drives the per-CPU-hash map lifecycle
 with unmodified bpftool plus a staged raw-syscall probe for the
@@ -136,7 +136,9 @@ CREF_SOURCE = os.path.join(
     REPO_ROOT, "tests", "reference_c", "percpuhash_roundtrip_ref.bpf.c"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 
 XDP_PASS = 2

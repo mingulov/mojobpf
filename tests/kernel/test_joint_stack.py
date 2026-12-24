@@ -3,7 +3,7 @@
 
 Builds ``tests/compile/map_roundtrip.mojo`` and its plus-two mutation
 through the genuine pipeline (``mojo build --emit llvm`` with the
-packaged SDK on the import path -> ``compiler/mojo_ir_adapter.py`` ->
+packaged SDK on the import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux guest
 on the WP-5 joint lane and executes the bpftool baseline legs
 (load type xdp, userspace init key 0 to 41, one kernel test-run,
@@ -55,7 +55,9 @@ COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 BASE_SOURCE = os.path.join(COMPILE_DIR, "map_roundtrip.mojo")
 MUTATED_SOURCE = os.path.join(COMPILE_DIR, "map_roundtrip_mutated.mojo")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 DRIVER_SOURCE = os.path.join(REPO_ROOT, "tests", "kernel", "joint_driver.mojo")
 # Independent consumer inputs (read-only; never defaulted so a joint
 # run always names the exact consumer bytes under test):

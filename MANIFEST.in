@@ -1,10 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Fail-closed packaging inputs: the adapter generator plus the
-# authoritative compiler/ sources it derives the packaged
-# resources/adapter/ copies (and the admission descriptor) from.
-# A wheel built from this sdist regenerates from these files; the
-# build hook refuses to package stale bytes without them.
-include tools/generate_adapter_resources.py
 # Lock regeneration for machines the reviewed pins do not cover
 # (docs/install.md): the refresh tool plus the inventory probe it
 # consumes. Both run from an unpacked archive with no checkout.
@@ -34,12 +28,10 @@ include toolchains.lock.json pixi.toml pixi.lock
 include quickstart/counter quickstart/counter.py quickstart/acceptance.py quickstart/pixi.toml quickstart/pixi.lock
 include tests/compile/probe.mojo tests/compile/map_roundtrip.mojo tests/compile/map_roundtrip_mutated.mojo
 include tests/ir/test_audit.py
-include tests/harness/mirror_sync.py
 include tests/harness/packaging_source.py
 include tests/codegen_cost/cases.json tests/codegen_cost/collect.py
 include tests/packaging/sdist-members.json
 include tests/packaging/test_wheel_contents.py tests/packaging/test_sdist_distribution.py
-include tests/packaging/test_adapter_generation.py
 # Archive self-containment: docs/compiler-target-model.md links this
 # cited acceptance file, so the archive must carry it for its own
 # markdown links to resolve (test_all_archive_markdown_links_resolve).

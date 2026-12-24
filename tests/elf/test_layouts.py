@@ -56,14 +56,18 @@ from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 SDK_DIR = os.path.join(SDK_INCLUDE, "mojobpf")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 LAYOUT_PROBE = os.path.join(REPO_ROOT, "tests", "elf", "layouts_probe.mojo")
 C_FIXTURE = os.path.join(
     REPO_ROOT, "tests", "reference_c", "sdk_layouts.c"
 )
 RECORD_PATH = os.path.join(REPO_ROOT, "tests", "elf", "abi_layouts.json")
 
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 import audit  # noqa: E402
 
 EM_BPF = 247

@@ -17,8 +17,12 @@ import shutil
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-AUDIT = os.path.join(REPO_ROOT, "compiler", "audit.py")
-TABLE = os.path.join(REPO_ROOT, "compiler", "target_proof_table.json")
+AUDIT = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "audit.py"
+)
+TABLE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "target_proof_table.json"
+)
 
 
 def load_module(name, path):

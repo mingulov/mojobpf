@@ -43,7 +43,7 @@ sys.path.insert(
     0,
     os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "..",
-        "compiler",
+        "src", "mojobpf", "resources", "adapter",
     ),
 )
 
@@ -143,7 +143,9 @@ TC_STORE_SOURCE = os.path.join(
 TC_LOADMAP_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "tc_loadmap.mojo"
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 SRC_DIR = os.path.join(REPO_ROOT, "src")
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 

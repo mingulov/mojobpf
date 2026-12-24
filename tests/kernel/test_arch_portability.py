@@ -3,7 +3,7 @@
 
 Builds one representative object per supported shape through the
 genuine pipeline (``mojo build --emit llvm`` with the packaged SDK
-on the import path -> ``compiler/mojo_ir_adapter.py`` ->
+on the import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux
 guest and proves the SAME behavior the x86 lanes prove, on whatever
 architecture the guest runs:
@@ -106,7 +106,9 @@ COUNTER_SOURCE = os.path.join(
 EMITTER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "tracepoint_events", "emitter.mojo"
 )
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 WORKLOAD_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "syscall_workload.c"

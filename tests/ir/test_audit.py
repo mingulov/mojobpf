@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Unit tests for the IR audit (``compiler/audit.py``).
+"""Unit tests for the IR audit (``audit.py``).
 
 Exercises the audit's exact codes, stages, locations, and edge cases
 with inline IR modules: liveness crossings and non-crossings, operand
@@ -25,7 +25,9 @@ import sys
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 
 import audit
 
