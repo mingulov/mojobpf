@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "checked_in_function"
+
+[target]
+profile = "linux-bpfel-v3-subprog"
+core = false
+
+[artifact]
+name = "checked_in_function"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "checked_in_function"
+program_type = "xdp"
+section = "xdp"
