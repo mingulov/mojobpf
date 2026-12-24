@@ -4,7 +4,7 @@
 Every other guest suite builds Mojo with
 ``mojobpf.build.FRONTEND_TARGET_FLAGS``; the subset-kernel
 builder omitted them, so a bare ``mojo build`` emitted
-host-native attributes the adapter rejects (``MBPF301``)
+host-native attributes that do not belong in a BPF program
 on any non-znver4 host. Requires the pinned toolchain.
 """
 

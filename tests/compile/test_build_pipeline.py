@@ -174,9 +174,9 @@ EXPECTED_PINS = {
         "raw_ir":
             "d5f41fb976c047a2cef42656b5cbc02d7f64343978954d7e034f7c29a014b113",
         "adapted_ir":
-            "ba336ce6a342c87e7fa6186b3c2c8730b9b3b0f494845d257644590c22de63cd",
+            "0ff2cf2c5eea43b634725ee572c1885d06cab293b0948b2d2ac8bdfb2c122751",
         "object":
-            "c0adc9355b3decb8e9c81bac239db82219fe57634948515d30827b83e9253fe0",
+            "5215c238be9ce8f10f10b8764646102a5ad816ea2609a13c71d791e5d8079ebe",
     },
     "subprog": {
         "object":
@@ -1434,16 +1434,18 @@ def test_a_core_object_must_match_the_manifest():
         _mutate_value_size(built, out_dir, "core_value8", 8),
     ):
         assert object_problem(wrong, facts).code == "MBPF216"
-    # The older lowering always emits one entry.
+    # The manifest decides the number of entries.
     with open(manifest_path, encoding="utf-8") as handle:
         text = handle.read()
     assert text.count("max_entries = 1") == 1
     with open(manifest_path, "w", encoding="utf-8") as handle:
         handle.write(text.replace("max_entries = 1", "max_entries = 2"))
-    out_dir = os.path.join(out_dir, "two")
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    assert [d.code for d in result.diagnostics] == ["MBPF216"]
+    two_dir = os.path.join(out_dir, "two")
+    result = build(manifest_path, two_dir)
+    assert result.success is True, result.diagnostics
+    two = manifest_maps(parse_manifest(manifest_path), ["mojobpf_map0"])
+    assert object_problem(result.artifacts[0].path, two) is None
+    assert object_problem(built, two).code == "MBPF216"
 
 
 def test_the_object_must_match_the_manifest():

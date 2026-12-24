@@ -842,7 +842,7 @@ def test_gate_212_malformed_adapter_response():
         {
             "schema_version": 1,
             "ok": True,
-            "outputs": {"adapted_ir": staged, "route": "general"},
+            "outputs": {"adapted_ir": staged},
             "diagnostics": [],
         },
         response_path,
@@ -850,7 +850,7 @@ def test_gate_212_malformed_adapter_response():
         exit_code=0,
         adapter_dir=root,
     )
-    assert good == (staged, "general"), neighbor_diagnostics
+    assert good == staged, neighbor_diagnostics
     assert neighbor_diagnostics == []
     print("PASS MBPF212 exact + neighbor interprets")
 
@@ -1742,12 +1742,9 @@ def test_enrich_seam_fail_safes_keep_originals():
         [("MBPF305", "line 7"), ("MBPF307", None)], bare
     )
     assert after == before == ["line 7", None], after
-    # MBPF301 and non-audit codes are never candidates.
-    after, before = run(
-        [("MBPF301", None), ("MBPF106", "some/path")],
-        seam_g1(source_abs),
-    )
-    assert after == before == [None, "some/path"], after
+    # Codes of other steps are never candidates.
+    after, before = run([("MBPF106", "some/path")], seam_g1(source_abs))
+    assert after == before == ["some/path"], after
     print("PASS seam fail-safes keep originals")
 
 
