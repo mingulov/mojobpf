@@ -1390,6 +1390,31 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def failure_reason(log_path):
+    """The lines of a suite's log that say why it failed.
+
+    That is each FAIL or ENVFAIL line with the details below it, or
+    the end of the log if no line starts so.
+    """
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, TypeError):
+        return []
+    lines = [line[:300] for line in lines if not line.startswith("MOJOBPF_")]
+    shown, details = [], 0
+    for line in lines:
+        if line.startswith(("FAIL ", "ENVFAIL ")):
+            details = 10
+        elif line.startswith(("PASS ", "caught: ")) or not details:
+            details = 0
+            continue
+        else:
+            details -= 1
+        shown.append(line)
+    return shown or lines[-20:]
+
+
 def git_head():
     try:
         completed = subprocess.run(
@@ -3395,6 +3420,10 @@ def main(argv=None):
                     record["elapsed_secs"] or 0,
                 )
             )
+            if record["outcome"] != "pass":
+                reason = [record.get("note"), *failure_reason(record.get("log"))]
+                for line in filter(None, reason):
+                    print("  | %s" % line)
             sys.stdout.flush()
 
     report = {
