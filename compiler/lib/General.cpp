@@ -1299,19 +1299,22 @@ public:
   void optimize(Function &F, bool HasLocals, bool HasCopies) {
     // Zeros in a loop would count towards the size up to which it is unrolled.
     if (HasCopies) removeDeadStores(F);
+    hideDivisions(F, /*OfInputs=*/true);
     unrollLoops(F);
+    showDivisions(F);
     if (HasLocals) removeDeadStores(F);
     zeroUndefined(F);
     expandSignedMinMax(F);
     compareUnsigned(F);
     addressWhereUsed(F);
-    hideDivisions(F);
+    hideDivisions(F, /*OfInputs=*/false);
     if (HasLocals) hideStackOffsets(F);
     putLoopHeadsFirst(F);
   }
 
 private:
   const Triple Target{"bpfel-unknown-none"};
+  static constexpr StringLiteral HiddenDivision{"mojobpf-division"};
 
   Error retarget() {
     if (auto E = createMachine()) return E;
@@ -1524,21 +1527,47 @@ private:
     }
   }
 
-  // llc drops a limit that changes nothing, such as the mask in "n % 10 & 15".
-  // Up to Linux 6.18 the kernel knows nothing about the result of a division
-  // and needs the limit. An empty template hides from llc what it knows.
-  void hideDivisions(Function &F) {
+  // LLVM drops a limit that changes nothing, such as the mask in "n % 10 & 15"
+  // or the check "n % 10 < 10". Up to Linux 6.18 the kernel knows nothing about
+  // the result of a division and needs the limit. So hide from llc and from the
+  // passes that unroll loops what they know, with an empty template. For the
+  // latter only OfInputs: a divided loop counter becomes a constant.
+  void hideDivisions(Function &F, bool OfInputs) {
     for (Instruction &I : make_early_inc_range(instructions(F))) {
       if (I.getOpcode() != Instruction::UDiv && I.getOpcode() != Instruction::URem) continue;
+      if (OfInputs && !dependsOnInput(I)) continue;
       IRBuilder<> B(I.getNextNode());
       Type *Wide = I.getType()->getIntegerBitWidth() > 32 ? B.getInt64Ty() : B.getInt32Ty();
       auto *Same = FunctionType::get(Wide, {Wide}, false);
       SmallVector<Use *, 8> Uses(make_pointer_range(I.uses()));
-      Value *Hidden = B.CreateCall(InlineAsm::get(Same, "", "=r,0", /*hasSideEffects=*/false),
-                                   B.CreateZExt(&I, Wide));
-      Hidden = B.CreateTrunc(Hidden, I.getType());
-      for (Use *U : Uses) U->set(Hidden);
+      auto *Hidden = B.CreateCall(InlineAsm::get(Same, "", "=r,0", /*hasSideEffects=*/false),
+                                  B.CreateZExt(&I, Wide));
+      if (OfInputs) Hidden->addFnAttr(Attribute::get(M.getContext(), HiddenDivision));
+      Value *Narrow = B.CreateTrunc(Hidden, I.getType());
+      for (Use *U : Uses) U->set(Narrow);
     }
+  }
+
+  // compareUnsigned needs to know that a quotient is not negative.
+  void showDivisions(Function &F) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *Call = dyn_cast<CallInst>(&I);
+      if (!Call || !Call->hasFnAttr(HiddenDivision)) continue;
+      Call->replaceAllUsesWith(Call->getArgOperand(0));
+      Call->eraseFromParent();
+    }
+  }
+
+  static bool dependsOnInput(Instruction &I) {
+    SmallVector<Value *, 8> Work{&I};
+    SmallPtrSet<Value *, 8> Seen;
+    while (!Work.empty()) {
+      Value *V = Work.pop_back_val();
+      if (isa<Constant>(V) || !Seen.insert(V).second) continue;
+      if (!isa<PHINode, BinaryOperator, CastInst, SelectInst, CmpInst, FreezeInst>(V)) return true;
+      append_range(Work, cast<Instruction>(V)->operands());
+    }
+    return false;
   }
 
   // Whether V points into a map value or a local variable, as far as the

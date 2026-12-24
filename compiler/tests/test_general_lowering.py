@@ -1369,6 +1369,72 @@ def test_limit_after_a_division_stays(tmp_path, operation, limit):
     assert machine.run(bytes(64)) == 2
 
 
+@pytest.mark.parametrize("limit", ["%c = icmp ult i64 %x, 10",
+                                   "%c = icmp ult i64 %x, 16",
+                                   "%c = icmp slt i64 %x, 10",
+                                   "%n = and i64 %x, 15"])
+def test_limit_after_a_division_stays_in_a_short_loop(tmp_path, limit):
+    # The passes that unroll the loop know as much as llc does. The number is
+    # 6 + i in each round.
+    check = "icmp" in limit
+    index = "%x" if check else "%n"
+    text = module(f"""
+  %a = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %a
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %s = sub i64 %t, {KTIME - 6}
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %after ]
+  %y = add i64 %s, %i
+  %x = urem i64 %y, 10
+  {limit}
+  br i1 {"%c" if check else "true"}, label %count, label %after
+count:
+  %p = getelementptr i8, ptr %a, i64 {index}
+  %old = load i8, ptr %p
+  %new = add i8 %old, 1
+  store i8 %new, ptr %p
+  br label %after
+after:
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 4
+  br i1 %more, label %loop, label %done
+done:
+  %q = getelementptr i8, ptr %a, i64 6
+  %w = load i32, ptr %q, align 1
+  %v = zext i32 %w to i64{STORE}""")
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    assert machine.run(bytes(64)) == 2
+    assert machine.read_map("m") == {1: 0x01010101}
+    kinds = [op for op, _, _, _ in machine.code]
+    assert kinds.count(0x97) == 4, "the loop is not unrolled"
+    limits = [op for op in kinds if op == 0x57 or op == 0x54 or (
+        op & 7 in (5, 6) and op >> 4 not in (0, 8, 9))]
+    assert len(limits) >= 4
+
+
+def test_divided_counter_of_an_unrolled_loop_is_a_constant(tmp_path):
+    text = module(f"""
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %loop ]
+  %n = phi i64 [ %t, %start ], [ %v, %loop ]
+  %half = udiv i64 %i, 2
+  %v = add i64 %n, %half
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 4
+  br i1 %more, label %loop, label %done
+done:{STORE}""")
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    assert machine.run(bytes(64)) == 2
+    assert machine.read_map("m") == {1: KTIME + 2}
+    assert not [op for op, _, _, _ in machine.code if op in (0x37, 0x77)]
+
+
 def test_input_that_fills_whole_pages(tmp_path):
     # LLVM maps such a file into memory, where no zero byte follows it.
     text = module(f"""

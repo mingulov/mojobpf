@@ -141,7 +141,9 @@ does stand in its way. After the last optimization the lowering therefore
 - passes the result of a division or remainder through an empty assembly
   template. `llc` would drop the mask in `n % 10 & 15`, which changes nothing,
   but Linux up to 6.18 knows nothing about the result without it
-  (`compiler/tests/test_general_lowering.py::test_limit_after_a_division_stays`);
+  (`compiler/tests/test_general_lowering.py::test_limit_after_a_division_stays`).
+  The template is there while loops are unrolled, too
+  (`compiler/tests/test_general_lowering.py::test_limit_after_a_division_stays_in_a_short_loop`);
 - passes a variable offset into a local variable, also one chosen from two
   constants, through such a template. `llc` would add it with `|=`
   where the bits of offset and address cannot overlap, and the kernel refuses
