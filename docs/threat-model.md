@@ -101,8 +101,8 @@ traversal escaping the bpffs scope for load or `rm -f`.
 Rules:
 
 - Outside explicit discovery mode (lockfile omitted, non-qualifying;
-  `check` exits 3, `doctor` always exits 0 as an observational
-  report), every executed tool byte range carries a hash pin:
+  `check` exits 3, `doctor` without `--strict` exits 0 and only
+  reports), every executed tool byte range carries a hash pin:
   tools, adapter, and with `verify --kernels-lock` the runner and
   QEMU. Without that option `verify` records the runner and QEMU it
   found, and its result says that no pin was enforced. A build records

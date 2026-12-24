@@ -169,9 +169,10 @@ compare the paths and versions with `mojobpf doctor` and
 `llc --version`. For a deliberate local build, follow
 [Lockfile for your machine](#lockfile-for-your-machine) below.
 Resolve missing or broken tools (`MBPF103`) first. A missing guest
-runner is fine. The strict check gates Mojo, `llc` and `bpftool`, and
-that `mojobpf-lower` is there. No lock pins `mojobpf-lower` and `opt`,
-so check these two yourself. Both must report LLVM 22.1.8:
+runner is fine. The strict check gates Mojo, `llc` and `bpftool`. From
+1.1.0 it also checks that `mojobpf-lower` is there. No lock pins
+`mojobpf-lower` and `opt`, so check these two yourself. Both must report
+LLVM 22.1.8:
 
 ```bash
 "$MOJOBPF_LOWER" --version
@@ -390,6 +391,9 @@ intended. Then run this in your project directory:
 ```bash
 mojobpf lock
 ```
+
+This command is new in 1.1.0. With 1.0.2 or 1.0.3, use the script in the
+[1.0.2 version of this page](https://github.com/mingulov/mojobpf/blob/v1.0.2/docs/install.md#lockfile-for-your-machine).
 
 It creates `toolchains.local.lock.json` with the version and hash of
 `mojo`, `llc` and `bpftool`, plus the hashes of the installed adapter.
