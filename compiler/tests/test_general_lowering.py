@@ -20,7 +20,7 @@ from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
-from bpf_interp import Machine  # noqa: E402
+from bpf_interp import KTIME, Machine  # noqa: E402
 from mojobpf.capabilities import SUPPORTED_PROFILES  # noqa: E402
 from mojobpf.inspect import object_map_specs  # noqa: E402
 
@@ -102,6 +102,14 @@ def accepted(tmp_path, text, request=None):
                        bytes(value_size))
     machine.run(bytes(range(200)), None if section == "xdp" else bytes(192))
     return report, built
+
+
+def results(tmp_path, text):
+    """What the program returns and leaves in the map."""
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    code = machine.run(bytes(64))
+    return code, machine.read_map("m") if "m" in machine.maps else {}
 
 
 def refused(tmp_path, text, code, *words, line=None, request=None):
@@ -540,6 +548,8 @@ def test_a_map_call_as_the_first_instruction(tmp_path):
     ("  %v = add i64 undef, 1", "MBPF311", "before it is set"),
     ("  %v = shl i64 %n, 64", "MBPF311", "64 bits"),
     ("  %v = srem i64 %n, 3", "MBPF321", "signed division"),
+    ("  %v = add i64 %n, ptrtoint (ptr getelementptr inbounds (i8, "
+     "ptr inttoptr (i64 8 to ptr), i64 4) to i64)", "MBPF321", "constant"),
     ("  %w = zext i64 %n to i128\n  %v = trunc i128 %w to i64",
      "MBPF305", "128"),
     ("  %d = uitofp i64 %n to double\n  %v = fptoui double %d to i64",
@@ -551,8 +561,8 @@ def test_a_map_call_as_the_first_instruction(tmp_path):
      "MBPF304", "llvm.cttz"),
     ("  call void @llvm.trap()\n  %v = add i64 1, 1", "MBPF304",
      "llvm.trap"),
-], ids=["atomic", "volatile", "undef", "shift", "remainder", "wide", "float",
-        "variable-array", "cttz", "trap"])
+], ids=["atomic", "volatile", "undef", "shift", "remainder", "constant",
+        "wide", "float", "variable-array", "cttz", "trap"])
 def test_instructions(tmp_path, body, code, word):
     refused(tmp_path, module(
         f"  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"
@@ -594,6 +604,131 @@ def test_admitted_intrinsics_become_instructions(tmp_path, call, width):
     ))
     symbols = checked([llvm_tool("llvm-readelf"), "-s", "-r", built]).stdout
     assert "UND __" not in symbols and "R_BPF_64_32" not in symbols
+
+
+# --- operations that LLVM leaves undefined for some operands -------------
+
+M64 = (1 << 64) - 1
+# Four rounds, which are unrolled: LLVM then knows %i in each of them.
+ROUNDS = f"""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  br label %round
+round:
+  %i = phi i64 [ 0, %start ], [ %next, %round ]
+  %i32 = trunc i64 %i to i32
+%BODY
+  %r = call i64 @{UPDATE}(i64 %i, i64 %v, i64 0)
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 4
+  br i1 %more, label %round, label %done
+done:
+  ret i32 2"""
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("  %v = udiv i64 %n, %i", lambda i: KTIME // i if i else 0),
+    ("  %v = urem i64 %n, %i", lambda i: KTIME % i if i else KTIME),
+    ("  %d = sub i64 3, %i\n  %v = udiv i64 %n, %d",
+     lambda i: KTIME // (3 - i) if i < 3 else 0),
+    ("  %n32 = trunc i64 %n to i32\n  %q = udiv i32 %n32, %i32\n"
+     "  %v = zext i32 %q to i64", lambda i: KTIME // i if i else 0),
+    ("  %n8 = trunc i64 %n to i8\n  %i8 = trunc i64 %i to i8\n"
+     "  %q = urem i8 %n8, %i8\n  %v = zext i8 %q to i64",
+     lambda i: (KTIME & 255) % i if i else KTIME & 255),
+    ("  %v = udiv exact i64 7, %i", lambda i: 7 // i if i else 0),
+    ("  %v = call i64 @llvm.ctlz.i64(i64 %i, i1 true)",
+     lambda i: 64 - i.bit_length()),
+    ("  %x = add i64 %i, -9223372036854775808\n"
+     "  %v = call i64 @llvm.abs.i64(i64 %x, i1 true)",
+     lambda i: (1 << 63) - i),
+    ("  %c = shl i64 %i, 5\n  %v = shl i64 3, %c",
+     lambda i: 3 << (i * 32 % 64) & M64),
+    ("  %v = add nuw nsw i64 %i, -2", lambda i: i - 2 & M64),
+    ("  %v = sub nuw i64 1, %i", lambda i: 1 - i & M64),
+    ("  %v = mul nsw nuw i64 %i, 9223372036854775807",
+     lambda i: i * (M64 >> 1) & M64),
+    ("  %v = shl nuw nsw i64 -1, %i", lambda i: M64 << i & M64),
+    ("  %v = lshr exact i64 %i, 1", lambda i: i >> 1),
+    ("  %v = or disjoint i64 %i, 1", lambda i: i | 1),
+    ("  %x = sub i32 %i32, 2\n  %v = zext nneg i32 %x to i64",
+     lambda i: i - 2 & 0xFFFFFFFF),
+    ("  %x = trunc nuw i64 %i to i1\n  %v = zext i1 %x to i64",
+     lambda i: i & 1),
+    ("  %x = sub i64 %i, 2\n  %c = icmp samesign ult i64 %x, 1\n"
+     "  %v = zext i1 %c to i64", lambda i: int(i == 2)),
+    ("  %v = call range(i64 0, 2) i64 @llvm.umax.i64(i64 %i, i64 1)",
+     lambda i: max(i, 1)),
+    ("  %c = icmp ult i64 %i, 2\n  call void @llvm.assume(i1 %c)\n"
+     "  %w = zext i1 %c to i64\n  %v = add i64 %w, %i",
+     lambda i: i + (i < 2)),
+], ids=["udiv", "urem", "reversed", "udiv-32", "urem-8", "udiv-exact",
+        "ctlz", "abs", "shift", "add-nuw", "sub-nuw", "mul-nsw", "shl-nuw",
+        "lshr-exact", "or-disjoint", "zext-nneg", "trunc-nuw",
+        "icmp-samesign", "call-range", "assume"])
+def test_every_round_has_the_result_of_bpf(tmp_path, body, expected):
+    assert results(tmp_path, module(ROUNDS.replace("%BODY", body))) == (
+        2, {i: expected(i) for i in range(4)})
+
+
+@pytest.mark.parametrize("operation,expected", [
+    ("udiv", 0), ("urem", KTIME)])
+def test_a_literal_zero_as_the_divisor(tmp_path, operation, expected):
+    assert results(tmp_path, module(
+        "  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"
+        f"  %v = {operation} i64 %n, 0" + STORE)) == (2, {1: expected})
+
+
+def test_a_quotient_returned_by_the_program(tmp_path):
+    code, _ = results(tmp_path, module("""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %n32 = trunc i64 %n to i32
+  br label %round
+round:
+  %i = phi i32 [ 3, %start ], [ %next, %round ]
+  %q = udiv i32 %n32, %i
+  %next = sub i32 %i, 1
+  %last = icmp eq i32 %i, 0
+  br i1 %last, label %done, label %round
+done:
+  ret i32 %q"""))
+    assert code == 0
+
+
+def test_bits_of_a_loaded_flag_that_a_bool_does_not_have(tmp_path):
+    assert results(tmp_path, module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %cell = alloca i8
+  store i8 6, ptr %cell
+  %at = ptrtoint ptr %cell to i64
+  %p = call ptr asm "", "=r,0"(i64 %at)
+  %b = load i1, ptr %p
+  %v = zext i1 %b to i64""" + STORE)) == (2, {1: 0})
+
+
+def test_a_copy_onto_itself(tmp_path):
+    # An overlapping copy moves the bytes as they were before it.
+    assert results(tmp_path, module("""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %cell = alloca [24 x i8], align 8
+  store i64 %n, ptr %cell
+  %second = getelementptr i8, ptr %cell, i64 8
+  store i64 5, ptr %second
+  %third = getelementptr i8, ptr %cell, i64 16
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %second, ptr align 8 %cell, \
+i64 16, i1 false)
+  %v = load i64, ptr %third""".replace("\\\n", "") + STORE)) == (2, {1: 5})
+
+
+def test_shift_of_a_width_that_bpf_does_not_have(tmp_path):
+    text = """\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %x = trunc i64 %n to i24
+  %y = lshr i24 %x, COUNT
+  %v = zext i24 %y to i64""" + STORE
+    assert results(tmp_path, module(text.replace("COUNT", "3"))) == (
+        2, {1: (KTIME & 0xFFFFFF) >> 3})
+    refused(tmp_path, module(text.replace("COUNT", "%x")), "MBPF311",
+            "24-bit", line="lshr i24")
 
 
 @pytest.mark.parametrize("cases", [3, 40])

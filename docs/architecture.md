@@ -116,6 +116,15 @@ Linux 7.4 refuses some loops over packet bytes that it accepts as
 straight code. This happens last, so it cannot change what is refused
 (`tests/compile/test_general_programs.py::test_short_search_loop_is_unrolled`).
 
+LLVM may assume that an operation without a defined result never happens;
+BPF gives every operation a result. So before the first optimization, the
+lowering drops all flags and attributes that promise something about a
+value, and defines division by zero, shift counts and similar cases as BPF
+does (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`,
+`compiler/tests/test_general_lowering.py::test_every_round_has_the_result_of_bpf`).
+Memory is the exception: a program that indexes a local array out of
+bounds has no defined result, as in C.
+
 The build driver then checks the finished object without relying on the
 lowering's report: its helpers, sections, relocations and license fit
 the profile, and its map BTF equals the facts in the frontend's output

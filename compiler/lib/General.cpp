@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // One lowering for every program whose maps are declared in its source.
 //
-// The order is: simplify, check, lower. No optimization runs in between. The
-// two at the end of the lowering keep the meaning of a program that has passed
-// the checks, and none of its values is undefined any more.
+// The order is: simplify, check, lower. The first optimization that looks at
+// what values are runs at the end of the lowering. LLVM's optimizations keep
+// only results that LLVM defines, so before that three steps define the rest:
+//
+//   checkInstruction   refuses undef and poison operands and every operation
+//                      that is not on its list
+//   defineOperations   gives each operation on that list the result BPF gives,
+//                      for all operands, and drops all promises about values
+//   clearStack         gives every byte of every local variable the value zero
+//
+// One thing stays the author's: a load or store through a pointer must stay
+// inside the variable, packet or map value that the pointer belongs to.
 //
 //   simplify    one-lane vectors and structs become scalars, locals become
 //               values
 //   check       functions, calls, map facts, instructions, module data,
 //               stack size, kernel addresses
-//   lower       target, license, maps, map operations, helpers, zeroed stack,
-//               unrolled loops, map BTF
+//   lower       target, defined operations, license, maps, map operations,
+//               helpers, zeroed stack, unrolled loops, map BTF
 #include "mojobpf/General.h"
 #include "mojobpf/Lowering.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Analysis/CaptureTracking.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/Constants.h"
@@ -219,6 +229,12 @@ bool isMemoryType(Type *T) {
   if (auto *S = dyn_cast<StructType>(T))
     return !S->isOpaque() && all_of(S->elements(), isMemoryType);
   return isScalar(T);
+}
+// A constant expression with a flag such as inbounds, which can be broken.
+bool makesPromise(const Constant *C) {
+  auto *E = dyn_cast<ConstantExpr>(C);
+  return E && (cast<Operator>(E)->hasPoisonGeneratingFlags() ||
+               any_of(E->operands(), [](const Use &U) { return makesPromise(cast<Constant>(U)); }));
 }
 Error refuseType(const Type *T, const Instruction &At) {
   T = T->getScalarType();
@@ -846,6 +862,9 @@ private:
       Type *T = U->getType();
       if (T->isMetadataTy() || T->isLabelTy() || (isa<CallBase>(I) && isa<InlineAsm>(U))) continue;
       if (!isScalar(T)) return refuseType(T, I);
+      if (auto *C = dyn_cast<Constant>(U); C && makesPromise(C))
+        return refuse("MBPF321", "a constant is computed with an operation that may overflow",
+                      "compute the value or address in a variable", &I);
       if (isa<UndefValue>(U))
         return refuse("MBPF311", "a value is used before it is set",
                       "set every variable on every path before its first use", &I);
@@ -866,6 +885,10 @@ private:
         return refuse("MBPF311", "a " + Twine(I.getType()->getIntegerBitWidth()) +
                       "-bit value is shifted by " + Twine(N->getZExtValue()) + " bits",
                       "shift by less than the width of the value", &I);
+      if (!isPowerOf2_32(I.getType()->getIntegerBitWidth()) && !isa<ConstantInt>(I.getOperand(1)))
+        return refuse("MBPF311", "a " + Twine(I.getType()->getIntegerBitWidth()) +
+                      "-bit value is shifted by a variable number of bits",
+                      "shift a value of 8, 16, 32 or 64 bits", &I);
       return Error::success();
     case Instruction::SDiv: case Instruction::SRem:
       return refuse("MBPF321", "signed division has no BPF v3 instruction",
@@ -1024,7 +1047,7 @@ private:
 
   Error lower() {
     if (auto E = retarget()) return E;
-    defineShiftCounts();
+    defineOperations();
     // The author's variables, not the cells the map operations will add.
     DenseMap<Function *, SmallVector<AllocaInst *, 4>> Locals;
     for (Function *F : functions())
@@ -1082,19 +1105,103 @@ private:
     return Error::success();
   }
 
-  // LLVM gives no meaning to a shift by the width or more; BPF uses the low
-  // bits of the count. State that wherever the count is not known to fit.
-  void defineShiftCounts() {
+  // Give every operation that the checks admit a result for all operands, and
+  // the one that BPF gives. The optimizations after this may then use all that
+  // LLVM knows. Constant shift counts have been checked.
+  void defineOperations() {
+    for (Function *F : functions()) {
+      F->setAttributes(withoutPromises(F->getAttributes(), F->arg_size(), false));
+      for (Instruction &I : make_early_inc_range(instructions(*F))) dropPromises(I);
+    }
+    // What is known about an operand no longer rests on a promise.
     for (Function *F : functions())
-      for (Instruction &I : instructions(*F)) {
-        if (!I.isShift() || isa<ConstantInt>(I.getOperand(1))) continue;
-        unsigned Width = I.getType()->getIntegerBitWidth();
-        if (computeKnownBits(I.getOperand(1), M.getDataLayout()).getMaxValue().ult(Width) ||
-            !isPowerOf2_32(Width))
-          continue;
-        IRBuilder<> B(&I);
-        I.setOperand(1, B.CreateAnd(I.getOperand(1), Width - 1));
+      for (Instruction &I : make_early_inc_range(instructions(*F))) {
+        if (I.isShift()) defineShift(I);
+        if (I.getOpcode() == Instruction::UDiv || I.getOpcode() == Instruction::URem)
+          defineDivision(I);
       }
+  }
+
+  // Remove what only promises something about a value or the program: flags
+  // such as nuw and inbounds, metadata, attributes and assumptions.
+  void dropPromises(Instruction &I) {
+    I.dropPoisonGeneratingFlags();
+    I.dropUnknownNonDebugMetadata();
+    if (isa<AssumeInst, NoAliasScopeDeclInst>(I)) {
+      I.eraseFromParent();
+      return;
+    }
+    if (auto *Call = dyn_cast<CallInst>(&I))
+      Call->setAttributes(withoutPromises(Call->getAttributes(), Call->arg_size(),
+                                          isa<MemIntrinsic>(I)));
+    if (auto *N = dyn_cast<IntrinsicInst>(&I);
+        N && (N->getIntrinsicID() == Intrinsic::ctlz || N->getIntrinsicID() == Intrinsic::abs))
+      N->setArgOperand(1, ConstantInt::getFalse(M.getContext()));
+    IRBuilder<> B(&I);
+    // The two sides of a memcpy may not overlap. A memmove may need more
+    // registers, so keep the copy where one side is a variable of its own.
+    if (auto *Copy = dyn_cast<MemCpyInst>(&I)) {
+      const Value *To = getUnderlyingObject(Copy->getRawDest(), /*MaxLookup=*/0);
+      const Value *From = getUnderlyingObject(Copy->getRawSource(), /*MaxLookup=*/0);
+      auto IsApart = [](const Value *A, const Value *B) {
+        return isa<AllocaInst>(A) &&
+               (isa<AllocaInst>(B) || (!isa<PHINode, SelectInst>(B) &&
+                                       !PointerMayBeCaptured(A, /*ReturnCaptures=*/true)));
+      };
+      if (To != From && (IsApart(To, From) || IsApart(From, To))) return;
+      B.CreateMemMove(Copy->getRawDest(), Copy->getDestAlign(), Copy->getRawSource(),
+                      Copy->getSourceAlign(), Copy->getLength());
+      I.eraseFromParent();
+      return;
+    }
+    // A Bool in memory may have other bits than the lowest set.
+    if (auto *L = dyn_cast<LoadInst>(&I); L && L->getType()->isIntegerTy()) {
+      unsigned Width = L->getType()->getIntegerBitWidth();
+      if (Width % 8 == 0) return;
+      Value *Whole = B.CreateAlignedLoad(B.getIntNTy(alignTo(Width, 8)), L->getPointerOperand(),
+                                         L->getAlign());
+      L->replaceAllUsesWith(B.CreateTrunc(Whole, L->getType()));
+      L->eraseFromParent();
+    }
+  }
+
+  // An alignment of a block copy only selects the width of its loads.
+  AttributeList withoutPromises(const AttributeList &All, unsigned Arguments, bool KeepAlign) {
+    LLVMContext &C = M.getContext();
+    auto Keep = [&](AttributeSet Set) {
+      AttrBuilder B(C);
+      for (Attribute A : Set)
+        if (A.isStringAttribute() || A.isTypeAttribute() || A.hasAttribute(Attribute::ZExt) ||
+            A.hasAttribute(Attribute::SExt) || A.hasAttribute(Attribute::NoInline) ||
+            A.hasAttribute(Attribute::NoUnwind) ||
+            (KeepAlign && A.hasAttribute(Attribute::Alignment)))
+          B.addAttribute(A);
+      return AttributeSet::get(C, B);
+    };
+    SmallVector<AttributeSet, 5> Parameters;
+    for (unsigned I = 0; I < Arguments; ++I) Parameters.push_back(Keep(All.getParamAttrs(I)));
+    return AttributeList::get(C, Keep(All.getFnAttrs()), Keep(All.getRetAttrs()), Parameters);
+  }
+
+  // BPF uses the low bits of a shift count.
+  void defineShift(Instruction &I) {
+    unsigned Width = I.getType()->getIntegerBitWidth();
+    if (computeKnownBits(I.getOperand(1), M.getDataLayout()).getMaxValue().ult(Width)) return;
+    IRBuilder<> B(&I);
+    I.setOperand(1, B.CreateAnd(I.getOperand(1), Width - 1));
+  }
+
+  // BPF defines x / 0 as 0 and x % 0 as x.
+  void defineDivision(Instruction &I) {
+    Value *X = I.getOperand(0), *Y = I.getOperand(1);
+    if (isKnownNonZero(Y, SimplifyQuery(M.getDataLayout(), &I))) return;
+    IRBuilder<> B(&I);
+    Value *IsZero = B.CreateIsNull(Y);
+    I.setOperand(1, B.CreateSelect(IsZero, ConstantInt::get(Y->getType(), 1), Y));
+    B.SetInsertPoint(I.getNextNode());
+    Value *ForZero = I.getOpcode() == Instruction::URem ? X : Constant::getNullValue(X->getType());
+    auto *Result = cast<Instruction>(B.Insert(SelectInst::Create(IsZero, ForZero, &I)));
+    I.replaceUsesWithIf(Result, [&](Use &U) { return U.getUser() != Result; });
   }
 
   // Old stack bytes can hold kernel addresses, and the kernel lets privileged
