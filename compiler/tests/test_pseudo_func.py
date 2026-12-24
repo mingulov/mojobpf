@@ -36,6 +36,7 @@ REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "ci"))
 
 from mojobpf.build import (  # noqa: E402
     BuildRequest,
@@ -45,7 +46,7 @@ from mojobpf.elf_reader import (  # noqa: E402
     parse_elf,
     section_bytes,
 )
-from mojobpf.validation.models import (  # noqa: E402
+from validation.models import (  # noqa: E402
     canonical_json,
 )
 

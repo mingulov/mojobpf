@@ -1207,22 +1207,29 @@ def _synthetic_manifest(project):
     return parse_manifest(os.path.join(project, "mojobpf.toml"))
 
 
-def test_all_shipped_schemas_carry_license_markers():
+def test_all_schemas_carry_license_markers():
     # licensing.md: every JSON document carries a top-level
-    # license field or an SPDX $comment marker. The wheel suite
-    # pins the 10 names; this pins the marker on each of them.
-    names = sorted(
-        name for name in os.listdir(SCHEMA_DIR)
-        if name.endswith(".schema.json")
-    )
-    assert len(names) == 10, names
-    for name in names:
-        schema = _load_schema(name)
-        marked = (
-            schema.get("license") == APACHE
-            or "SPDX-License-Identifier" in schema.get("$comment", "")
+    # license field or an SPDX $comment marker. The counts keep a
+    # new or lost schema from passing unnoticed.
+    for directory, count in (
+        (SCHEMA_DIR, 4),
+        (os.path.join(REPO_ROOT, "ci", "validation", "schemas"), 6),
+    ):
+        names = sorted(
+            name for name in os.listdir(directory)
+            if name.endswith(".schema.json")
         )
-        assert marked, name
+        assert len(names) == count, names
+        for name in names:
+            with open(
+                os.path.join(directory, name), encoding="utf-8"
+            ) as handle:
+                schema = json.load(handle)
+            marked = (
+                schema.get("license") == APACHE
+                or "SPDX-License-Identifier" in schema.get("$comment", "")
+            )
+            assert marked, name
 
 
 def test_schemas_valid_and_conform():

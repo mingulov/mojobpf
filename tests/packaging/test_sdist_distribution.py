@@ -556,9 +556,6 @@ def test_normal_offline_install_setup_outside_checkout(distribution, wheel_pair)
 
     result = run([python, "-c", "from mojobpf.verify import resolve_lane; print(resolve_lane('v6.12', 'tcg', 'kernels.lock.json')['id'])"])
     assert result.returncode == 0 and result.stdout.strip() == "v6.12-tcg", result.stderr
-    result = run([python, "-c", "from mojobpf.validation import digest_of, export_schema_bundle; print(digest_of(export_schema_bundle('schemas')))"])
-    assert result.returncode == 0, result.stderr
-    assert len(list((consumer / "schemas").glob("*.schema.json"))) == 5
     cli = str(venv / "bin/mojobpf")
     cases = [([], "kernels lock not found"),
              (["--kernels-lock", "missing.lock.json"], "kernels lock not found"),

@@ -45,12 +45,11 @@ REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
 
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src"),
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "ci"))
 
-from mojobpf import validation as validation_mod  # noqa: E402
-from mojobpf.validation.aggregate import (  # noqa: E402
+import validation as validation_mod  # noqa: E402
+from validation.aggregate import (  # noqa: E402
     verify_suite_result,
 )
 

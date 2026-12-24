@@ -18,10 +18,11 @@ import pytest
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-if os.path.join(REPO_ROOT, "src") not in sys.path:
-    sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+for _entry in ("src", "ci"):
+    if os.path.join(REPO_ROOT, _entry) not in sys.path:
+        sys.path.insert(0, os.path.join(REPO_ROOT, _entry))
 
-from mojobpf.validation.models import RunPlan, TargetManifest, canonical_json
+from validation.models import RunPlan, TargetManifest, canonical_json
 
 COLLECT_PATH = Path(__file__).with_name("collect.py")
 
@@ -1296,7 +1297,7 @@ def test_budget_schema_is_closed_and_dict_only_assessment_is_unavailable():
     assert hasattr(mod, "assess_budget"), "independently approved object budget assessment is not implemented"
     candidate, baseline = collect(control(MOV * 11 + EXIT)), collect(control(MOV * 9 + EXIT))
     budget = simple_budget(candidate, baseline)
-    schema_path = COLLECT_PATH.parents[2] / "schemas/size-budget.schema.json"
+    schema_path = COLLECT_PATH.parents[2] / "ci/validation/schemas/size-budget.schema.json"
     assert schema_path.is_file(), "standalone budget schema is not implemented"
     schema = json.loads(schema_path.read_bytes())
     assert len(schema["required"]) == 16 and set(schema["properties"]) == set(budget)

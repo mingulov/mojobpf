@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Emitter-vs-schema conformance sweep over schemas/*.schema.json.
+"""Emitter-vs-schema conformance sweep over the JSON schemas.
 
 One test per schema file: the emitter's output keys must cover the
 schema's required properties and stay within its declared
@@ -23,16 +23,15 @@ import sys
 import tempfile
 import tomllib
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"
-    ),
+REPO_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "ci"))
 
 from mojobpf import evidence as evidence_module  # noqa: E402
 from mojobpf.diagnostics import Diagnostic  # noqa: E402
-from mojobpf.validation import (  # noqa: E402
+from validation import (  # noqa: E402
     CaseResult,
     CostRecord,
     Fixture,
@@ -42,12 +41,13 @@ from mojobpf.validation import (  # noqa: E402
     plan,
 )
 
-ROOT = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", ".."
+# The product contracts and the validation record contracts.
+SCHEMA_DIRS = (
+    os.path.join(REPO_ROOT, "schemas"),
+    os.path.join(REPO_ROOT, "ci", "validation", "schemas"),
 )
-SCHEMAS = os.path.join(ROOT, "schemas")
-EXAMPLES = os.path.join(ROOT, "examples")
-COLLECT_PATH = os.path.join(ROOT, "tests", "codegen_cost", "collect.py")
+EXAMPLES = os.path.join(REPO_ROOT, "examples")
+COLLECT_PATH = os.path.join(REPO_ROOT, "tests", "codegen_cost", "collect.py")
 
 COMMIT = "a" * 40
 
@@ -57,10 +57,11 @@ def _sha(seed):
 
 
 def _load_schema(name):
-    with open(
-        os.path.join(SCHEMAS, "%s.schema.json" % name),
-        encoding="utf-8",
-    ) as handle:
+    paths = [
+        os.path.join(root, "%s.schema.json" % name) for root in SCHEMA_DIRS
+    ]
+    (path,) = [path for path in paths if os.path.isfile(path)]
+    with open(path, encoding="utf-8") as handle:
         return json.load(handle)
 
 
@@ -1915,7 +1916,7 @@ def test_sweep_statement_comprehension_shadows_loop_vars():
 
 
 def test_every_schema_file_has_conformance_coverage():
-    # Closed sweep: every schemas/*.schema.json at any depth
+    # Closed sweep: every *.schema.json at any depth
     # must be asserted by a conformance test above (a literal
     # _load_schema load bound to a name in a module-level
     # sync test_* body, whose value flows into an assert
@@ -1924,21 +1925,24 @@ def test_every_schema_file_has_conformance_coverage():
     # joins, and skip-decorated bodies are pruned), so a
     # new schema file without a test fails here, never
     # silently. A bare load with no assertions does not
-    # count. No src loader globs schemas/ (all use exact
+    # count. No loader globs the directories (all use exact
     # names), so stray non-schema files stay inert and out
     # of scope.
     covered = _sweep_covered_names(__file__)
     on_disk = []
-    for found, _, files in os.walk(SCHEMAS):
-        for entry in sorted(files):
-            if entry.endswith(".schema.json"):
-                on_disk.append(
-                    os.path.relpath(
-                        os.path.join(found, entry), SCHEMAS
-                    )[: -len(".schema.json")]
-                )
+    for root in SCHEMA_DIRS:
+        names = [
+            os.path.relpath(os.path.join(found, entry), root)[
+                : -len(".schema.json")
+            ]
+            for found, _, files in os.walk(root)
+            for entry in files
+            if entry.endswith(".schema.json")
+        ]
+        assert names, "no schemas found in %s" % root
+        on_disk.extend(names)
     on_disk.sort()
-    assert on_disk, "no schemas found"
+    assert len(set(on_disk)) == len(on_disk), on_disk
     missing = [name for name in on_disk if name not in covered]
     assert not missing, missing
 
