@@ -53,6 +53,7 @@ PINNED_PAYLOAD = (
     "mojobpf/build.py",
     "mojobpf/capabilities.py",
     "mojobpf/cli.py",
+    "mojobpf/control_flow.py",
     "mojobpf/diagnostics.py",
     "mojobpf/elf_reader.py",
     "mojobpf/events.py",
