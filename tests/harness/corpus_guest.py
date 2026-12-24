@@ -150,13 +150,13 @@ def shorten(log):
     return log[-2 * LOG_LIMIT:]
 
 
-def run_packets(program, packets, repeat=1):
+def run_packets(program, packets):
     returns = []
     for index, packet in enumerate(packets):
         data = ctypes.create_string_buffer(packet, len(packet))
         request = attributes(
             "<IIIIQQII", program, 0, len(packet), 0,
-            ctypes.addressof(data), 0, repeat, 0,
+            ctypes.addressof(data), 0, 1, 0,
         )
         try:
             bpf(PROG_TEST_RUN, request)
@@ -173,6 +173,10 @@ def run_on_all_cpus(program, packets, rounds, cpus):
 
     A sleeping process can take milliseconds to wake up. So every child is
     awake and spins until all of them are.
+
+    Every call runs the program once. For a call with a repeat count the
+    kernel changes its list of running XDP programs before and after, one CPU
+    at a time and with a wait of milliseconds. The CPUs would take turns.
     """
     if cpus < 2:
         raise ValueError("the guest has only one CPU")
@@ -189,7 +193,8 @@ def run_on_all_cpus(program, packets, rounds, cpus):
                 while 0 in ready[:]:
                     if time.monotonic() > deadline:
                         raise TimeoutError("another CPU never got ready")
-                run_packets(program, packets, rounds)
+                for _ in range(rounds):
+                    run_packets(program, packets)
                 status = 0
             finally:
                 os._exit(status)

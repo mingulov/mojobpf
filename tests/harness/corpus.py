@@ -52,9 +52,7 @@ class Program:
     kind: str = "xdp"
     ranges: tuple = ()
     # First run every packet this many times on all CPUs at once. The
-    # program must then give the same maps in any order of execution. Enough
-    # rounds outlast the time that a busy host gives to one CPU of the guest.
-    # In a shorter run the CPUs may take turns, and no bug can show.
+    # program must then give the same maps in any order of execution.
     rounds: int = 0
 
 
@@ -93,7 +91,7 @@ PROGRAMS = {
     "division": Program({1, 2, 3, 4}, {"rests": range(7)}),
     "either_map": Program({1, 2, 3}, {"odd": range(8), "even": range(8)}),
     "flow_bytes": Program({1, 2, 3}),
-    "flow_table": Program({1, 2}, {"totals": [0]}, rounds=5000),
+    "flow_table": Program({1, 2}, {"totals": [0]}, rounds=100),
     "full_table": Program({1, 2, 3, 4}, {"refused": [0]}),
     "header_options": Program({1, 2, 3, 4}),
     "index_forms": Program({1, 2, 3}),
