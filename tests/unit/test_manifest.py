@@ -20,7 +20,6 @@ sys.path.insert(
     ),
 )
 
-from mojobpf.build import reconcile_manifest  # noqa: E402
 from mojobpf.diagnostics import MojobpfError  # noqa: E402
 from mojobpf.manifest import (  # noqa: E402
     SUPPORTED_PROFILE_IDS,
@@ -181,8 +180,6 @@ def test_profile_registry_holds_supported_profiles():
     assert profile.allowed_map_types == ("array", "percpu_array", "ringbuf")
     assert profile.allowed_key_types == ("u32",)
     assert profile.allowed_value_types == ("u64",)
-    assert profile.allowed_max_entries == (1, 2, 3, 4)
-    assert profile.allowed_ringbuf_sizes == (4096, 131072)
     assert profile.helper_ids == (1, 2, 3, 5, 8, 14, 130)
     assert profile.btf_scope == "map-only"
     assert profile.entry_return == "i32"
@@ -200,8 +197,6 @@ def test_core_profile_extends_base_with_core_vocabulary():
     assert profile.allowed_map_types == base.allowed_map_types
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == ("u64", "bytes4096")
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == "map-and-core"
     assert profile.entry_return == base.entry_return
@@ -221,8 +216,6 @@ def test_hash_profile_extends_base_with_hash_vocabulary():
     )
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == base.allowed_value_types
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -242,8 +235,6 @@ def test_lru_profile_extends_base_with_lru_vocabulary():
     )
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == base.allowed_value_types
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -273,8 +264,6 @@ def test_reserve_profile_extends_base_with_reserve_helpers():
     assert profile.allowed_map_types == base.allowed_map_types
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == base.allowed_value_types
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == (
         1, 2, 3, 5, 8, 14, 130, 131, 132, 133,
     )
@@ -295,8 +284,6 @@ def test_subprog_profile_extends_base_with_subprog_flag():
     assert profile.allowed_map_types == base.allowed_map_types
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == base.allowed_value_types
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -317,8 +304,6 @@ def test_uprobe_profile_extends_base_with_uprobe_pair():
     assert profile.allowed_map_types == base.allowed_map_types
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == base.allowed_value_types
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -377,8 +362,6 @@ def test_net_profile_extends_base_with_net_pairs():
     assert profile.allowed_map_types == base.allowed_map_types
     assert profile.allowed_key_types == base.allowed_key_types
     assert profile.allowed_value_types == base.allowed_value_types
-    assert profile.allowed_max_entries == base.allowed_max_entries
-    assert profile.allowed_ringbuf_sizes == base.allowed_ringbuf_sizes
     assert profile.helper_ids == (1, 2, 3, 5, 8, 9, 14, 26, 130)
     assert set(profile.helper_ids) == set(base.helper_ids) | {9, 26}
     assert profile.btf_scope == base.btf_scope
@@ -567,9 +550,6 @@ def test_hash_profile_refuses_bad_key_value_sizes():
     )
     diagnostic = expect_code(text, "MBPF205")
     assert "u32" in diagnostic.explanation
-    text = mutate_in(_hash_text(), "max_entries = 1", "max_entries = 5\n")
-    diagnostic = expect_code(text, "MBPF205")
-    assert "5" in diagnostic.explanation
 
 
 def test_lru_manifest_parses_under_lru_profile():
@@ -618,9 +598,6 @@ def test_lru_profile_refuses_bad_key_value_sizes():
     )
     diagnostic = expect_code(text, "MBPF205")
     assert "u32" in diagnostic.explanation
-    text = mutate_in(_lru_text(), "max_entries = 1", "max_entries = 5\n")
-    diagnostic = expect_code(text, "MBPF205")
-    assert "5" in diagnostic.explanation
 
 
 def test_percpu_hash_manifest_refused_under_percpu_hash_profile():
@@ -722,27 +699,11 @@ def test_oversize_max_entries_fails():
     expect_code(text, "MBPF205")
 
 
-def test_two_entry_count_parses():
-    text = mutate("max_entries = 1", "max_entries = 2\n")
-    manifest_path, _tmpdir = write_project(text)
-    manifest = parse_manifest(manifest_path)
-    assert manifest.maps[0].max_entries == 2
-
-
-def test_supported_entry_counts_parse():
-    for count in (1, 2, 3, 4):
-        text = mutate(
-            "max_entries = 1", "max_entries = %d\n" % count
-        )
+def test_any_entry_count_of_32_bits_parses():
+    for count in (1, 5, 256, 4294967295):
+        text = mutate("max_entries = 1", "max_entries = %d\n" % count)
         manifest_path, _tmpdir = write_project(text)
-        manifest = parse_manifest(manifest_path)
-        assert manifest.maps[0].max_entries == count, count
-
-
-def test_unsupported_entry_count_fails():
-    text = mutate("max_entries = 1", "max_entries = 5\n")
-    diagnostic = expect_code(text, "MBPF205")
-    assert "max_entries" in diagnostic.explanation
+        assert parse_manifest(manifest_path).maps[0].max_entries == count
 
 
 def test_bad_key_width_fails():
@@ -798,33 +759,26 @@ def _ringbuf_text(size, key_type="none", value_type="none"):
     return mutate_in(text, "max_entries = 1", "max_entries = %d\n" % size)
 
 
-def test_ringbuf_qualified_sizes_parse():
-    for size in (4096, 131072):
+def test_ringbuf_sizes():
+    for size in (4096, 8192, 131072, 2147483648):
         manifest_path, _tmpdir = write_project(_ringbuf_text(size))
-        manifest = parse_manifest(manifest_path)
-        assert len(manifest.maps) == 1
-        entry = manifest.maps[0]
-        assert entry.map_type == "ringbuf"
-        assert entry.key_type == "none"
-        assert entry.value_type == "none"
-        assert entry.max_entries == size
-
-
-def test_ringbuf_unqualified_size_refused():
-    diagnostic = expect_code(_ringbuf_text(8192), "MBPF205")
-    assert "8192" in diagnostic.explanation
+        assert parse_manifest(manifest_path).maps[0].max_entries == size
+    for size in (0, 1, 2048, 4097, 12288, 4294967296):
+        diagnostic = expect_code(_ringbuf_text(size), "MBPF205")
+        assert str(size) in diagnostic.explanation
+        assert "power of two" in diagnostic.remedy
 
 
 def test_ringbuf_key_vocabulary_refused():
     diagnostic = expect_code(_ringbuf_text(4096, key_type="u32"), "MBPF205")
-    assert "key/value vocabulary" in diagnostic.explanation
+    assert "of a ringbuf map" in diagnostic.explanation
 
 
 def test_ringbuf_value_vocabulary_refused():
     diagnostic = expect_code(
         _ringbuf_text(131072, value_type="u64"), "MBPF205"
     )
-    assert "key/value vocabulary" in diagnostic.explanation
+    assert "of a ringbuf map" in diagnostic.explanation
 
 
 def test_conflicting_section_and_program_type_fails():
@@ -1077,54 +1031,36 @@ max_entries = 4096
 """
 
 
-def test_parse_rejects_unsupported_map_name():
-    text = mutate_in(
-        ROUTE_MANIFEST,
-        'name = "mojobpf_map0"',
-        'name = "packet_counts"\n',
+def _array_tables(names):
+    table = ROUTE_MANIFEST[ROUTE_MANIFEST.index("[[maps]]"):]
+    return "".join(table.replace("mojobpf_map0", name) for name in names)
+
+
+def test_up_to_64_maps_with_free_names():
+    programs = ROUTE_MANIFEST[:ROUTE_MANIFEST.index("[[maps]]")]
+    names = ["_", "Hits_2", "fifteen_letters"]
+    names += ["m%d" % index for index in range(61)]
+    manifest_path, _tmpdir = write_project(programs + _array_tables(names))
+    assert [entry.name for entry in parse_manifest(manifest_path).maps] == (
+        names
     )
-    expect_code(text, "MBPF214")
+    found = expect_code(programs + _array_tables(names + ["more"]), "MBPF205")
+    assert "65 maps" in found.explanation
 
 
-def test_parse_rejects_extra_non_pair_map():
-    text = ROUTE_MANIFEST + (
-        "[[maps]]\n"
-        'name = "mojobpf_map1"\n'
-        'map_type = "array"\n'
-        'key_type = "u32"\n'
-        'value_type = "u64"\n'
-        "max_entries = 1\n"
-    )
-    expect_code(text, "MBPF215")
+def test_map_names_the_kernel_refuses():
+    for name in ("sixteen_letters_", "a-b", "a.b", "1st", "", "line\\n"):
+        text = mutate_in(
+            ROUTE_MANIFEST, 'name = "mojobpf_map0"', 'name = "%s"\n' % name
+        )
+        assert "at most 15" in expect_code(text, "MBPF210").remedy
 
 
-def test_parse_rejects_three_maps():
-    # The count gate precedes the name gate, so any third map
-    # trips MBPF215 even with a name the route never emits.
-    text = ROUTE_MANIFEST + RINGBUF_COMPANION + (
-        "[[maps]]\n"
-        'name = "mojobpf_map2"\n'
-        'map_type = "array"\n'
-        'key_type = "u32"\n'
-        'value_type = "u64"\n'
-        "max_entries = 1\n"
-    )
-    expect_code(text, "MBPF215")
-
-
-def test_too_many_maps_say_what_to_delete():
-    text = ROUTE_MANIFEST + RINGBUF_COMPANION + (
-        "[[maps]]\n"
-        'name = "hits"\n'
-        'map_type = "array"\n'
-        'key_type = "u32"\n'
-        'value_type = "u64"\n'
-        "max_entries = 1\n"
-    )
-    found = expect_code(text, "MBPF215")
-    assert "lists 3 maps" in found.explanation
-    assert "'hits'" in found.explanation
-    assert "leave them out of the manifest: delete these" in found.remedy
+def test_any_c_identifier_is_an_entry_name():
+    for name in ("_", "count_packets", "x" * 60):
+        text = mutate('entry = "xdp_entry"', 'entry = "%s"\n' % name)
+        manifest_path, _tmpdir = write_project(text)
+        assert parse_manifest(manifest_path).programs[0].entry == name
 
 
 def test_parse_accepts_event_pair():
@@ -1216,8 +1152,6 @@ def test_listed_source_map_facts_are_bounded():
     for anchor, line, word in (
         ('map_type = "hash"', 'map_type = "queue"\n', "percpu_array"),
         ('key_type = "u16"', 'key_type = "u128"\n', "u64"),
-        ("max_entries = 1000", "max_entries = 0\n", "4294967295"),
-        ('name = "seen"', 'name = "sixteen_letters_"\n', "15"),
     ):
         path = write_source_map_project(
             NO_MAPS + mutate_in(SOURCE_MAP_TABLE, anchor, line)
@@ -1230,16 +1164,6 @@ def test_listed_source_map_facts_are_bounded():
             assert "[[maps]]" in exc.diagnostic.remedy, exc.diagnostic
         else:
             raise AssertionError("accepted %s" % line)
-
-
-def test_any_entry_and_pair_with_source_maps():
-    text = mutate_in(
-        NO_MAPS, 'entry = "xdp_entry"', 'entry = "count_packets"\n'
-    )
-    path = write_source_map_project(text)
-    assert reconcile_manifest(parse_manifest(path)) is None
-    path = write_source_map_project(text, source="# no maps\n")
-    assert reconcile_manifest(parse_manifest(path)).code == "MBPF213"
 
 
 def test_fixed_map_rules_can_be_applied_later():

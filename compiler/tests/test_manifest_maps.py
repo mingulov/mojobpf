@@ -433,8 +433,27 @@ def test_names_and_entries_come_from_the_manifest(tmp_path):
     assert run.rings["events"] == [bytes(32)]
 
 
+def test_a_handle_finds_its_map_by_kind(tmp_path):
+    maps = [declared("first", HASH), ring("events"), declared("second"),
+            declared("third", PERCPU_ARRAY)]
+    for kind, name in ((HASH, "first"), (ARRAY, "second"),
+                       (PERCPU_ARRAY, "third")):
+        run = machine(tmp_path, tagged(kind) + key("a", 0) + value("v", 3)
+                      + update("a", "v"), spec(maps=maps))
+        assert run.facts == {name: (kind, 4, 8, 4)}
+
+
+@pytest.mark.parametrize("body, maps", [
+    (MAP + key("a", 0) + LOOKUP.format("%m"),
+     [declared("one"), declared("two")]),
+    (RING + event("e") + output("e"), [ring("one"), ring("two")]),
+], ids=["array", "ring"])
+def test_two_maps_of_the_kind_of_a_handle(tmp_path, body, maps):
+    refuse(tmp_path, body, "MBPF216", "'one' and 'two'", "which one",
+           request=spec(maps=maps))
+
+
 @pytest.mark.parametrize("maps", [
-    [declared(), declared("other")], [ring(), ring("other")],
     [declared(name="a-b")], [declared(name="a" * 16)], [declared(kind=3)],
     [declared(entries=0)], [declared(key_bytes=0)], [ring(entries=4097)],
     [declared(value_bytes=-1)], [declared(more=1)], ["mojobpf_map0"],

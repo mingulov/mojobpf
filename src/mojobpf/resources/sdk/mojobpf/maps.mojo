@@ -4,7 +4,7 @@
 # The supported maps hold u32 keys and u64 values, declared in the
 # standard loader-compatible form with map BTF: arrays, per-CPU
 # arrays, hash maps, LRU hash maps, and per-CPU hash maps with the
-# manifest-declared entry counts (1, 2, 3, or 4).
+# manifest-declared entry counts.
 # The map address is loaded from the map metadata section by
 # `MapHandle.load` (arrays), `PercpuHandle.load` (per-CPU
 # arrays, which additionally tags the program as per-CPU so the
@@ -98,7 +98,7 @@
 # * A program uses either these maps or the handles below, not both.
 #
 # Vocabulary outside this module (other map types, key/value widths,
-# other entry counts, helpers) is refused by the build driver and
+# helpers) is refused by the build driver and
 # the IR audit with named diagnostics; nothing silently falls back.
 
 from std.atomic import Atomic, Ordering

@@ -74,11 +74,8 @@ class TargetProfile:
 
     ``allowed_pairs`` holds the accepted ``(program_type, section)``
     combinations. ``allowed_map_types``, ``allowed_key_types`` and
-    ``allowed_value_types`` hold the accepted map vocabulary.
-    ``allowed_max_entries`` holds the accepted ``max_entries`` values
-    for keyed maps. ``allowed_ringbuf_sizes`` holds the accepted
-    ``max_entries`` values (ring sizes in bytes) for ring-buffer
-    maps, which carry no key/value vocabulary. ``helper_ids`` holds
+    ``allowed_value_types`` hold the map types that the SDK's handles
+    accept; a ring buffer has no key or value. ``helper_ids`` holds
     the accepted helper IDs. ``btf_scope`` is ``"map-only"`` while
     only map BTF is validated and ``"map-and-core"`` once CO-RE
     relocation records are validated as well. ``entry_return`` and
@@ -95,8 +92,6 @@ class TargetProfile:
     allowed_map_types: tuple[str, ...]
     allowed_key_types: tuple[str, ...]
     allowed_value_types: tuple[str, ...]
-    allowed_max_entries: tuple[int, ...]
-    allowed_ringbuf_sizes: tuple[int, ...]
     helper_ids: tuple[int, ...]
     btf_scope: str
     entry_return: str
@@ -117,8 +112,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130),
         btf_scope="map-only",
         entry_return="i32",
@@ -143,8 +136,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64", "bytes4096"),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130),
         btf_scope="map-and-core",
         entry_return="i32",
@@ -170,8 +161,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf", "hash"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130),
         btf_scope="map-only",
         entry_return="i32",
@@ -197,8 +186,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf", "lru_hash"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130),
         btf_scope="map-only",
         entry_return="i32",
@@ -228,8 +215,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 9, 14, 26, 130),
         btf_scope="map-only",
         entry_return="i32",
@@ -261,8 +246,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130, 131, 132, 133),
         btf_scope="map-only",
         entry_return="i32",
@@ -288,8 +271,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130),
         btf_scope="map-only",
         entry_return="i32",
@@ -322,8 +303,6 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
         allowed_map_types=("array", "percpu_array", "ringbuf"),
         allowed_key_types=("u32",),
         allowed_value_types=("u64",),
-        allowed_max_entries=(1, 2, 3, 4),
-        allowed_ringbuf_sizes=(4096, 131072),
         helper_ids=(1, 2, 3, 5, 8, 14, 130),
         btf_scope="map-only",
         entry_return="i32",
@@ -362,8 +341,6 @@ _PROFILE_FIELD_NAMES = (
     "allowed_map_types",
     "allowed_key_types",
     "allowed_value_types",
-    "allowed_max_entries",
-    "allowed_ringbuf_sizes",
     "helper_ids",
     "btf_scope",
     "entry_return",
@@ -477,8 +454,6 @@ def _decode_profile(profile_id: object, entry: object) -> TargetProfile:
         allowed_map_types=_strs("allowed_map_types"),
         allowed_key_types=_strs("allowed_key_types"),
         allowed_value_types=_strs("allowed_value_types"),
-        allowed_max_entries=_ints("allowed_max_entries"),
-        allowed_ringbuf_sizes=_ints("allowed_ringbuf_sizes"),
         helper_ids=_ints("helper_ids"),
         btf_scope=_text("btf_scope"),
         entry_return=_text("entry_return"),

@@ -115,7 +115,6 @@ from .build import (
     BuildRequest,
     build_project,
     default_adapter_path,
-    reconcile_manifest,
 )
 from .diagnostics import Diagnostic
 from .evidence import publication_recovery
@@ -259,12 +258,6 @@ def _command_check(args) -> int:
     except (ManifestError, ProfileError) as exc:
         sys.stderr.write("%s\n" % _format_diagnostic(exc.diagnostic))
         return EXIT_USAGE
-    if args.lockfile is None:
-        # With a lockfile the compilation below applies this rule.
-        problem = reconcile_manifest(manifest)
-        if problem is not None:
-            sys.stderr.write("%s\n" % _format_diagnostic(problem))
-            return EXIT_USAGE
     # Build absolutizes request paths before admission; check must
     # probe the same spelling, or pin-refusal locations differ
     # between the verbs for a relative --lockfile.

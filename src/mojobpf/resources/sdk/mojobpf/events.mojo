@@ -38,9 +38,8 @@
 # successful plus failed outputs. The first attempt of a run
 # carries sequence 0.
 #
-# Ring sizes are deployment parameters with exactly two qualified
-# values: 4096 (one page, the saturation shape) and 131072 (the
-# healthy shape). The example passes its size to
+# The size of a ring buffer is a power of two and a multiple of the
+# page size, 4096. The example passes its size to
 # `RingbufHandle.load`; the frontend folds the comptime constant
 # into the size-tag line, the audit pins the literal, the adapter
 # emits it into the ring-buffer BTF, and the build reconciles it

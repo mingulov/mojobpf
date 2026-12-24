@@ -2251,23 +2251,6 @@ def test_hash_example_manifest_builds():
     )
 
 
-def test_tracepoint_entry_pair_mismatch_rejected():
-    # A tracepoint pair under the XDP entry root fails entry/pair
-    # reconciliation with MBPF217 before anything compiles.
-    check_tools()
-    manifest_path, out_dir = write_tracepoint_project(
-        TRACEPOINT_SOURCE, "tracepoint_pair_obj", entry="xdp_entry"
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF217", diagnostic
-    assert diagnostic.stage == "build.setup", diagnostic
-    assert "xdp_entry" in diagnostic.explanation, diagnostic
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
 def test_event_matches_pins():
     check_tools()
     manifest_path, out_dir = write_event_project(
@@ -2486,23 +2469,6 @@ def test_uprobe_mutant_builds_through_driver():
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_uprobe_wrong_pair_refused_through_driver():
-    # The uprobe counter under the XDP pair fails build setup:
-    # uprobe_entry pins ("uprobe", "uprobe"), so no build runs.
-    check_tools()
-    manifest_path, out_dir = write_uprobe_project(
-        UPROBE_SOURCE, "uprobe_pair_obj", pair=("xdp", "xdp")
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF217", diagnostic
-    assert diagnostic.stage == "build.setup", diagnostic
-    assert "uprobe_entry" in diagnostic.explanation, diagnostic
-    assert result.commands == ()
-    assert result.artifacts == ()
 
 
 def test_subprog_recursion_refused_through_driver():

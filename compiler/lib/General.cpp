@@ -1341,9 +1341,22 @@ private:
   // Register the manifest's map for a handle, and compare what the source says
   // about it. A handle may only become the map operand of a helper.
   Error checkHandle(CallInst &Handle, bool Ring) {
+    // The handle says the kind of its map, not the name.
+    unsigned Kind = Ring ? RingType : 2;
+    for (const User *U : Handle.users())
+      if (auto *Call = dyn_cast<CallInst>(U))
+        if (const SdkValue Tag = readAssembly(*Call); Tag.Kind == SdkAssembly::KindTag)
+          Kind = Tag.Number;
     const MapFacts *Declared = nullptr;
-    for (const MapFacts &X : Spec.Maps)
-      if ((X.Type == RingType) == Ring) Declared = &X;
+    for (const MapFacts &X : Spec.Maps) {
+      if (X.Type == Kind && Declared && Declared->Type == Kind)
+        return refuse("MBPF216", "the manifest declares '" + Declared->Name + "' and '" + X.Name +
+                      "', both of kind " + Twine(kindName(Kind)) + ", and the handle in the "
+                      "source does not say which one it means", Ring ? "keep one ring buffer in the manifest"
+                      : "declare the maps in the source, for example "
+                        "ArrayMap[\"name\", UInt64, 4]", &Handle);
+      if (X.Type == Kind || (!Declared && (X.Type == RingType) == Ring)) Declared = &X;
+    }
     if (!Declared)
       return refuse("MBPF216", Ring ? "the program uses RingbufHandle, but the manifest declares "
                     "no ring buffer" : "the program uses a map handle, but the manifest declares "
@@ -3077,9 +3090,6 @@ Expected<GeneralSpec> readGeneralSpec(StringRef JSON) {
                                   X.MaxEntries % 4096
                             : kindName(X.Type) == "ringbuf" || !X.KeyBytes || !X.ValueBytes))
       return Bad("a map of the specification is malformed");
-    if (any_of(Spec.Maps, [&](const MapFacts &Y) {
-          return (X.Type == RingType) == (Y.Type == RingType); }))
-      return Bad("the specification has two maps for one handle");
     X.Name = Name->str();
     X.Kind = kindName(X.Type);
     Spec.Maps.push_back(X);

@@ -63,7 +63,6 @@ from mojobpf import inspect as inspect_module  # noqa: E402
 from mojobpf.build import (  # noqa: E402
     BuildRequest,
     _interpret_response,
-    reconcile_manifest,
     build_project,
     default_adapter_path,
 )
@@ -606,13 +605,11 @@ def test_manifest_205_bad_map_spec():
     )
     diagnostic, root = manifest_trigger(text, "MBPF205")
     assert_rendered(diagnostic, (
-            'MBPF205 (manifest.parse/error): max_entries 0 is outside '
-            'the structural range 1..4294967295; location: '
-            '<tmp>/mojobpf.toml: maps[0]; remedy: use map_type in '
-            '{array, percpu_array, ringbuf}, key_type in {u32}, '
-            'value_type in {u64} and max_entries in {1, 2, 3, 4} '
-            '(ringbuf maps use key_type/value_type none and max_entries '
-            'in {4096, 131072})'
+            "MBPF205 (manifest.parse/error): map 'mojobpf_map0' cannot have "
+            'max_entries = 0; location: <tmp>/mojobpf.toml: '
+            'maps[0].max_entries; remedy: use a number from 1 to '
+            '4294967295; for a ringbuf map, the size in bytes: a power of '
+            'two and a multiple of 4096'
         ), root)
     manifest = manifest_neighbor(CATALOG_MANIFEST)
     assert manifest.maps[0].max_entries == 1
@@ -978,146 +975,8 @@ def test_toolchain_104_unreadable_lockfile():
 
 
 # ---------------------------------------------------------------------------
-# Driver gate codes (MBPF212-MBPF217 except MBPF216, which needs a build).
+# The contract between the driver and the adapter service (MBPF212).
 # ---------------------------------------------------------------------------
-
-GATE_MANIFEST = """\
-schema_version = 1
-
-[project]
-name = "gate-proj"
-
-[target]
-profile = "linux-bpfel-v3"
-core = false
-
-[artifact]
-name = "gate_obj"
-source_license = "Apache-2.0 WITH LLVM-exception"
-kernel_license = "Apache-2.0 WITH LLVM-exception"
-
-[[programs]]
-source = "main.mojo"
-entry = "xdp_entry"
-program_type = "xdp"
-section = "xdp"
-"""
-
-GATE_MAP = """\
-[[maps]]
-name = "mojobpf_map0"
-map_type = "array"
-key_type = "u32"
-value_type = "u64"
-max_entries = 1
-"""
-
-
-def parse_gate_manifest(manifest_text, sources=("main.mojo",)):
-    root = tempfile.mkdtemp(prefix="gate-catalog-")
-    manifest_path = os.path.join(root, "mojobpf.toml")
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(manifest_text)
-    for source in sources:
-        with open(os.path.join(root, source), "w",
-                  encoding="utf-8") as handle:
-            handle.write("# fixture source\n")
-    return root, parse_manifest(manifest_path)
-
-
-def test_gate_213_unsupported_entry_root():
-    text = GATE_MANIFEST.replace(
-        'entry = "xdp_entry"', 'entry = "xdp_b"', 1
-    )
-    root, manifest = parse_gate_manifest(text)
-    diagnostic = reconcile_manifest(manifest)
-    assert diagnostic is not None and diagnostic.code == "MBPF213"
-    assert diagnostic.stage == "build.setup", diagnostic
-    assert_rendered(diagnostic, (
-            "MBPF213 (build.setup/error): program entry 'xdp_b' is not a "
-            'supported export root (supported: xdp_entry, trace_entry, '
-            "uprobe_entry, socket_entry, tc_entry); location: "
-            "<tmp>/mojobpf.toml: "
-            "programs[0].entry; remedy: declare entry 'xdp_entry'; "
-            'wider roots need a reviewed route'
-        ), root)
-    _nroot, neighbor = parse_gate_manifest(GATE_MANIFEST)
-    assert reconcile_manifest(neighbor) is None
-    print("PASS MBPF213 exact + neighbor reconciles")
-
-
-def test_gate_214_unsupported_map_name():
-    text = GATE_MANIFEST + GATE_MAP.replace(
-        'name = "mojobpf_map0"', 'name = "packet_counts"'
-    )
-    diagnostic, root = manifest_trigger(
-        text, "MBPF214", sources=("main.mojo",)
-    )
-    assert diagnostic.stage == "manifest.parse", diagnostic
-    assert_rendered(diagnostic, (
-            "MBPF214 (manifest.parse/error): map name 'packet_counts' "
-            'is not a supported map declaration (supported: '
-            'mojobpf_map0, mojobpf_map1); location: <tmp>/mojobpf.toml: '
-            "maps[0].name; remedy: declare map 'mojobpf_map0'; wider "
-            'shapes need a reviewed route'
-        ), root)
-    manifest = manifest_neighbor(
-        GATE_MANIFEST + GATE_MAP, sources=("main.mojo",)
-    )
-    assert [m.name for m in manifest.maps] == ["mojobpf_map0"]
-    print("PASS MBPF214 exact + neighbor parses")
-
-
-def test_gate_215_extra_maps():
-    text = GATE_MANIFEST + GATE_MAP + GATE_MAP.replace(
-        'name = "mojobpf_map0"', 'name = "mojobpf_map1"'
-    )
-    diagnostic, root = manifest_trigger(
-        text, "MBPF215", sources=("main.mojo",)
-    )
-    assert diagnostic.stage == "manifest.parse", diagnostic
-    assert_rendered(diagnostic, (
-            "MBPF215 (manifest.parse/error): the manifest lists 2 maps "
-            "('mojobpf_map0', 'mojobpf_map1'); without map declarations "
-            "in the Mojo source it can list one map, or one map and one "
-            "with map_type ringbuf; location: <tmp>/mojobpf.toml: maps; "
-            "remedy: declare the maps in the Mojo source, such as "
-            '`comptime hits = ArrayMap["hits", UInt64, 256]`, and leave '
-            "them out of the manifest: delete these [[maps]] tables. For "
-            "a source that uses MapHandle or a similar handle, keep only "
-            "the table of the map that it uses"
-        ), root)
-    manifest = manifest_neighbor(
-        GATE_MANIFEST + GATE_MAP, sources=("main.mojo",)
-    )
-    assert [m.name for m in manifest.maps] == ["mojobpf_map0"]
-    print("PASS MBPF215 exact + neighbor parses")
-
-
-def test_gate_217_entry_pair_mismatch():
-    text = GATE_MANIFEST.replace(
-        'program_type = "xdp"', 'program_type = "tracepoint"', 1
-    ).replace(
-        'section = "xdp"',
-        'section = "tracepoint/syscalls/sys_enter_getpid"',
-        1,
-    )
-    root, manifest = parse_gate_manifest(text)
-    diagnostic = reconcile_manifest(manifest)
-    assert diagnostic is not None and diagnostic.code == "MBPF217"
-    assert diagnostic.stage == "build.setup", diagnostic
-    assert_rendered(diagnostic, (
-            "MBPF217 (build.setup/error): program entry 'xdp_entry' pins "
-            "program_type 'xdp' with section 'xdp', but the manifest "
-            "declares program_type 'tracepoint' with section "
-            "'tracepoint/syscalls/sys_enter_getpid'; location: "
-            '<tmp>/mojobpf.toml: programs[0]; remedy: declare '
-            "program_type 'xdp' with section 'xdp' for entry 'xdp_entry'"
-        ), root)
-    _nroot, neighbor = parse_gate_manifest(GATE_MANIFEST)
-    assert reconcile_manifest(neighbor) is None
-    print("PASS MBPF217 exact + neighbor reconciles")
-
 
 def test_gate_212_malformed_adapter_response():
     root = tempfile.mkdtemp(prefix="adapter-catalog-")

@@ -35,9 +35,6 @@ from .safeio import MOJO_LIMIT, read_capped
 from .sdk import sdk_dir
 
 STAGE_SOURCE_MAPS = "build.backend"
-MAX_SOURCE_MAPS = 64
-MAX_NAME_LENGTH = 15
-MAX_ENTRIES = 0xFFFFFFFF
 
 # Kernel map type numbers by the kind's name in the source and manifest.
 MAP_KINDS = {
@@ -175,14 +172,6 @@ def manifest_map_problem(entry) -> str | None:
             return "%s %r is not one of: %s" % (
                 field, getattr(entry, field), ", ".join(INTEGER_SIZES),
             )
-    if not 1 <= entry.max_entries <= MAX_ENTRIES:
-        return "max_entries %d is not a number from 1 to %d" % (
-            entry.max_entries, MAX_ENTRIES,
-        )
-    if len(entry.name) > MAX_NAME_LENGTH:
-        return "map name %r is longer than %d characters" % (
-            entry.name, MAX_NAME_LENGTH,
-        )
     return None
 
 

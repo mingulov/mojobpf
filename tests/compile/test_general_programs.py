@@ -1690,11 +1690,11 @@ return 2
         profile="linux-bpfel-v3-subprog")
 
 
-def test_free_entry_names_need_source_declared_maps(tmp_path):
+def test_mentioned_maps_and_a_free_entry_name(tmp_path):
     # Importing the new names, or mentioning them, declares nothing.
-    diagnostic = refused(
+    path = built(
         tmp_path, program('# Not a map: ArrayMap["hits", UInt64, 4]',
                           "return 2\n", entry="anything"),
         entry="anything",
     )
-    assert diagnostic.code == "MBPF213", diagnostic
+    assert facts(path) == {}

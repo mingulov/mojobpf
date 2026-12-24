@@ -9,10 +9,7 @@ JSON request per program), and the LLVM backend (``llc -mtriple=bpfel
 array (never a shell), with a timeout, bounded streaming capture, and
 a per-build temporary work directory.
 
-Before anything compiles, the build reconciles the manifest against
-the supported export roots and entry/section pairs
-(``MBPF213``/``217``; map names ``MBPF214``, map shapes ``MBPF215``
-and license form already gated at parse), validates the license
+Before anything compiles, the build validates the license
 declaration pair (``MBPF701``/``703``/``704``), admits ``mojo``,
 ``llc`` and ``bpftool`` against the pinned lockfile
 (``MBPF102``/``103``/``104``)
@@ -114,11 +111,6 @@ New diagnostic codes (all ``error``):
 * ``MBPF107``: a built map-mode object leaves the qualified shape
   its spill-freedom proof covers (or its frame cannot be
   established), so the spill gate refuses to publish it.
-* ``MBPF213``: a program entry is not a supported export root.
-* ``MBPF214``: a map name is not a supported map declaration.
-* ``MBPF215``: the manifest declares more maps than the route
-  supports (a single state map, or the event pair of a state map
-  plus its ring-buffer companion).
 * ``MBPF216``: a built object's emitted maps or their entry
   counts disagree with the manifest's declared maps (two entries
   in one map are still one map; only the count is reconciled),
@@ -129,8 +121,6 @@ New diagnostic codes (all ``error``):
   must each match the manifest. The core family additionally
   reconciles the emitted map value size against the declared
   value type and the object's BTF value size.
-* ``MBPF217``: a program entry disagrees with its declared
-  section/program-type pair (each supported root pins its pair).
 
 New stages: ``build.setup``, ``build.inputs``, ``build.frontend``,
 ``build.adapter``, ``build.backend``, ``build.publish``. Input
@@ -266,7 +256,6 @@ from .source_maps import (
     manifest_maps,
     manifest_problem,
     object_problem,
-    sources_declare_maps,
     unused_declaration,
     unused_map_problem,
 )
@@ -1582,80 +1571,6 @@ def _response_diagnostic(item: object) -> Diagnostic:
     )
 
 
-def reconcile_manifest(manifest) -> Diagnostic | None:
-    """Reconcile manifest declarations with the supported routes.
-
-    With the 1.0 map interface the adapter emits exactly the
-    supported export roots (``MBPF213``), and each supported root
-    pins its section/program-type pair (``MBPF217``). Map names
-    (``MBPF214``), map shapes (``MBPF215``) and license form are
-    checked at parse.
-
-    Programs whose source declares its own maps may use any entry
-    name with any pair of the profile. The source text is only a
-    hint for that; ``_build_stages`` applies these rules again when
-    the frontend's output has no such map.
-    """
-    for index, program in enumerate(manifest.programs):
-        problem = _fixed_program_problem(manifest, index)
-        if problem is not None and not sources_declare_maps(
-            manifest.manifest_path, [program.source]
-        ):
-            return problem
-    return None
-
-
-def _fixed_program_problem(manifest, index: int) -> Diagnostic | None:
-    """Apply the 1.0.x entry rules to one manifest program."""
-    program = manifest.programs[index]
-    if program.entry not in SUPPORTED_ENTRY_ROOTS:
-        return Diagnostic(
-            code="MBPF213",
-            stage=STAGE_BUILD_SETUP,
-            severity=SEVERITY_ERROR,
-            explanation=(
-                "program entry %r is not a supported export root "
-                "(supported: %s)"
-                % (
-                    program.entry,
-                    ", ".join(SUPPORTED_ENTRY_ROOTS),
-                )
-            ),
-            location="%s: programs[%d].entry"
-            % (manifest.manifest_path, index),
-            remedy="declare entry %r; wider roots need a reviewed "
-            "route" % (SUPPORTED_ENTRY_ROOTS[0],),
-        )
-    want_pair = ENTRY_PROGRAM_SECTIONS[program.entry]
-    got_pair = (program.program_type, program.section)
-    if got_pair != want_pair:
-        return Diagnostic(
-            code="MBPF217",
-            stage=STAGE_BUILD_SETUP,
-            severity=SEVERITY_ERROR,
-            explanation=(
-                "program entry %r pins program_type %r with "
-                "section %r, but the manifest declares "
-                "program_type %r with section %r"
-                % (
-                    program.entry,
-                    want_pair[0],
-                    want_pair[1],
-                    got_pair[0],
-                    got_pair[1],
-                )
-            ),
-            location="%s: programs[%d]" % (
-                manifest.manifest_path, index,
-            ),
-            remedy="declare program_type %r with section %r for "
-            "entry %r" % (
-                want_pair[0], want_pair[1], program.entry,
-            ),
-        )
-    return None
-
-
 def _resolves_to_sdk(module: str, sdk_dir: str) -> bool:
     """Whether a dotted module is provided by the packaged SDK.
 
@@ -1688,9 +1603,7 @@ def _setup_inputs(
 ) -> _SetupSeal | None:
     """Run every pre-compilation gate; capture inputs on success.
 
-    Check order is fixed: manifest reconciliation (``MBPF213``/
-    ``217``; ``214``/``215`` and license form already gated at
-    parse), target-profile resolution (``MBPF101``),
+    Check order is fixed: target-profile resolution (``MBPF101``),
     declaration-pair validation (``MBPF701``/``703``/``704``),
     toolchain admission (``MBPF102``/``103``/``104``), adapter
     admission, then ``build-snapshot-v1`` capture (input grammar,
@@ -1701,10 +1614,6 @@ def _setup_inputs(
     alongside the profile implementation digest. Returns ``None``
     after appending the first failure.
     """
-    mismatch = reconcile_manifest(manifest)
-    if mismatch is not None:
-        diagnostics.append(mismatch)
-        return None
     try:
         lookup_profile(manifest.target.profile)
     except ProfileError as exc:
@@ -2976,9 +2885,7 @@ def _frontend_rules_outcome(
         )
     if has_source_maps(text):
         return text, None
-    problem = (
-        fixed_map_problem(manifest) or _fixed_program_problem(manifest, index)
-    )
+    problem = fixed_map_problem(manifest)
     if problem is not None:
         problem = _unused_declaration(manifest, index, text) or problem
     return text, problem

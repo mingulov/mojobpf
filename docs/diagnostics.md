@@ -134,19 +134,15 @@ addresses.
 | MBPF202 | manifest.parse | error | Unknown manifest field | Manifest path and field |
 | MBPF203 | manifest.parse | error | Duplicate program entry name | Manifest path and entry |
 | MBPF204 | manifest.parse | error | Duplicate map name | Manifest path and map |
-| MBPF205 | manifest.parse | error | Map spec outside the profile vocabulary | Manifest path and map |
+| MBPF205 | manifest.parse | error | A `[[maps]]` entry with a map, key or value type outside the profile, or with a `max_entries` the kernel refuses; or more than 64 entries | Manifest path and map |
 | MBPF206 | manifest.parse | error | Section/program-type pair conflict | Manifest path and program |
 | MBPF207 | manifest.parse | error | Program source escapes the project directory | Manifest path and source |
 | MBPF208 | manifest.parse | error | Program source file missing | Manifest path and source |
 | MBPF209 | manifest.parse | error | Manifest unreadable or malformed | Manifest path |
-| MBPF210 | manifest.parse | error | Invalid program or map name | Manifest path and name |
+| MBPF210 | manifest.parse | error | Invalid program or map name; a map name has at most 15 characters | Manifest path and name |
 | MBPF211 | manifest.parse | error | Capability outside the selected profile | Manifest path |
 | MBPF212 | build.adapter | error | Malformed adapter response (fail closed) | Response path |
-| MBPF213 | build.setup | error | Program entry is not a supported root | Manifest path and entry |
-| MBPF214 | manifest.parse | error | Map name is not a supported map | Manifest path and map |
-| MBPF215 | manifest.parse | error | The manifest lists more maps than a source without map declarations can have. Leave maps that the source declares out of the manifest: delete their `[[maps]]` tables | Manifest path |
-| MBPF216 | build.backend, adapter.audit | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or with the handle it uses or names one it never uses | Built object path, or manifest path and map |
-| MBPF217 | build.setup | error | Program entry disagrees with its section/program-type pair | Manifest path and entry |
+| MBPF216 | build.backend, adapter.audit | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or with the handle it uses, or names one it never uses; or a handle fits two entries | Built object path, or manifest path and map |
 | MBPF218 | build.setup | warning | Packaged adapter ran without lockfile pins (not release-qualifying) | Lockfile path |
 | MBPF219 | adapter.transform | error | `mojobpf-lower` is missing, or failed without refusing the program | Input IR path |
 
@@ -198,8 +194,12 @@ alternatives of a choice set, such as the value of an empty `Optional`
 read with `unsafe_value()` or behind `or_else`.
 
 Before the driver has compiled the source it cannot tell for certain
-whether these rules apply. `MBPF205` and `MBPF213`-`MBPF217` for the
-1.0 interface are then reported after the frontend instead of before.
+whether a map is declared there. `MBPF205` for the map types of the
+manifest is then reported after the frontend instead of before.
+
+Codes `MBPF213`, `MBPF214`, `MBPF215` and `MBPF217` belonged to the fixed
+entry names, map names and number of maps of releases up to 1.0.3. They are
+never given another meaning.
 
 Codes `MBPF323`-`MBPF334` belonged to the validation records that
 releases up to 1.0.3 shipped as `mojobpf.validation`. The project's

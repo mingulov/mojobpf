@@ -103,8 +103,6 @@ _PROFILE_FIELD_NAMES = (
     "allowed_map_types",
     "allowed_key_types",
     "allowed_value_types",
-    "allowed_max_entries",
-    "allowed_ringbuf_sizes",
     "helper_ids",
     "btf_scope",
     "entry_return",
@@ -194,8 +192,6 @@ def _validate_admission_entry(profile_id, entry):
     _strs("allowed_map_types")
     _strs("allowed_key_types")
     _strs("allowed_value_types")
-    _ints("allowed_max_entries")
-    _ints("allowed_ringbuf_sizes")
     _ints("helper_ids")
     _text("btf_scope")
     _text("entry_return")
