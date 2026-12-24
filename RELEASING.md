@@ -3,8 +3,8 @@
 # Releasing MojoBPF
 
 A release is a commit on `main` that passed CI, with a signed tag. The
-[release workflow](.github/workflows/release.yml) builds it and opens a
-draft. The maintainer publishes the draft.
+[release workflow](.github/workflows/release.yml) builds it and publishes
+it. Nobody is asked again, so the tag is the approval.
 
 1. **Prepare a pull request.** Set the new version in `pyproject.toml`,
    `pixi.toml` and `src/mojobpf/__init__.py`. Find the tests and guides
@@ -16,7 +16,7 @@ draft. The maintainer publishes the draft.
 2. **Merge it and wait for CI.** `main` takes only changes that passed the
    `ci` check. The run after the merge covers every host lane and the
    gating kernel suites on all five kernels; it takes about an hour.
-3. **Rehearse.** This does everything except attest and create the draft:
+3. **Rehearse.** This does everything except attest and publish:
 
    ```bash
    gh workflow run release.yml --ref main
@@ -33,10 +33,9 @@ draft. The maintainer publishes the draft.
 
    The key must be in `docs/allowed_signers` on `main`. Its fingerprint is
    `SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo`.
-5. **Verify the draft** with the commands in
-   [Verify a release](docs/install.md#verify-a-release), and read the notes.
-6. **Publish it** by hand on the releases page. Uploading to PyPI is a
-   separate decision.
+5. **Verify the release** with the commands in
+   [Verify a release](docs/install.md#verify-a-release). Uploading to PyPI
+   is a separate decision.
 
 ## When the workflow stops
 
@@ -52,10 +51,10 @@ The message names every problem and what to do. In short:
 * **The tag, a version or the notes are wrong:** never move a pushed tag.
   Fix `main` and use the next version.
 * **A draft exists already:** delete it if it was never published, then
-  re-run the `draft` job.
-* **GitHub refuses to create the draft:** this can happen when workflow
+  re-run the `publish` job.
+* **GitHub refuses to create the release:** this can happen when workflow
   files on `main` changed after the tagged commit. Get the files with
-  `gh run download <run> --name release` and create the draft with the
+  `gh run download <run> --name release` and create the release with the
   command at the end of the workflow.
 
 ## After publishing
