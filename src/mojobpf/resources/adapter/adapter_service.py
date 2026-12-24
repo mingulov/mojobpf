@@ -22,6 +22,11 @@ malformed modules fail here instead of deferring to llc. Its
 transform semantics are therefore exactly the sibling's; this file
 must never grow its own IR rewriting.
 
+Programs that declare their maps in the source are recognized by
+their map symbols and go to ``mojobpf-lower --mode general`` instead
+(route ``general``), after the same LLVM verification. Its refusals
+are propagated unchanged.
+
 The service emits ``MBPF212`` for its own failures (malformed JSON,
 unknown field, unsupported version, mode or profile, unreadable
 input, unwritable output, unloadable adapter, internal transform
@@ -999,7 +1004,76 @@ def _unproved_warnings(report, input_ir):
     )
 
 
-def _run_parsed_lowering(lower, spec, input_ir, output_dir):
+class LoweringRefused(Exception):
+    """A refusal of the general lowering, passed on word for word."""
+
+    def __init__(self, diagnostic):
+        super().__init__(diagnostic["explanation"])
+        self.diagnostic = diagnostic
+
+    def to_diagnostic(self, location=None):
+        return self.diagnostic
+
+
+# A map operation of a program that declares its maps in the source.
+# The build driver recognizes such programs by the same pattern.
+SOURCE_MAP_RE = re.compile(
+    r'^declare [^\n]*@"?__mojobpf_map_\w+_v2\.', re.MULTILINE
+)
+
+
+def _author_general_spec(text, manifest_path, profile_id):
+    """Write the general lowering's spec; return (spec, refusal).
+
+    The request names no entry, so the program is the manifest's one
+    whose entry this source defines. When there is none, the lowering
+    gets the only candidate and names what the source exports.
+    """
+    try:
+        with open(manifest_path, "rb") as handle:
+            manifest = tomllib.loads(handle.read(MANIFEST_LIMIT).decode("utf-8"))
+        programs = manifest["programs"]
+        kernel_license = manifest["artifact"]["kernel_license"]
+        with open(_admission_path(), "rb") as handle:
+            admitted = json.load(handle)["profiles"][profile_id]
+        defined = [
+            program for program in programs
+            if re.search(
+                r'^define [^\n]*@"?%s"?\(' % re.escape(program["entry"]),
+                text, re.MULTILINE,
+            )
+        ] or programs
+        if len(defined) != 1:
+            exported = re.search(
+                r"^define (?!internal |private )", text, re.MULTILINE
+            )
+            return None, LoweringRefused(_diagnostic(
+                "MBPF302",
+                "adapter.audit",
+                "the source must export exactly one of the manifest's "
+                "entries: %s"
+                % ", ".join(repr(p["entry"]) for p in programs),
+                location="module" if exported is None else "line %d"
+                % (text.count("\n", 0, exported.start()) + 1),
+                remedy="make programs.entry and the @export function agree",
+            ))
+        program = defined[0]
+        return {
+            "schema_version": 1,
+            "entry": program["entry"],
+            "program_type": program["program_type"],
+            "section": program["section"],
+            "kernel_license": kernel_license,
+            "subprograms": admitted["subprog_supported"],
+        }, None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, RouteRefused(
+            "cannot author the general lowering's spec: %r" % exc,
+            "check the project manifest",
+        )
+
+
+def _run_parsed_lowering(lower, spec, input_ir, output_dir, mode="lower"):
     """Run the parsed lowering; return (adapted_path, warnings, refusal).
 
     The binary contract mirrors the parsed test harness: ``--mode
@@ -1008,18 +1082,25 @@ def _run_parsed_lowering(lower, spec, input_ir, output_dir):
     "lower"`` report. Anything else refuses with MBPF219 (never
     a silent Lane-A fallback). Unproved obligations become
     warnings, never failures.
+
+    ``mode="general"`` runs the general lowering instead. It proves
+    nothing permissively, and its refusals are about the user's
+    program, so they are returned as reported.
     """
     spec_path = os.path.join(output_dir, "lower-spec.json")
     output_path = os.path.join(output_dir, ADAPTED_FILENAME)
     report_path = os.path.join(output_dir, "lower-report.json")
+    if os.path.lexists(report_path):
+        os.unlink(report_path)
     with open(spec_path, "w", encoding="utf-8") as handle:
         json.dump(spec, handle, sort_keys=True)
         handle.write("\n")
     try:
         proc = subprocess.run(
-            [lower, "--mode", "lower", "--input", input_ir,
+            [lower, "--mode", mode, "--input", input_ir,
              "--spec", spec_path, "--output", output_path,
-             "--report", report_path, "--permissive-proof"],
+             "--report", report_path]
+            + (["--permissive-proof"] if mode == "lower" else []),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1045,6 +1126,10 @@ def _run_parsed_lowering(lower, spec, input_ir, output_dir):
                 "check the mojobpf-lower binary",
             ),
         )
+    if proc.returncode == 4 and mode == "general":
+        reported = _reported_refusal(report_path)
+        if reported is not None:
+            return (None, [], reported)
     if proc.returncode != 0:
         return (
             None,
@@ -1068,12 +1153,12 @@ def _run_parsed_lowering(lower, spec, input_ir, output_dir):
                 "check the mojobpf-lower binary",
             ),
         )
-    if not isinstance(report, dict) or report.get("mode") != "lower":
+    if not isinstance(report, dict) or report.get("mode") != mode:
         return (
             None,
             [],
             RouteRefused(
-                "parsed lowering report is not a lower report",
+                "parsed lowering report is not a %s report" % mode,
                 "check the mojobpf-lower binary",
             ),
         )
@@ -1090,6 +1175,46 @@ def _run_parsed_lowering(lower, spec, input_ir, output_dir):
     if refusal is not None:
         return (None, [], refusal)
     return (output_path, warnings, None)
+
+
+def _reported_refusal(report_path):
+    """The one diagnostic of a refused general lowering, or None."""
+    try:
+        with open(report_path, encoding="utf-8") as handle:
+            (item,) = json.load(handle)["diagnostics"]
+        if not CODE_RE.match(item["code"]):
+            return None
+        return LoweringRefused(_diagnostic(
+            item["code"], item["stage"], _bounded(item["explanation"]),
+            location=item["location"], remedy=item["remedy"],
+        ))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _general_response(text, request):
+    """Serve a program with source-declared maps."""
+    def failed(diagnostic):
+        return _response(False, {}, [diagnostic])
+
+    input_ir = request["input_ir"]
+    verify_failed = _verify_ir(input_ir)
+    if verify_failed is not None:
+        return failed(verify_failed)
+    spec, refusal = _author_general_spec(
+        text, request["manifest_path"], request["profile_id"]
+    )
+    if refusal is None:
+        lower, refusal = _resolve_lower()
+    if refusal is None:
+        adapted_path, warnings, refusal = _run_parsed_lowering(
+            lower, spec, input_ir, request["output_dir"], mode="general"
+        )
+    if refusal is not None:
+        return failed(refusal.to_diagnostic(location=input_ir))
+    return _response(
+        True, {"adapted_ir": adapted_path, "route": "general"}, warnings
+    )
 
 
 def _response(ok, outputs, diagnostics):
@@ -1548,6 +1673,10 @@ def handle_request(request_path, response_path):
                     )
                 ],
             ),
+        )
+    if SOURCE_MAP_RE.search(text):
+        return _write_response(
+            response_path, _general_response(text, request)
         )
     try:
         adapter = _load_adapter()

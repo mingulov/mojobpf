@@ -252,6 +252,7 @@
   "src/mojobpf/safeio.py",
   "src/mojobpf/sdk.py",
   "src/mojobpf/sealed_fs.py",
+  "src/mojobpf/source_maps.py",
   "src/mojobpf/target_controller.py",
   "src/mojobpf/toolchain.py",
   "src/mojobpf/validation/__init__.py",
