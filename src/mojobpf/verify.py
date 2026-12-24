@@ -69,6 +69,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -3101,3 +3102,11 @@ def verification_diagnostic(result: dict) -> Diagnostic | None:
         location=where,
         remedy="inspect the object and the load log, then re-run",
     )
+
+
+if __name__ == "__main__":
+    # A script that still runs this module must not read exit 0 as a pass.
+    sys.stderr.write(
+        "mojobpf.verify is not a command; use `mojobpf verify`\n"
+    )
+    sys.exit(2)
