@@ -323,12 +323,6 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 * `update(key, value, flags=0)` and `delete(key)` return 0 or a
   negative kernel error code. All three update flags work. `delete`
   always fails on arrays.
-* Check the divisor before you use `/`, and keep shift counts below the
-  width. Mojo does not say what `/` by zero gives; for two constants the
-  program does not compile. `//` and `%` give 0. A division by zero that
-  is still there when the program runs gives 0, as BPF defines it
-  (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`),
-  but do not rely on it.
 * `value[] += 1` is not atomic: when several CPUs change one entry at
   the same time, counts get lost. `value.add(n)` adds in one step and
   loses nothing
@@ -363,6 +357,31 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 
 [Diagnostics](diagnostics.md#programs-with-source-declared-maps) lists
 what is refused.
+
+### Arithmetic
+
+Integers of 8 to 64 bits wrap around when a result does not fit, signed
+ones too. The results are compared with C on real kernels
+(`tests/kernel/test_corpus.py::test_programs_match_c`, programs such as
+`unsigned_numbers` and `signed_numbers` in `tests/corpus/`).
+
+* Check the divisor before you use `/`, and keep shift counts below the
+  width. Mojo does not say what `/` by zero gives; for two constants the
+  program does not compile. `//` and `%` give 0. A division by zero that
+  is still there when the program runs gives 0, as BPF defines it
+  (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`),
+  but do not rely on it.
+* BPF cannot divide signed numbers, so `/`, `//` and `%` do not build for
+  them, and neither do `Int(n) // 10` and `i % 4` in a loop over `range`
+  (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
+  Divide unsigned numbers: `UInt64(i) % 4`. For a power of two there is a
+  form that rounds down like Mojo, also for negative numbers: `x >> 3` for
+  `x // 8` and `x & 7` for `x % 8`. For any other divisor, divide the
+  absolute values; `tests/corpus/signed_numbers/prog.mojo` has a function
+  for it.
+* The functions of `std.bit` work, such as `byte_swap`,
+  `count_trailing_zeros`, `pop_count` and `rotate_bits_left`. `min` and
+  `max` take two numbers here; write `max(max(a, b), c)` for three.
 
 ### Struct keys and values
 
@@ -602,18 +621,9 @@ the measured counts: hash kernel behavior ran at 4 entries
 consumer proof, the 1-entry hash shape is a load/unload
 proof, and layout, BTF, and relocation proofs cover every
 count at all 40 shapes (32 claimed; the 8 per-CPU-hash shapes
-are implementation guards, unclaimed). Per-CPU-hash behavior
-is exercised per slot on both CPUs as implementation guards,
-not as a support claim: lifecycle, exact counts, miss/insert
-scoping, delete, iteration with exact per-slot bytes, the
-full-map `E2BIG` refusal, and CPU isolation
-(`tests/kernel/test_percpu_hash_maps.py::test_lifecycle_init_run_observe`,
-`tests/kernel/test_percpu_hash_maps.py::test_exact_counts_after_quiescence`,
-`tests/kernel/test_percpu_hash_maps.py::test_scoped_update_after_insert`,
-`tests/kernel/test_percpu_hash_maps.py::test_userspace_delete_lifecycle`,
-`tests/kernel/test_percpu_hash_maps.py::test_iteration_set_and_bytes`,
-`tests/kernel/test_percpu_hash_maps.py::test_full_map_refuses_fifth_insert`,
-`tests/kernel/test_percpu_hash_maps.py::test_isolation_moves_only_running_cpu`).
+are implementation guards, unclaimed). The per-CPU-hash handle has no
+kernel proof; `PercpuHashMap`, declared in the source, does
+(`tests/kernel/test_corpus.py::test_programs_match_c`).
 Proven: read-modify-write lifecycles
 (41 to 42) with exact per-entry counts
 (`tests/kernel/test_generalized_arrays.py::test_rmw_lifecycle_four_entries`,
