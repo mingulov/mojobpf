@@ -60,6 +60,7 @@ PROGRAMS = {
     "array_errors": Program({1, 0, E2BIG, EEXIST, EINVAL}),
     "batch_changes": Program({1, 10, 11, 12, 13}),
     "bitmap": Program({1, 2, 3}),
+    "byte_votes": Program({1, 2, 3}, {"winners": range(8)}),
     "called_function": Program(
         40, {"slots": range(16)}, ranges=((1, 1),)
     ),
@@ -101,6 +102,7 @@ PROGRAMS = {
     "shift_history": Program({2, 3}, {"history": range(8)}),
     "signed_balance": Program({1, 2, 3}, {"quarter": range(8)}),
     "signed_extremes": Program({1, 2, 3, 4}, {"extremes": [0, 1]}),
+    "size_spread": Program({1, 2, 3, 4}),
     "sort_on_stack": Program(40, ranges=((1, 1),)),
     "state_machine": Program({1, 4, 10, 11, 12}),
     "table_scan": Program({1, 2, 3}),
