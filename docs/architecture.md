@@ -142,8 +142,13 @@ value, and defines division by zero, shift counts and similar cases as BPF
 does (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`,
 `compiler/tests/test_general_lowering.py::test_every_round_has_the_result_of_bpf`).
 It decides this without LLVM's analyses, which themselves assume that no
-divisor is zero. As a second defense, every value that is stored or
-returned is frozen, so LLVM cannot drop a store because of its value.
+divisor is zero. As a second defense, every value that is stored, added
+in a map or returned is frozen, and every operand that the optimizations
+of the lowering have made undefined becomes zero after the last of them.
+Such a store then stays, instead of leaving old stack bytes in its place
+(`compiler/tests/test_general_lowering.py::test_a_divisor_that_unrolling_makes_zero`).
+This neither makes the value right nor covers what only `llc` would find
+undefined; the definitions above do both.
 Memory is the exception: a program that indexes a local array out of
 bounds has no defined result, as in C.
 

@@ -12,9 +12,13 @@
 //   clearStack         gives every byte of every local variable the value zero,
 //                      each time its lifetime starts
 //
-// freezeResults is a second line of defense: should an undefined value still
-// arise, it is written or returned as some number and cannot make the write
-// disappear, which would leave old stack bytes in its place.
+// Should the optimizations here still make a value undefined, a second line of
+// defense keeps the write of it, which would otherwise disappear and leave old
+// stack bytes in its place. freezeResults alone does not do that: LLVM removes
+// the freeze of a division, because it takes the divisor as nonzero. So
+// zeroUndefined runs after the last optimization and puts zero for every
+// undefined operand. This does not give such a value the result of BPF, and it
+// does not cover what only the backend finds undefined.
 //
 // One thing stays the author's: a load or store through a pointer must stay
 // inside the variable, packet or map value that the pointer belongs to.
@@ -1249,10 +1253,7 @@ private:
       if (clearStack(*F, Locals[F])) removeDeadStores(*F);
       unrollLoops(*F);
       if (!Locals[F].empty()) removeDeadStores(*F);
-      // The backend would pick what an old register holds.
-      for (Instruction &I : make_early_inc_range(instructions(*F)))
-        if (isa<FreezeInst>(I) && isa<UndefValue>(I.getOperand(0)))
-          I.replaceAllUsesWith(Constant::getNullValue(I.getType()));
+      zeroUndefined(*F);
       putLoopHeadsFirst(*F);
     }
     if (!Maps.empty()) {
@@ -1405,6 +1406,14 @@ private:
       Use &Written = I.getOperandUse(isa<MemSetInst, AtomicRMWInst>(I) ? 1 : 0);
       if (!isa<Constant>(Written)) Written.set(IRBuilder<>(&I).CreateFreeze(Written));
     }
+  }
+
+  // The backend drops the store of an undefined value, and gives a register
+  // that needs one whatever it held before.
+  void zeroUndefined(Function &F) {
+    for (Instruction &I : instructions(F))
+      for (Use &U : I.operands())
+        if (isa<UndefValue>(U)) U.set(Constant::getNullValue(U->getType()));
   }
 
   // Old stack bytes can hold kernel addresses, and the kernel lets privileged
