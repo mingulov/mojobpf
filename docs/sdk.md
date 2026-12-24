@@ -497,6 +497,9 @@ def count_sizes(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   nothing about that, and the kernel may answer "unbounded min value". Do
   not cut the number to `UInt8` or `UInt16` either: the kernel does not see
   that the check of the cut number holds for the index.
+  A remainder needs a check or a mask as well: Linux up to 6.18 does not
+  know that `n % 10` is less than 10. For `cells[n - 1]` write
+  `if n - 1 < 16`, because Linux 6.6 learns nothing from `n >= 1`.
 * The compiler does not check the index, and the kernel only checks that
   the access stays inside the whole map value, or inside the stack for a
   local variable. With a limit that is too high, a program can load and
