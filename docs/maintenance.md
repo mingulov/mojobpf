@@ -23,9 +23,9 @@ result) stays a non-claim until its own gate passes.
 
 ## Pin discipline
 
-Toolchain, kernel-lane, and lock updates require a full anchor
-re-proof (fast suites, both x86 KVM matrix lanes, the two
-portability lanes, feasibility, quickstart, revision equality)
+Toolchain, kernel-lane, and lock updates need a green CI run on
+all five pinned x86-64 kernels (start the `kernel` workflow on the
+branch) and a run of the portability lanes, which CI does not cover,
 before promotion. Investigational lanes and pins never leak
 into the release pins or the release documentation.
 
@@ -69,11 +69,11 @@ covered file changes.
 
 ## Re-proof cadence
 
-Every product commit re-runs the fast suites
-(unit, IR, compile, core, ELF, verifier, differential,
-packaging). Releases re-run the full anchor plus the five
-external-consumer suites on all five lanes. A dirty tree never
-anchors: the matrix and feasibility gates refuse it.
+Every pull request runs the host lanes, the quickstart and the gating
+kernel suites on one kernel. Every push to `main` repeats them on all
+five pinned x86-64 kernels, including the external-consumer suites.
+Only a commit with such a green run can be
+[released](https://github.com/mingulov/mojobpf/blob/main/RELEASING.md). The matrix refuses a dirty tree.
 
 ## Residuals
 
@@ -90,4 +90,4 @@ Privileged tests run only in disposable virtme-ng guests; the
 project never loads or attaches BPF on a development host.
 Helper access is never gained by changing an ELF license
 declaration. Versions pin their toolchain and lane locks; a
-lock update is a new release candidate, re-anchored in full.
+lock update reaches users only with a new release.

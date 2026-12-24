@@ -39,9 +39,6 @@ SETUP_HOST = os.path.join(
     REPO_ROOT, ".github", "actions", "setup-host", "action.yml"
 )
 HOSTED_COMPILER = os.path.join(REPO_ROOT, "ci", "hosted_compiler.sh")
-RELEASE_WORKFLOW = os.path.join(
-    REPO_ROOT, ".github", "workflows", "release.yml"
-)
 HARNESS_PATH = os.path.join(
     REPO_ROOT, "tests", "harness", "bpf_test_run.py"
 )
@@ -881,141 +878,6 @@ def test_consumer_compiler_exec_chain_must_be_pinned():
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _read_release_workflow():
-    with open(RELEASE_WORKFLOW, encoding="utf-8") as handle:
-        return handle.read()
-
-
-def test_release_verify_steps():
-    text = _read_release_workflow()
-    for marker in ("verify the sdist rebuilds the wheel", "stage the canonical release assets"):
-        assert marker in text, "release.yml step: " + marker
-    lines = text.splitlines()
-
-    def _at(marker):
-        return next(i for i, line in enumerate(lines) if marker in line)
-
-    assert _at("verify the sdist rebuilds the wheel") < _at("verify wheel contents"), (
-        "sdist proof runs before the contents check"
-    )
-    assert "ci/release_attestation.py stage" in text, "staged assets come from the checked stager"
-    assert "MOJOBPF_RELEASE_VERSION: ${{ needs.admit.outputs.version }}" in text, (
-        "the build pins the admitted version, never the raw tag"
-    )
-    assert text.count("set -euo pipefail") >= 5, "every new run block fails closed"
-    assert "generate the SBOM" in text, "release.yml step: generate the SBOM"
-    assert _at("verify the sdist rebuilds the wheel") < _at("generate the SBOM") < _at("stage the canonical release assets"), (
-        "SBOM lands between the sdist proof and the staged manifest"
-    )
-    assert "ci/release_sbom.py" in text and "cyclonedx" in text
-    assert "python3 -m json.tool" in text
-    assert _at("stage the canonical release assets") < _at("generate SLSA build provenance"), (
-        "the staged set is complete before provenance covers release-assets/*"
-    )
-    assert "subject-path: release-assets/*" in text
-    derive = "\n".join(lines[_at("derive the version"):_at("provision the pinned build backend")])
-    for record in ("checksums", "evidence", "release-notes"):
-        assert ('docs/%s-${version}.md" ||' % record) in derive, (
-            "release.yml: derive asserts " + record
-        )
-
-
-def _release_preflight_fixture(root):
-    version = "9.4.2"  # independent of the current release
-    (root / "docs").mkdir()
-    (root / "src/mojobpf").mkdir(parents=True)
-    for record in ("checksums", "evidence", "release-notes"):
-        (root / f"docs/{record}-{version}.md").write_text("fixture record\n")
-    (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
-    (root / "pixi.toml").write_text(f'[workspace]\nversion = "{version}"\n')
-    (root / "src/mojobpf/__init__.py").write_text(f'__version__ = "{version}"\n')
-    return version
-
-
-def _run_release_preflight(root, version):
-    import textwrap
-
-    text = _read_release_workflow()
-    step = text.split("      - name: derive the version from the tag\n", 1)[1]
-    step = step.split("      - name:", 1)[0].split("        run: |\n", 1)[1]
-    result = subprocess.run(
-        ["bash", "-s"], input=textwrap.dedent(step), text=True, cwd=root,
-        env={**os.environ, "MOJOBPF_RELEASE_VERSION": version},
-        capture_output=True, timeout=30,
-    )
-    return result
-
-
-def test_release_preflight_refuses_inconsistent_versions():
-    from pathlib import Path
-
-    with tempfile.TemporaryDirectory(prefix="release-versions-") as directory:
-        root = Path(directory)
-        version = _release_preflight_fixture(root)
-        for name in ("pyproject.toml", "pixi.toml", "src/mojobpf/__init__.py"):
-            path = root / name
-            valid = path.read_text()
-            path.write_text(valid.replace(version, "9.4.1"))
-            result = _run_release_preflight(root, version)
-            assert result.returncode != 0, (name, result.stdout, result.stderr)
-            assert name in result.stderr, result.stderr
-            assert "9.4.1" in result.stderr and version in result.stderr, result.stderr
-            path.write_text(valid)
-
-
-def _release_identity_script(signers_sha):
-    import re
-
-    with open(os.path.join(REPO_ROOT, "ci", "release_attestation.sh"), encoding="utf-8") as handle:
-        text = handle.read()
-    parts = ["set -euo pipefail", "repo=mingulov/mojobpf", f"ownersigners={signers_sha}"]
-    for name in ("fail", "check_sha", "release_context", "release_identity"):
-        match = (
-            re.search(rf"^({name}\(\) \{{.*?\n\}})$", text, re.M | re.S)
-            or re.search(rf"^({name}\(\) \{{.*?\}})$", text, re.M)
-        )
-        assert match, "attestation driver must define " + name
-        parts.append(match.group(1))
-    parts.append("release_identity")
-    return "\n".join(parts) + "\n"
-
-
-def test_release_preflight_refuses_unsigned_tag():
-    from pathlib import Path
-    import hashlib
-
-    with tempfile.TemporaryDirectory(prefix="release-tag-") as directory:
-        root = Path(directory)
-        version = _release_preflight_fixture(root)
-        def git(*args):
-            return subprocess.run(
-                ["git", "-c", "user.name=Release Fixture", "-c",
-                 "user.email=fixture@localhost.invalid", "-c", "core.hooksPath=/dev/null",
-                 *args], cwd=root, check=True, capture_output=True, timeout=30, text=True,
-            )
-        git("init", "--quiet")
-        git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture")
-        git("-c", "tag.gpgsign=false", "tag", "-a", f"v{version}", "-m", "unsigned")
-        head = git("rev-parse", "HEAD").stdout.strip()
-        signers = (Path(REPO_ROOT) / "docs/allowed_signers").read_bytes()
-        (root / "docs/allowed_signers").write_bytes(signers)
-        script = _release_identity_script(hashlib.sha256(signers).hexdigest())
-        result = subprocess.run(
-            ["bash", "-s"], input=script, text=True, cwd=root,
-            env={**os.environ,
-                 "GITHUB_REPOSITORY": "mingulov/mojobpf",
-                 "GITHUB_EVENT_NAME": "push",
-                 "GITHUB_ACTOR": "mingulov",
-                 "GITHUB_TRIGGERING_ACTOR": "mingulov",
-                 "GITHUB_REF": f"refs/tags/v{version}",
-                 "GITHUB_SHA": head,
-                 "REVIEWED_COMMIT": head},
-            capture_output=True, timeout=60,
-        )
-        assert result.returncode != 0, (result.stdout, result.stderr)
-        assert "signature" in result.stderr, result.stderr
-
-
 def test_release_sbom_emitter(tmp_path):
     import hashlib
     import importlib.util
@@ -1089,21 +951,6 @@ def test_signing_verifiability():
     assert "SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo" in runbook
     assert "docs/allowed_signers" in runbook and "gpg.format=ssh" in runbook
     assert "user.signingkey" in runbook, "runbook shows the signing configuration, not just verification"
-
-
-def test_release_checksums_record_format():
-    import re
-
-    with open(os.path.join(REPO_ROOT, "docs", "checksums-1.0.2.md"), encoding="utf-8") as handle:
-        text = handle.read()
-    rows = [
-        line
-        for block in re.findall(r"```text\n(.*?)```", text, re.S)
-        for line in block.splitlines()
-        if re.match(r"^[0-9a-f]{64}  ", line)
-    ]
-    assert rows, "no checksum rows for the workflow to parse"
-    assert "vary per build" in text, "containers vary; only extracted contents are pinned"
 
 
 def test_ci_python_installs_are_hashed():

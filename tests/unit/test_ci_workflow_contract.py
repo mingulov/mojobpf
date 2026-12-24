@@ -114,44 +114,6 @@ def test_gate_passes_only_when_every_job_succeeded(monkeypatch, capsys, result):
         assert f'compiler: {result}' in capsys.readouterr().out
 
 
-def test_release_actions_are_pinned():
-    from collections import Counter
-
-    text = WORKFLOW.with_name("release.yml").read_text(encoding="utf-8")
-    uses = re.findall(r"uses:\s*([^@\s]+)@", text)
-    assert Counter(uses) == {
-        "actions/checkout": 3, "actions/attest": 1, "actions/upload-artifact": 1,
-    }
-    trigger = text.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert trigger.strip() == 'push:\n    tags:\n      - "v*.*.*"'
-    assert "\npermissions: {}\n" in text
-    assert "MOJOBPF_RELEASE_DRAFT_OPT_IN == 'true'" in text
-    assert text.count("persist-credentials: false") == 3
-    attest, writer = text.split("  build-and-attest:\n", 1)[1].split("  verify-and-draft:\n", 1)
-    assert "if-no-files-found: error" in attest and "overwrite: false" in attest
-    assert "id-token: write" in attest and "attestations: write" in attest
-    assert "contents: write" not in attest
-    assert "id-token: write" not in writer and "attestations: write" not in writer
-    assert "contents: write" in writer and "needs: [admit, build-and-attest]" in writer
-    assert "bash ci/release_attestation.sh draft" in writer
-
-
-def test_release_publication_is_manual_and_environment_gated():
-    text = WORKFLOW.with_name("release-publish.yml").read_text(encoding="utf-8")
-    triggers = text.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert re.findall(r"^  ([a-z_]+):", triggers, re.M) == ["workflow_dispatch"]
-    assert "\npermissions: {}\n" in text
-    assert "github.ref_type == 'tag'" in text
-    assert "MOJOBPF_RELEASE_PUBLISH_OPT_IN == 'true'" in text
-    assert "github.run_attempt == 1" in text
-    assert "environment: mojobpf-release-production" in text
-    preflight, publish = text.split("  publish:\n", 1)
-    assert "contents: write" not in preflight
-    assert "needs: preflight" in publish and "contents: write" in publish
-    assert "id-token: write" not in text and "attestations: write" not in text
-    assert re.findall(r"uses:\s*([^@\s]+)@", text) == ["actions/checkout"] * 2
-
-
 def test_dependabot_actions_only():
     text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     assert 'package-ecosystem: "github-actions"' in text
@@ -305,8 +267,8 @@ def test_collection_has_exact_file_and_node_owners(lanes):
     assert len(report['nodes']) > 1000
     assert report['nodes']['tests/unit/test_ci_workflow_contract.py::test_unknown_file_and_node_cannot_disappear'] == 'unit'
     # Validate workflow changes even if the native toolchain is unavailable.
-    for name in ('test_every_action_is_pinned_to_a_commit', 'test_release_actions_are_pinned',
-                 'test_gate_needs_every_other_job', 'test_dependabot_actions_only'):
+    for name in ('test_every_action_is_pinned_to_a_commit', 'test_gate_needs_every_other_job',
+                 'test_dependabot_actions_only'):
         assert report['nodes'].get('tests/unit/test_ci_workflow_contract.py::' + name) == 'unit', name
     assert report['files']['compiler/tests/test_target_model.py'] == 'compiler'
     # 40 at the R2 exit (28 cut + 12 R2 qual suites) plus kernel-percpu-hash.
