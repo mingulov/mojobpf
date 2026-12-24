@@ -341,7 +341,7 @@ def test_user_projects_give_exact_results():
         try:
             projects.check(name, seen[name], VNG_RELEASE)
         except AssertionError as exc:
-            failures.append(str(exc))
+            failures.append("project %s: %s" % (name, exc))
     assert not failures, "\n".join(failures)
 
 

@@ -183,11 +183,11 @@ def observations(output):
     return dict(zip(names, records))
 
 
-def _same(name, seen, want):
-    assert seen == want, "project %s: got %s, want %s" % (name, seen, want)
+def _same(seen, want):
+    assert seen == want, "got %s, want %s" % (seen, want)
 
 
-def _counter(name, seen, kind, keys):
+def _counter(seen, kind, keys):
     def table(value):
         return {
             "facts": [kind, 4, 8, len(keys)],
@@ -197,7 +197,7 @@ def _counter(name, seen, kind, keys):
             },
         }
 
-    _same(name, seen, {
+    _same(seen, {
         "returns": [2, 2], "maps": [table(41), table(42), table(43)],
     })
 
@@ -207,7 +207,7 @@ def _records(seen):
     assert set(roles) == {"monitored", "excl1", "excl2", "observer"}, roles
     assert len(set(roles.values())) == 4, roles
     # Attempted, submitted, refused.
-    _same("reserve", seen["counters"], [CALLS, CALLS, 0])
+    _same(seen["counters"], [CALLS, CALLS, 0])
     drain = {line.split(" ")[0]: line.split()[1:] for line in seen["drain"]}
     assert drain.get("DRAINED", [])[:1] == [str(CALLS)], drain
     assert drain.get("DISCARDED") == ["0"], drain
@@ -217,7 +217,7 @@ def _records(seen):
     before = 0
     for index, record in enumerate(struct.iter_unpack("<IHHIIIQQ", data)):
         *fixed, cpu, sequence, clock = record
-        _same("reserve", [*fixed, sequence],
+        _same([*fixed, sequence],
               [32, 1, 32, roles["observer"], roles["monitored"], index])
         assert 0 <= cpu < seen["cpus"], record
         assert clock >= before, record
@@ -226,17 +226,17 @@ def _records(seen):
 
 def check(name, seen, release):
     """Compare one project's observation with the exact results."""
-    assert "error" not in seen, "project %s: %s" % (name, seen["error"])
+    assert "error" not in seen, seen["error"]
     if name == "external":
-        _counter(name, seen, 2, (0,))
+        _counter(seen, 2, (0,))
     elif name == "hash":
-        _counter(name, seen, 1, (0, 1))
+        _counter(seen, 1, (0, 1))
     elif name == "subprog":
         # Linux 7 refuses to test-run a frame without an Ethernet header.
         short = 2 if release.startswith("v6.") else "errno 22"
-        _same(name, seen, {"returns": [1, 2, 2], "short": short})
+        _same(seen, {"returns": [1, 2, 2], "short": short})
     elif name == "uprobe":
-        _same(name, seen, {
+        _same(seen, {
             "match": {"calls": 200, "arguments": [97], "counted": 200},
             "other argument": {
                 "calls": 100, "arguments": [98], "counted": 0,
