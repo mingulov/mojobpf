@@ -42,17 +42,14 @@ locations, so those stay at the tool level.
 
 ## Example transcript: audit failure
 
-The transcript below is the actual output of the installed CLI
-building a program that calls a helper through inline assembly
-instead of the SDK wrapper (retained from the 0.2.0 run: the
-`MBPF306` message and remedy are byte-identical in the current
-audit, verified against `src/mojobpf/resources/adapter/audit.py`; paths shortened
-to the project):
+The transcript below is the output of building a program that calls a
+helper through inline assembly instead of the SDK wrapper (paths
+shortened to the project):
 
 ```
 $ mojobpf build --manifest proj/mojobpf.toml --out-dir out \
     --lockfile proj/toolchains.lock.json
-MBPF306 (adapter.audit/error): helper invocations must use the reserved call form, never inline assembly: '%11 = call i64 asm sideeffect "call 9", "={r0}"()'; location: /tmp/.../proj/prog.mojo:18:     ](); remedy: use the SDK helper wrappers unchanged
+MBPF306 (adapter.audit/error): inline assembly outside the SDK has no BPF meaning; location: /tmp/.../proj/prog.mojo:18:     ](); remedy: use the SDK helper and packet functions
 $ echo $?
 4
 ```
@@ -60,7 +57,7 @@ $ echo $?
 Reading it: the audit (`adapter.audit`) refused the program because
 the helper call at `prog.mojo` line 18 uses raw inline assembly
 (the excerpt shows the closing line of the offending expression).
-The fix is the remedy: call the SDK helper wrapper unchanged. Nothing
+The fix is the remedy: call the SDK helper function. Nothing
 was emitted; the exit status is 4.
 
 A frontend failure looks like this (same setup, syntactically
@@ -90,7 +87,7 @@ program's source with line tables (`-g1`, recorded under the
 `build.diagnose` stage) and maps the finding to the author's line.
 The mapping is verified before use:
 
-- the re-emitted IR must match the audited IR line for line once
+- the re-emitted IR must match the checked IR line for line once
   debug attachments are stripped (a shifted or reordered re-emit
   stands the mapping down);
 - the reported path is always the file just built: the frontend
@@ -111,9 +108,8 @@ byte-identical objects with or without this machinery.
 Two honest limits follow from the same rule. Synthesized globals
 (`MBPF309`, for example from exception plumbing) carry no debug
 location, and line tables can reorder code on such shapes, so those
-findings keep their IR line. The audit's direct consumers (the
-adapter service CLI, `tests/compile/unsupported/*.ll` probes) see IR
-line locations by design: IR line numbers are that layer's accurate
+findings keep their IR line. A direct caller of the adapter service
+or of `mojobpf-lower` sees IR line locations by design: IR line numbers are that layer's accurate
 addresses.
 
 ## Catalog
@@ -152,62 +148,24 @@ addresses.
 | MBPF216 | build.backend, adapter.audit | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or with the handle it uses or names one it never uses | Built object path, or manifest path and map |
 | MBPF217 | build.setup | error | Program entry disagrees with its section/program-type pair | Manifest path and entry |
 | MBPF218 | build.setup | warning | Packaged adapter ran without lockfile pins (not release-qualifying) | Lockfile path |
-| MBPF219 | adapter.transform | error | Route dispatch refused (unknown shape, or parsed lowering missing/failed; no silent fallback) | Input IR path |
-| MBPF220 | adapter.transform | warning | Parsed lowering left properties unproved (counts and proof codes named; emission unchanged) | Input IR path |
+| MBPF219 | adapter.transform | error | `mojobpf-lower` is missing, or failed without refusing the program | Input IR path |
 
 ### Audit (MBPF3xx)
 
-All at stage `adapter.audit`, severity `error`. Through `mojobpf
-build`, a code below carries a source `file:line: excerpt` when the
-finding's line verifies against the re-emitted line tables; anything
-unverifiable keeps the original diagnostic untouched. `MBPF301` is
-never rewritten (no location by design) and `MBPF309` keeps its IR
-line (the frontend preserves no location for synthesized globals).
-Six codes have no Mojo spelling — `MBPF304`, `MBPF310`, `MBPF311`,
-`MBPF313`, `MBPF315`, `MBPF316` — so they never surface through
-`mojobpf build` for programs with CO-RE relocations. Direct-audit consumers see IR `line N`
-locations for every code.
-
-The first table is for programs that use `mojobpf.core`. For all others see
-[the general rules](#all-programs-without-co-re-relocations).
-
-| Code | Meaning |
-| ---- | ------- |
-| MBPF301 | Lowering altered body lines beyond the admitted shapes (adapter-internal; report as a bug) |
-| MBPF302 | Entrypoint header unexpected, missing, or duplicated |
-| MBPF303 | Unreserved external call or declaration, or classifier shape-count mismatch |
-| MBPF304 | Unwinding, TLS, constructor, or intrinsic machinery |
-| MBPF305 | Floating-point or unsupported vector operation |
-| MBPF306 | Helper invocation outside the reserved call form |
-| MBPF307 | Map program outside the admitted count families |
-| MBPF308 | SSA value used across a call (single-lane pressure) |
-| MBPF309 | Module defines globals or unexpected symbols |
-| MBPF310 | Stack allocation outside the promoted shapes |
-| MBPF311 | Poison/undef, address-space, or pointer-integer operand |
-| MBPF312 | Entrypoint calls itself |
-| MBPF313 | Reserved helper declaration deviates |
-| MBPF314 | Helper operand outside its prepared slot |
-| MBPF315 | SSA value used but never defined |
-| MBPF316 | Lookup-derived value stored into map memory |
-| MBPF317 | Context access outside the admitted shape (tracepoint programs leave the context unused; uprobe programs read exactly the pinned x86-64 register word) |
-| MBPF318 | Cannot prove a key consumer reads its exact fresh preparation from the shared key cell |
-| MBPF319 | CFG cycle without a header trip-bound proof (only bounded loops admitted: a header `icmp` of a header `phi` against a constant or loop-invariant bound, tested by a loop exit branch that leaves the loop without re-entering, with loop-advancing recurrence; nested loops stay outside the slice) |
-| MBPF320 | CFG analysis budget or 128-block limit exhausted |
-| MBPF321 | Instruction outside the audited opcode subset (including a second instruction, stray word, or constant expression on one line) |
-| MBPF322 | Atomic or volatile memory access (orderings unqualified) |
-| MBPF339 | Warning from stage `build.backend`: a loop runs on into its first instruction. Linux 6.6 refuses it, 6.12 and later accept it |
+All at stage `adapter.audit`, severity `error`, always with a remedy.
+Through `mojobpf build`, a code below carries a source `file:line:
+excerpt` when the finding's line verifies against the re-emitted line
+tables; anything unverifiable keeps the original diagnostic untouched.
+The rules are general properties of a program, whether it declares its
+maps in the source or uses handles for the maps of the manifest
+(`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
 
 ### All programs without CO-RE relocations
 
-They are checked by general rules instead of the shapes the table above
-describes, whether they declare their maps in the source or use handles for
-the maps of the manifest. They reuse its codes where the meaning is the
-same, at stage `adapter.audit`, always with the source line and a
-remedy (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
-Several of these codes do have a Mojo spelling there.
+Programs that use `mojobpf.core` follow the same rules.
 
-| Code | Meaning for these programs |
-| ---- | -------------------------- |
+| Code | Meaning |
+| ---- | ------- |
 | MBPF302 | The entry is missing, has the wrong signature, or there is a second exported or non-inlined function, or a slot or reserved record is passed to a function that is not inlined |
 | MBPF303 | A call with no BPF implementation: an unknown function, printing, an indirect call, a map access outside the entry |
 | MBPF304 | A path that aborts, a block copy too long for BPF, or an operation LLVM cannot turn into BPF |
@@ -216,12 +174,13 @@ Several of these codes do have a Mojo spelling there.
 | MBPF307 | A reserved ring buffer record that is not submitted or discarded once on every path, a second reservation before that, a second `unsafe_reserve_ptr`, or a map handle that is used as a number. Also a constant key past the last entry of an array map, and a value slot that is used but never written |
 | MBPF309 | Constant or global data, such as a string or a lookup table |
 | MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
-| MBPF311 | A value used before it is set (also `max` and `min` of more than two numbers), a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
+| MBPF311 | A value used before it is set (also `max` and `min` of more than two numbers), a division by the constant 0, a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
 | MBPF312 | A function that calls itself |
 | MBPF313 | A helper or map operation called with the wrong operands |
-| MBPF314 | A helper could read or write past the end of a local variable, or a function that is not inlined past a variable it gets (an access behind a condition is refused if it fits the variable of no call), or the program or a helper past the end of a slot, an event record or a reserved record: the length or the position is too large, or not limited. Or the length can be 0, which the kernel refuses. The verifier does not check this, because it knows only the stack as a whole. Also: a map function without a map handle, a reserved record that is used before the null check or after its release, or one whose size is not a constant |
+| MBPF314 | A helper could read or write past the end of a local variable, or a function that is not inlined past a variable it gets (an access behind a condition is refused if it fits the variable of no call), or the program or a helper past the end of a slot, an event record or a reserved record: the length or the position is too large, or not limited. Or the length can be 0, which the kernel refuses. The verifier does not check this, because it knows only the stack as a whole. Also: a map function without a map handle, a reserved record that is used before the null check or after its release, or one whose size is not a constant. A relocated read of `mojobpf.core` must start at the start of a map value |
 | MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned; or a result of `bpf_ringbuf_submit` or `bpf_ringbuf_discard`, which the kernel does not give |
 | MBPF318 | A key or value slot from one round of a loop kept after its round |
+| MBPF319 | The program is for another target than the one Mojo is pinned to, or the lowering failed internally (report it as a bug) |
 | MBPF321 | An instruction BPF does not have, or a constant expression that may overflow |
 | MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer; also those two on a local variable. An atomic add to packet bytes is not found here: it builds, and the kernel refuses to load the program |
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
@@ -247,32 +206,11 @@ releases up to 1.0.3 shipped as `mojobpf.validation`. The project's
 own test runner still uses them; no `mojobpf` command reports them and
 they are never given another meaning.
 
-The internal parsed reader's candidate model uses typed values and CFG
-facts. It keeps matching audit codes, including `MBPF316` for storing
-address-derived comparison bits and `MBPF305` for unsupported numeric
-widths or surviving aggregate/vector runtime types. Its strict internal
-specification uses `MBPF202` at `adapter.request` for invalid fields/types.
-Reader format and LLVM verifier failures use `MBPF106` at `adapter.parse`
-and `adapter.verify`, respectively; this includes verification during
-LLVM's debug-info upgrade. The textual lane runs the same verifier
-in-lane (`opt -passes=verify` over the input IR after the audit,
-before exact-match editing) and reports its failures likewise at
-`adapter.verify`; a missing verifier is `MBPF103`. Owned output
-open/write/readback failures use `MBPF106` at `adapter.write`. Generated-symbol collisions use `MBPF309`
-at `adapter.lower`; unknown lowered globals, cells, helper interfaces or
-metadata fail in the finite post-audit or matching source-core stage.
-The explicit lowerer removes an owned output if its report cannot be
-written and never reports success before verifying the closed output.
-It adds the following distinct stages;
-these checks do not imply kernel acceptance:
-
-| Code | Stage | Meaning |
-| ---- | ----- | ------- |
-| MBPF319 | adapter.target / adapter.lower / adapter.lowered | A target-model obligation, attribute/metadata attachment, layout, root/offset alignment, defined-domain or supported/fresh phase is unproved |
-| MBPF320 | adapter.resource | A finite type, CFG, alias or provenance analysis budget was exhausted; no success is published |
-
-See [compiler-target-model.md](compiler-target-model.md) for the candidate
-subset, strict internal request/report contract and producer trust boundary.
+A request or lowering specification with invalid fields is `MBPF202`
+at `adapter.request`. Input that the LLVM reader or verifier rejects is
+`MBPF106` at `adapter.parse` or `adapter.verify` (a missing verifier is
+`MBPF103`), and an output that cannot be written or read back is
+`MBPF106` at `adapter.write`.
 
 ### Object inspection (MBPF4xx)
 

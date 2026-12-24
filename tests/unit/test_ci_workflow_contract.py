@@ -271,7 +271,7 @@ def test_collection_has_exact_file_and_node_owners(lanes):
     for name in ('test_every_action_is_pinned_to_a_commit', 'test_gate_needs_every_other_job',
                  'test_dependabot_actions_only'):
         assert report['nodes'].get('tests/unit/test_ci_workflow_contract.py::' + name) == 'unit', name
-    assert report['files']['compiler/tests/test_target_model.py'] == 'compiler'
+    assert report['files']['compiler/tests/test_general_lowering.py'] == 'compiler'
     assert report['direct']['tests/kernel/test_mojo_xdp.py'] == 'matrix:kernel-xdp'
 
 
