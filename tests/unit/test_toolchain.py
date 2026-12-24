@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -752,16 +753,20 @@ def test_launcher_exec_target_recorded():
 
 
 def _run_install_recipe(work, bindir):
-    """Run the published local-lock recipe with only fixture tools."""
+    """Run the lock command from the install guide with fixture tools."""
     root = os.path.dirname(REPO_LOCKFILE)
     guide = os.path.join(root, "docs", "install.md")
     with open(guide, encoding="utf-8") as handle:
         section = handle.read().split("## Lockfile for your machine\n", 1)[1]
-    script = section.split("python3 - <<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
+    section = section.split("\n## ", 1)[0]
+    (command,) = [
+        line for line in section.splitlines()
+        if line.startswith("mojobpf lock")
+    ]
     env = {"PATH": bindir, "PYTHONPATH": os.path.join(root, "src")}
     return subprocess.run(
-        [sys.executable, "-B", "-"], input=script, text=True, cwd=work,
-        env=env, capture_output=True, timeout=30,
+        [sys.executable, "-B", "-m", *shlex.split(command, comments=True)],
+        text=True, cwd=work, env=env, capture_output=True, timeout=30,
     )
 
 
