@@ -20,7 +20,9 @@ from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
-from bpf_interp import KTIME, Machine  # noqa: E402
+from bpf_interp import (  # noqa: E402
+    Fault, KTIME, Machine, Pointer, arithmetic,
+)
 from mojobpf.build import KEEP_BLOCK_ORDER  # noqa: E402
 from mojobpf.capabilities import SUPPORTED_PROFILES  # noqa: E402
 from mojobpf.inspect import object_map_specs  # noqa: E402
@@ -85,7 +87,7 @@ def lower(tmp_path, text, request=None, *extra):
     return result, report, output
 
 
-def accepted(tmp_path, text, request=None):
+def accepted(tmp_path, text, request=None, *, runs=True):
     """Lower and assemble; return the report and the object's path."""
     result, report, output = lower(tmp_path, text, request)
     assert result.returncode == 0, result.stderr
@@ -106,7 +108,10 @@ def accepted(tmp_path, text, request=None):
     for name, (_, key_size, value_size, _) in machine.facts.items():
         machine.insert(name, (1).to_bytes(key_size, "little"),
                        bytes(value_size))
-    machine.run(bytes(range(200)), None if section == "xdp" else bytes(192))
+    if runs:
+        machine.run(
+            bytes(range(200)), None if section == "xdp" else bytes(192)
+        )
     return report, built
 
 
@@ -159,7 +164,8 @@ def value(expression):
         "length-of-low-halves", "comparison",
         "packet-byte", "context-number", "map-value"])
 def test_numbers_may_be_stored(tmp_path, expression):
-    accepted(tmp_path, value(expression))
+    # The kernel refuses "^=" on an address, so the complement cannot run.
+    accepted(tmp_path, value(expression), runs="xor" not in expression)
 
 
 @pytest.mark.parametrize("expression", [
@@ -1265,6 +1271,33 @@ def test_module_data(tmp_path, extra):
         "  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n  %i = and i64 %n, 1\n"
         "  %p = getelementptr [2 x i64], ptr @table, i64 0, i64 %i\n"
         "  %v = load i64, ptr %p" + STORE, extra=extra), "MBPF309")
+
+
+@pytest.mark.parametrize("op,left,right,region", [
+    (0x07, "stack", None, "stack"), (0x0f, None, "packet", "packet"),
+    (0x17, "map value", None, "map value"), (0x1f, "packet end", "packet", None),
+    (0xbf, None, "stack", "stack"), (0xbc, None, "stack", None),
+])
+def test_arithmetic_on_an_address(op, left, right, region):
+    left = Pointer(64, left) if left else 64
+    right = Pointer(64, right) if right else 8
+    assert arithmetic(op, left, right) == region
+
+
+@pytest.mark.parametrize("op,left,right", [
+    (0x4f, "stack", None), (0x57, "stack", None), (0xa7, "packet", None),
+    (0x67, "map value", None), (0x27, "stack", None), (0x87, "stack", None),
+    (0x04, "stack", None), (0x17, "stack", None), (0x1f, None, "packet"),
+    (0x0f, "packet", "packet"), (0x1f, "stack", "packet"),
+    (0x07, "packet end", None), (0x07, "map", None),
+], ids=["or", "and", "xor", "shift", "multiply", "negate", "32-bit",
+        "stack-minus", "number-minus-address", "sum", "difference",
+        "packet-end", "map"])
+def test_arithmetic_that_the_kernel_refuses(op, left, right):
+    left = Pointer(64, left) if left else 64
+    right = Pointer(64, right) if right else 8
+    with pytest.raises(Fault):
+        arithmetic(op, left, right)
 
 
 @pytest.mark.parametrize("size,fits", [(480, True), (513, False)])
