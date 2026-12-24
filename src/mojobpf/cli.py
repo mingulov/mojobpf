@@ -406,6 +406,10 @@ def _command_check(args) -> int:
                     "compile OK: %s (%d program(s))\n"
                     % (manifest.manifest_path, len(manifest.programs))
                 )
+                for diagnostic in compile_result.diagnostics:
+                    sys.stdout.write(
+                        "%s\n" % _format_diagnostic(diagnostic)
+                    )
             return EXIT_OK
         if not args.json:
             for diagnostic in compile_result.diagnostics:
