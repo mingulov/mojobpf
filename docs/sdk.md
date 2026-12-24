@@ -67,8 +67,8 @@ All are short forms of `Map[name, kind, K, V, max_entries]`.
 * Keys and values are integers of 8 to 64 bits, or structs of them (below).
   `max_entries` is at least 1.
 * `lookup(key)` returns a `MapValue`. Test it with `if value:`, then read or
-  change the stored value with `value[]`. A program without the test builds,
-  and the kernel usually refuses it.
+  change the stored value with `value[]`. A program without the test builds
+  with a warning (`MBPF340`), and the kernel usually refuses it.
 * `update(key, value, flags=0)` and `delete(key)` return 0 or a negative
   kernel error code. The flags are `BPF_ANY` (0, create or replace),
   `BPF_NOEXIST` (only create) and `BPF_EXIST` (only replace).
@@ -377,8 +377,9 @@ length must not be 0. For 64 bytes write `max(min(length, 64), 1)` or
   [example](../examples/uprobe_counter/README.md)).
 * `core_read_task_pid(value)` and `core_exists_task_scx()`: one CO-RE field
   of `task_struct` and one test whether a field exists. They need
-  `core = true` and the profile `linux-bpfel-v3-core`. Such a program must
-  have a fixed shape; see [architecture](architecture.md#programs-with-co-re-relocations).
+  `core = true` and the profile `linux-bpfel-v3-core`. The field is read from
+  a copy of a `task_struct` that the program finds in a map, so pass the
+  result of a lookup.
 
 ## The 1.0 interface, still supported
 
