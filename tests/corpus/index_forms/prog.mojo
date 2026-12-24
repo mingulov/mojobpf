@@ -10,7 +10,7 @@ from mojobpf.packet import XdpCtx, packet_len, packet_short
 @fieldwise_init
 struct Table(TrivialRegisterPassable):
     var frames: UInt64
-    var rows: FixedArray[FixedArray[UInt32, 16], 9]
+    var rows: FixedArray[FixedArray[UInt32, 16], 12]
 
 
 comptime tables = ArrayMap["tables", Table, 1]
@@ -54,4 +54,12 @@ def index_forms(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
     var digit = Int(length % 10)
     if digit < 10:
         table.rows[8][digit] += 1
+
+    # Divisions of an Int.
+    var share = Int(length) // 40
+    if share < 16:
+        table.rows[9][share] += 1
+    table.rows[10][Int(length) % 16] += 1
+    for j in range(200):
+        table.rows[11][j % 16] += 1
     return 3 if rest < 16 else 2

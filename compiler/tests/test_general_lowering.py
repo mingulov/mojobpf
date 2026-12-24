@@ -1379,9 +1379,20 @@ def signed(value, bits):
     return value - (1 << bits) if value >> (bits - 1) else value
 
 
+def divided(a, b, n):
+    """The signed quotient, rounded toward zero, and the rest."""
+    a, b = signed(a, n), signed(b, n)
+    quotient = abs(a) // abs(b) if b else 0
+    if (a < 0) != (b < 0):
+        quotient = -quotient
+    return quotient, a - quotient * b
+
+
 # What each operation gives for numbers of n bits, before the result is cut
 # to n bits. A shift uses the low bits of its count, x / 0 is 0 and x % 0 is x.
 BINARY = {
+    "sdiv": lambda a, b, n: divided(a, b, n)[0],
+    "srem": lambda a, b, n: divided(a, b, n)[1],
     "add": lambda a, b, n: a + b,
     "sub": lambda a, b, n: a - b,
     "mul": lambda a, b, n: a * b,
@@ -1510,6 +1521,65 @@ def random_calculation(rng, length):
     return "\n".join(lines), expected
 
 
+@pytest.mark.parametrize("n", [8, 16, 32, 64])
+@pytest.mark.parametrize("divisor", [None, 1, 3, -1, -3, 8, -8, "lowest"])
+def test_signed_division(tmp_path, n, divisor):
+    lowest = -1 << n - 1
+    y = lowest if divisor == "lowest" else divisor
+    by = "%y" if y is None else y
+    cut = "" if n == 64 else f"""\
+  %q1 = zext i{n} %q to i64
+  %m1 = zext i{n} %m to i64
+"""
+    q, r = ("%q", "%m") if n == 64 else ("%q1", "%m1")
+    _, built = accepted(tmp_path, module(BOUNDS + f"""\
+  %limit = add i64 %data, 16
+  %short = icmp ugt i64 %limit, %end
+  br i1 %short, label %out, label %in
+out:
+  ret i32 1
+in:
+  %p = call ptr asm "", "=r,0"(i64 %data)
+  %x = load i{n}, ptr %p, align 1
+  %p1 = getelementptr i8, ptr %p, i64 8
+  %y = load i{n}, ptr %p1, align 1
+  %q = sdiv i{n} %x, {by}
+  %m = srem i{n} %x, {by}
+{cut}  %s = mul i64 {q}, 1000003
+  %v = add i64 %s, {r}
+""" + STORE))
+    machine = Machine(built)
+    numbers = [0, 1, 2, 3, 7, 8, 100, lowest, lowest + 1, -lowest - 1,
+               -100, -8, -7, -3, -2, -1]
+    for a in numbers:
+        for b in numbers if y is None else [y]:
+            machine.run(b"".join(
+                (i & M64).to_bytes(8, "little") for i in (a, b)))
+            quotient, rest = (
+                i & (1 << n) - 1 for i in divided(a & (1 << n) - 1, b & (1 << n) - 1, n))
+            assert machine.read_map("m")[1] == (
+                quotient * 1000003 + rest) & M64, (a, b)
+
+
+@pytest.mark.parametrize("operation,kept", [
+    ("sdiv i64 %wide, 10", r"udiv i64 %\S+, 10"),
+    ("srem i64 %wide, 10", r"urem i64 %\S+, 10"),
+    ("srem i64 %wide, 4", r"and i64 %\S+, 3"),
+    ("sdiv i64 %wide, 8", r"lshr i64 %\S+, 3"),
+])
+def test_signed_division_of_a_number_that_is_not_negative(
+        tmp_path, operation, kept):
+    _, built = accepted(tmp_path, module(f"""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %cut = trunc i64 %n to i32
+  %wide = zext i32 %cut to i64
+  %v = {operation}""" + STORE))
+    lowered = (tmp_path / "out.ll").read_text()
+    assert re.search(kept, lowered)
+    assert "select" not in lowered and "icmp slt" not in lowered
+    assert Machine(built).run() == 2
+
+
 @pytest.mark.parametrize("seed", range(16))
 def test_random_calculations(tmp_path, seed):
     rng = random.Random(seed)
@@ -1553,7 +1623,6 @@ in:
     ("  %v = load volatile i64, ptr %cell", "MBPF322", "volatile"),
     ("  %v = add i64 undef, 1", "MBPF311", "before it is set"),
     ("  %v = shl i64 %n, 64", "MBPF311", "64 bits"),
-    ("  %v = srem i64 %n, 3", "MBPF321", "signed division"),
     ("  %v = add i64 %n, ptrtoint (ptr getelementptr inbounds (i8, "
      "ptr inttoptr (i64 8 to ptr), i64 4) to i64)", "MBPF321", "constant"),
     ("  %w = zext i64 %n to i128\n  %v = trunc i128 %w to i64",
@@ -1568,7 +1637,7 @@ in:
     ("  call void @llvm.trap()\n  %v = add i64 1, 1", "MBPF304",
      "llvm.trap"),
 ], ids=["atomic-sub", "atomic-16", "atomic-unaligned", "atomic-volatile",
-        "volatile", "undef", "shift", "remainder", "constant", "wide",
+        "volatile", "undef", "shift", "constant", "wide",
         "float", "variable-array", "intrinsic", "trap"])
 def test_instructions(tmp_path, body, code, word):
     refused(tmp_path, module(

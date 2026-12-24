@@ -718,6 +718,40 @@ def test_division_by_zero_is_defined(tmp_path, body, row):
     compare(path, model, ("out",))
 
 
+def test_signed_division(tmp_path):
+    # Mojo rounds "//" down, and gives "%" the sign of the divisor. "/" of
+    # two integers rounds toward zero.
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 8]',
+        """\
+var length = Int64(packet_len(XdpCtx.from_ctx(ctx)))
+var x = length - 60
+var y = Int32(length % 5) - 2
+_ = out.update(0, UInt64(x // 7))
+_ = out.update(1, UInt64(x % 7))
+_ = out.update(2, UInt64(x / 7))
+_ = out.update(3, UInt64(Int32(x) // y))
+_ = out.update(4, UInt64(Int32(x) % y))
+var third = UInt64(0)
+for i in range(100):
+    if i % 4 == 1:
+        third += UInt64(i // 3)
+_ = out.update(5, third)
+return 2
+""",
+    ))
+
+    def model(state, packet):
+        x, y = len(packet) - 60, len(packet) % 5 - 2
+        state["out"] = {i: v & (1 << 64) - 1 for i, v in enumerate((
+            x // 7, x % 7, int(x / 7), x // y if y else 0, x % y if y else 0,
+            sum(i // 3 for i in range(1, 100, 4)),
+        ))}
+        return PASS
+
+    compare(path, model, ("out",))
+
+
 @pytest.mark.parametrize("loop,rounds,unrolled", [
     ("for i in range(0, 12, 3):\n", range(0, 12, 3), False),
     ("for i in range(9, 0, -4):\n", range(9, 0, -4), False),
@@ -1067,19 +1101,12 @@ REFUSED = {
         " has_side_effect=True]()\n" + COUNT,
         "MBPF306", 'inlined_assembly["r1 = 0"', ("assembly",), "SDK",
     ),
-    "signed-division": (
-        HITS,
-        "var length = Int64(packet_len(XdpCtx.from_ctx(ctx)))\n"
-        "_ = hits.update(0, UInt64((length - 60) // 7))\nreturn 2\n",
-        "MBPF321", "_ = hits.update(0, UInt64((length - 60) // 7))",
-        ("signed division",), "unsigned",
-    ),
-    "signed-remainder-in-a-loop": (
+    "largest-of-three": (
         HITS,
         "var length = packet_len(XdpCtx.from_ctx(ctx))\n"
-        "for i in range(8):\n    if i % 4 == 1:\n        length += 1\n"
-        "_ = hits.update(0, length)\nreturn 2\n",
-        "MBPF321", "if i % 4 == 1:", ("signed division",), "x & 7",
+        "_ = hits.update(0, max(length, length * 3 - 100, 7))\nreturn 2\n",
+        "MBPF311", "_ = hits.update(0, max(length, length * 3 - 100, 7))",
+        ("before it is set",), "max(max(a, b), c)",
     ),
     "large-stack-array": (
         "from std.collections import Array\n" + HITS,

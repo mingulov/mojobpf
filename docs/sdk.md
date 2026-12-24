@@ -382,14 +382,12 @@ ones too. The results are compared with C on real kernels
   is still there when the program runs gives 0, as BPF defines it
   (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`),
   but do not rely on it.
-* BPF cannot divide signed numbers, so `/`, `//` and `%` do not build for
-  them, and neither do `Int(n) // 10` and `i % 4` in a loop over `range`
-  (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
-  Divide unsigned numbers: `UInt64(i) % 4`. For a power of two there is a
-  form that rounds down like Mojo, also for negative numbers: `x >> 3` for
-  `x // 8` and `x & 7` for `x % 8`. For any other divisor, divide the
-  absolute values; `tests/corpus/signed_numbers/prog.mojo` has a function
-  for it.
+* Signed numbers divide as in all of Mojo: `//` rounds down, `%` has the
+  sign of the divisor, and `/` rounds toward zero
+  (`tests/compile/test_general_programs.py::test_signed_division`). BPF
+  itself divides only unsigned numbers. Where the build cannot see that a
+  number is not negative, it adds a few instructions for the sign, so
+  `UInt64` is the better type for lengths and times.
 * The functions of `std.bit` work, such as `byte_swap`,
   `count_trailing_zeros`, `pop_count` and `rotate_bits_left`. `min` and
   `max` take two numbers here; write `max(max(a, b), c)` for three.

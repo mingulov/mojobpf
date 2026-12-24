@@ -981,6 +981,7 @@ public:
     for (Function *F : functions())
       for (Instruction &I : instructions(*F))
         if (auto E = checkInstruction(I)) return E;
+    for (Function *F : functions()) divideUnsigned(*F);
     if (auto E = checkModuleData()) return E;
     if (auto E = checkFrames()) return E;
     if (auto E = checkAddresses()) return E;
@@ -1430,13 +1431,17 @@ private:
         return refuse("MBPF321", "a constant is computed with an operation that may overflow",
                       "compute the value or address in a variable", &I);
       if (isa<UndefValue>(U))
+        // Mojo's loop over the arguments of max(a, b, c) leaves an address unset.
         return refuse("MBPF311", "a value is used before it is set",
-                      "set every variable on every path before its first use", &I);
+                      isa<PHINode>(I) && U->getType()->isPointerTy()
+                          ? "set every variable on every path before its first use; max() and "
+                            "min() build only with two numbers, so write max(max(a, b), c)"
+                          : "set every variable on every path before its first use", &I);
     }
     switch (I.getOpcode()) {
     case Instruction::Ret: case Instruction::Br: case Instruction::Switch:
     case Instruction::Add: case Instruction::Sub: case Instruction::Mul:
-    case Instruction::UDiv: case Instruction::URem:
+    case Instruction::UDiv: case Instruction::URem: case Instruction::SDiv: case Instruction::SRem:
     case Instruction::And: case Instruction::Or: case Instruction::Xor:
     case Instruction::ICmp: case Instruction::PHI: case Instruction::Select:
     case Instruction::ZExt: case Instruction::SExt: case Instruction::Trunc:
@@ -1454,10 +1459,6 @@ private:
                       "-bit value is shifted by a variable number of bits",
                       "shift a value of 8, 16, 32 or 64 bits", &I);
       return Error::success();
-    case Instruction::SDiv: case Instruction::SRem:
-      return refuse("MBPF321", "signed division has no BPF v3 instruction",
-                    "divide unsigned values; for a power of two, write 'x >> 3' for 'x // 8' and "
-                    "'x & 7' for 'x % 8'", &I);
     case Instruction::Load:
       return cast<LoadInst>(I).isSimple() ? Error::success() : refuseOrdering(I);
     case Instruction::Store:
@@ -2295,6 +2296,55 @@ private:
     SmallVector<AttributeSet, 5> Parameters;
     for (unsigned I = 0; I < Arguments; ++I) Parameters.push_back(Keep(All.getParamAttrs(I)));
     return AttributeList::get(C, Keep(All.getFnAttrs()), Keep(All.getRetAttrs()), Parameters);
+  }
+
+  // BPF v3 divides only unsigned numbers. Where a number can be negative,
+  // divide its size and give the result the sign. The smallest number has no
+  // positive counterpart, but as an unsigned number it is its own size.
+  void divideUnsigned(Function &F) {
+    const NumberLimits Limits(F);
+    SmallVector<WeakTrackingVH, 8> Replaced;
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      const bool Rest = I.getOpcode() == Instruction::SRem;
+      if (!Rest && I.getOpcode() != Instruction::SDiv) continue;
+      IRBuilder<> B(&I);
+      Value *X = I.getOperand(0), *Y = I.getOperand(1);
+      Value *Zero = Constant::getNullValue(X->getType());
+      auto IsNegative = [&](Value *V) -> Value * {
+        if (Limits.of(V, I.getParent()).isAllNonNegative()) return nullptr;
+        return B.CreateICmpSLT(V, Zero);
+      };
+      auto NegateIf = [&](Value *Negative, Value *V) {
+        return Negative ? B.CreateSelect(Negative, B.CreateNeg(V), V) : V;
+      };
+      Value *LessX = IsNegative(X), *LessY = IsNegative(Y);
+      Value *SizeX = NegateIf(LessX, X), *SizeY = NegateIf(LessY, Y);
+      Value *Sign = Rest || !LessY ? LessX : LessX ? B.CreateXor(LessX, LessY) : LessY;
+      Value *Result = NegateIf(Sign, divide(B, Rest, SizeX, SizeY));
+      // Mojo writes "x % y" as "x - x / y * y". A mask or a remainder says more
+      // to the kernel.
+      if (!Rest && !Sign)
+        for (User *U : I.users())
+          for (User *Difference : U->users())
+            if (match(U, PatternMatch::m_c_Mul(PatternMatch::m_Specific(&I),
+                                               PatternMatch::m_Specific(Y))) &&
+                match(Difference, PatternMatch::m_Sub(PatternMatch::m_Specific(X),
+                                                      PatternMatch::m_Specific(U)))) {
+              IRBuilder<> At(cast<Instruction>(Difference));
+              Difference->replaceAllUsesWith(divide(At, /*Rest=*/true, X, Y));
+              Replaced.push_back(Difference);
+            }
+      I.replaceAllUsesWith(Result);
+      Replaced.push_back(&I);
+    }
+    RecursivelyDeleteTriviallyDeadInstructionsPermissive(Replaced);
+  }
+
+  static Value *divide(IRBuilder<> &B, bool Rest, Value *X, Value *Y) {
+    if (auto *N = dyn_cast<ConstantInt>(Y); N && N->getValue().isPowerOf2())
+      return Rest ? B.CreateAnd(X, N->getValue() - 1)
+                  : B.CreateLShr(X, N->getValue().logBase2());
+    return Rest ? B.CreateURem(X, Y) : B.CreateUDiv(X, Y);
   }
 
   // BPF uses the low bits of a shift count. Constant counts have been checked.

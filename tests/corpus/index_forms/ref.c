@@ -3,7 +3,7 @@
 
 struct table {
     u64 frames;
-    u32 rows[9][16];
+    u32 rows[12][16];
 };
 MAP(tables, ARRAY, 1, u32, struct table);
 
@@ -40,5 +40,9 @@ int index_forms(struct xdp_md *ctx) {
             t->rows[6][j]++;
     count(t->rows[7], length - 60);
     count(t->rows[8], length % 10);
+    count(t->rows[9], length / 40);
+    count(t->rows[10], length % 16);
+    for (u32 j = 0; j < 200; j++)
+        t->rows[11][j & 15]++;
     return length < 30 ? 3 : 2;
 }

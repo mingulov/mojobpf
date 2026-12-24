@@ -120,7 +120,7 @@ PROGRAMS = {
     "shift_history": Program({2, 3}, {"history": range(8)}),
     "signed_balance": Program({1, 2, 3}, {"quarter": range(8)}),
     "signed_extremes": Program({1, 2, 3, 4}, {"extremes": [0, 1]}),
-    "signed_numbers": _numbers(64),
+    "signed_numbers": _numbers(84),
     "size_spread": Program({1, 2, 3, 4}),
     "sort_on_stack": Program(40, ranges=((1, 1),)),
     "spilled_numbers": _numbers(4),
