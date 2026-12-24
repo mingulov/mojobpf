@@ -322,7 +322,7 @@ KNOWN = [
      "combined stack size of 2 calls is 576. Too large", "512 bytes", None),
     ("captured on 7.4", GPL_7_4,
      "cannot call GPL-restricted function from non-GPL compatible program",
-     "kernel_license", 0),
+     "use another helper", 0),
 ]
 
 

@@ -518,7 +518,7 @@ def test_converted_callers_use_capped_helpers():
         (inputs.parse_mojo_imports, "read_capped", "MOJO_LIMIT"),
         (inputs._read_once, "read_capped", "limit"),
         (build._same_file_bytes, "read_capped", "MOJO_LIMIT"),
-        (build._frontend_rules_outcome, "read_capped", "IR_LIMIT"),
+        (build._frontend_output, "read_capped", "IR_LIMIT"),
         (build._loop_linux_6_6_refuses, "read_capped", "OBJECT_LIMIT"),
         (build._run_adapter, "read_capped", "JSON_LIMIT"),
         (execution._verify_dependency_record, "read_capped", "DIST_LIMIT"),
@@ -550,7 +550,7 @@ def test_converted_callers_carry_no_bare_open():
     from mojobpf import build
 
     for func in (
-        build._frontend_rules_outcome, build._loop_linux_6_6_refuses,
+        build._frontend_output, build._loop_linux_6_6_refuses,
     ):
         source = inspect.getsource(func)
         assert "open(" not in source, func.__qualname__
@@ -561,7 +561,7 @@ def test_the_driver_refuses_oversized_frontend_output(tmp_path):
     from mojobpf.safeio import IR_LIMIT
 
     huge = _sparse(str(tmp_path / "main.raw.ll"), IR_LIMIT + 1)
-    text, diagnostic = build._frontend_rules_outcome(None, 0, huge)
-    assert text is None and diagnostic is not None
+    text, diagnostic = build._frontend_output(huge)
+    assert text == "" and diagnostic is not None
     assert "exceeds" in diagnostic.explanation, diagnostic
     assert "cap" in diagnostic.explanation, diagnostic

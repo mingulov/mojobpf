@@ -2202,18 +2202,8 @@ def _build_stages(
                 diagnostics, commands, provenance, work_dir=kept
             )
 
-        try:
-            source_ir = read_capped(
-                raw_path, limit=IR_LIMIT, kind="frontend IR"
-            ).decode("utf-8")
-        except (OSError, ValueError) as exc:
-            problem = _step_failure(
-                STAGE_BUILD_FRONTEND,
-                "cannot read the frontend's output: %s" % exc,
-                raw_path,
-                "retry the build",
-            )
-        else:
+        source_ir, problem = _frontend_output(raw_path)
+        if problem is None:
             problem = frontend_dialect_problem(source_ir, *dialect_facts)
             if problem is None and has_unfamiliar_attributes(source_ir):
                 problem = probed_drift()
@@ -2359,6 +2349,21 @@ def _frame_limit_failure(program) -> Diagnostic:
         "with one entry, and keep fewer values in use at once; short loops "
         "are unrolled, which can need more stack for such values",
     )
+
+
+def _frontend_output(raw_path: str) -> tuple[str, Diagnostic | None]:
+    """Read the IR that the frontend wrote, or say why that failed."""
+    try:
+        return read_capped(
+            raw_path, limit=IR_LIMIT, kind="frontend IR"
+        ).decode("utf-8"), None
+    except (OSError, ValueError) as exc:
+        return "", _step_failure(
+            STAGE_BUILD_FRONTEND,
+            "cannot read the frontend's output: %s" % exc,
+            raw_path,
+            "retry the build",
+        )
 
 
 def _loop_linux_6_6_refuses(staged_obj: str, section: str) -> Diagnostic | None:
