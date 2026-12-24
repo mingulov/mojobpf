@@ -444,6 +444,54 @@ def test_malformed_maps_in_the_specification(tmp_path, maps):
     assert result.returncode not in (0, 4) and "map" in result.stderr
 
 
+# --- keys of arrays ---------------------------------------------------------
+
+STORE_KEY = "  store i32 {}, ptr %a\n"
+AFTER_A_TEST = "  br i1 %odd, label %next, label %gone\ngone:\n  ret i32 1\nnext:\n"
+ONE_PATH = ("  br i1 %odd, label %yes, label %join\nyes:\n" + STORE_KEY
+            + "  br label %join\njoin:\n")
+
+
+@pytest.mark.parametrize("kind", ["array", "percpu_array"])
+@pytest.mark.parametrize("setup, number", [
+    (key("a", 4), 4),
+    (key("a", -1), 4294967295),
+    (key("a", 0) + STORE_KEY.format(9), 9),
+    (key("a", 9) + AFTER_A_TEST, 9),
+    (key("a", 9) + ONE_PATH.replace(STORE_KEY, ""), 9),
+], ids=["next", "negative", "stored", "earlier-block", "after-a-join"])
+def test_a_constant_key_past_the_last_entry(tmp_path, kind, setup, number):
+    for call in (LOOKUP.format("%m"), value("v", 1) + update("a", "v")):
+        refuse(
+            tmp_path, NUMBER + tagged(KINDS[kind]) + setup + call, "MBPF307",
+            f"key {number} ", "'counters'", "4 entries", line="%a)"
+            if "lookup" in call else "ptr %a, ptr %v",
+            request=spec(maps=[declared("counters", KINDS[kind])]),
+        )
+
+
+def test_a_slot_that_gets_a_valid_key_after_the_wrong_one(tmp_path):
+    refuse(tmp_path, MAP + key("a", 9) + LOOKUP.format("%m")
+           + STORE_KEY.format(0) + value("v", 1) + update("a", "v"),
+           "MBPF307", "key 9 ", line="lookup_v1(i64 %m, ptr %a)")
+
+
+@pytest.mark.parametrize("setup, kind, entry", [
+    (key("a", 3), ARRAY, 3),
+    (key("a", 9) + STORE_KEY.format(2), ARRAY, 2),
+    (key("a", 9) + ONE_PATH.format(1), ARRAY, 1),
+    (key("a", 9), HASH, 9),
+    (key("a", 9), LRU_HASH, 9),
+], ids=["last", "corrected", "on-one-path", "hash", "lru-hash"])
+def test_keys_that_are_or_may_be_there(tmp_path, setup, kind, entry):
+    run = machine(
+        tmp_path, NUMBER + tagged(kind) + setup + value("v", 7)
+        + update("a", "v"), spec(maps=[declared(kind=kind)]),
+    )
+    run.run(bytes(64))
+    assert run.nonzero("mojobpf_map0") == {entry: 7}
+
+
 # --- kernel addresses -------------------------------------------------------
 
 

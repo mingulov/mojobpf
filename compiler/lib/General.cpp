@@ -985,6 +985,7 @@ public:
     if (auto E = checkAddresses()) return E;
     if (auto E = checkRecords()) return E;
     if (auto E = checkMemoryBounds()) return E;
+    if (auto E = checkKeys()) return E;
     StripDebugInfo(M);
     if (auto E = lower()) return E;
     json::Array Rows;
@@ -1782,6 +1783,57 @@ private:
       for (const User *U : Sub->users())
         if (auto *Call = dyn_cast<CallInst>(U)) Calls.push_back(Call);
     return Calls;
+  }
+
+  // An array has the keys 0 to max_entries - 1 and never another one, so with
+  // a larger constant key every operation fails.
+  Error checkKeys() {
+    const DominatorTree Dominators(*Entry);
+    auto Check = [&](const CallInst &Call, const Value *Key, const MapFacts &X) -> Error {
+      if (X.Kind != "array" && X.Kind != "percpu_array") return Error::success();
+      const ConstantInt *Number = constantKey(Key, Call, Dominators);
+      if (!Number || Number->getValue().ult(X.MaxEntries)) return Error::success();
+      const bool One = X.MaxEntries == 1;
+      return refuse("MBPF307", "key " + Twine(Number->getZExtValue()) + " is past the end of map '" +
+                    X.Name + "', an array with " + Twine(X.MaxEntries) +
+                    (One ? " entry" : " entries"),
+                    (One ? "use key 0" : "use a key from 0 to " + std::to_string(X.MaxEntries - 1)) +
+                    ", or declare more entries", &Call);
+    };
+    for (const MapCall &C : MapCalls)
+      if (auto E = Check(*C.Call, C.Call->getArgOperand(0), Maps[C.Map])) return E;
+    for (auto [Call, Helper] : HelperCalls)
+      if (Helper->Parameters.starts_with("mk"))
+        if (auto E = Check(*Call, Call->getArgOperand(1), mapOf(*Call))) return E;
+    return Error::success();
+  }
+
+  // The constant that Key is, or that the variable Key holds when Call runs:
+  // the last store on every way to the call.
+  static const ConstantInt *constantKey(const Value *Key, const CallInst &Call,
+                                        const DominatorTree &Dominators) {
+    if (!isa<AllocaInst>(Key)) return dyn_cast<ConstantInt>(Key);
+    SmallVector<const StoreInst *, 4> Stores;
+    for (const User *U : Key->users()) {
+      if (auto *S = dyn_cast<StoreInst>(U)) Stores.push_back(S);
+      else if (!isa<LoadInst, CmpInst>(U) && !isMapCall(*U)) return nullptr;
+    }
+    const StoreInst *Last = nullptr;
+    for (const StoreInst *S : Stores)
+      if (Dominators.dominates(S, &Call) && (!Last || Dominators.dominates(Last, S))) Last = S;
+    for (const StoreInst *S : Stores)
+      if (S != Last && isPotentiallyReachable(S, &Call, nullptr, &Dominators) &&
+          !(Last && Dominators.dominates(S, Last)))
+        return nullptr;
+    auto *Number = Last ? dyn_cast<ConstantInt>(Last->getValueOperand()) : nullptr;
+    return Number && Number->getBitWidth() == 32 ? Number : nullptr;
+  }
+  // The functions of maps only read their operands.
+  static bool isMapCall(const User &U) {
+    auto *Call = dyn_cast<CallInst>(&U);
+    const Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+    const HelperRow *Helper = Callee ? findHelper(Callee->getName()) : nullptr;
+    return Helper && Helper->Parameters.starts_with("mk");
   }
 
   // Whether a slot, a reserved record or (if AnyVariable) a local variable is

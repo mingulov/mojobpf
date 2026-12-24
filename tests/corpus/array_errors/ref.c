@@ -11,7 +11,7 @@ int array_errors(struct xdp_md *ctx) {
     u32 key;
     switch (data[1] % 5) {
     case 0:
-        key = 4;
+        key = data[2] + 4;
         return update(&cells, &key, &length, ANY);
     case 1:
         key = 1;

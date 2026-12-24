@@ -28,7 +28,7 @@ def array_errors(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
     var length = packet_len(frame)
     var status = Int64(0)
     if choice == 0:
-        status = cells.update(4, length)
+        status = cells.update(UInt32(load_u8(data, 2)) + 4, length)
     elif choice == 1:
         status = cells.update(1, length, BPF_NOEXIST)
     elif choice == 2:

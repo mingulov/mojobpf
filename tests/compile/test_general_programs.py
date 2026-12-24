@@ -993,6 +993,18 @@ REFUSED = {
         "_ = a.update(0, 1)\nreturn 2\n",
         "MBPF335", "_ = a.update(0, 1)", ("'m'", "8 bytes"), "UInt32",
     ),
+    "key-past-an-array": (
+        'comptime a = ArrayMap["m", UInt64, 4]',
+        "_ = a.update(4, 1)\nreturn 2\n",
+        "MBPF307", "_ = a.update(4, 1)", ("key 4", "'m'", "4 entries"),
+        "0 to 3",
+    ),
+    "key-past-a-per-cpu-array": (
+        'comptime a = PercpuArrayMap["m", UInt64, 1]',
+        "var hit = a.lookup(1)\nif hit:\n    hit[] += 1\nreturn 2\n",
+        "MBPF307", "var hit = a.lookup(1)", ("key 1", "'m'", "1 entry"),
+        "key 0",
+    ),
     "name-of-the-entry": (
         'comptime a = ArrayMap["program", UInt64, 4]',
         "_ = a.update(0, 1)\nreturn 2\n",
