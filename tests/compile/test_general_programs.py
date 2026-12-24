@@ -700,11 +700,8 @@ REFUSED = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(REFUSED))
-def test_refused_program_names_code_line_and_remedy(tmp_path, case):
-    declarations, body, code, line, words, remedy = REFUSED[case]
-    source = program(declarations, body)
-    diagnostic = refused(tmp_path, source)
+def check_refusal(tmp_path, source, code, line, words, remedy, **options):
+    diagnostic = refused(tmp_path, source, **options)
     assert diagnostic.code == code, diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
     path, number, excerpt = diagnostic.location.split(":", 2)
@@ -714,6 +711,155 @@ def test_refused_program_names_code_line_and_remedy(tmp_path, case):
     for word in words:
         assert word in diagnostic.explanation, diagnostic
     assert remedy in diagnostic.remedy, diagnostic
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_refused_program_names_code_line_and_remedy(tmp_path, case):
+    declarations, body, code, line, words, remedy = REFUSED[case]
+    check_refusal(
+        tmp_path, program(declarations, body), code, line, words, remedy
+    )
+
+
+# --- kernel addresses ---------------------------------------------------
+
+FRAME = "var f = XdpCtx.from_ctx(ctx)\n"
+PUT = """
+@no_inline
+def put(p: MutPointer[UInt64, MutAnyOrigin], v: UInt64):
+    p[] = v
+"""
+SLOT = "MutPointer[UInt64, MutAnyOrigin](to=h[])"
+# name: (declarations, body, the author's line)
+VOID_FUNCTIONS = {
+    "address-to-map": (
+        HITS + "\n\n" + PUT,
+        FRAME + "var h = hits.lookup(0)\nif h:\n"
+        "    put(%s, UInt64(f.data))\nreturn 2\n" % SLOT,
+        "p[] = v",
+    ),
+    "address-to-packet": (
+        HITS + "\n\n" + PUT.replace("p[] = v", """\
+if v != 0:
+        p[] = v"""),
+        COUNT.replace("return 2\n", "") + GUARD.format(need=16)
+        + "put(data.unsafe_bitcast[UInt64](), UInt64(frame.data))\n"
+        "return 2\n",
+        "p[] = v",
+    ),
+    "context": (
+        HITS + "\n\n" + """
+@no_inline
+def put(
+    p: MutPointer[UInt64, MutAnyOrigin], c: MutPointer[UInt8, MutAnyOrigin]
+):
+    p[] = UInt64(c.unsafe_bitcast[UInt32]()[])
+""",
+        "var h = hits.lookup(0)\nif h:\n    put(%s, ctx)\nreturn 2\n" % SLOT,
+        "p[] = UInt64(c.unsafe_bitcast[UInt32]()[])",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(VOID_FUNCTIONS))
+def test_void_functions_may_not_store_an_address(tmp_path, case):
+    declarations, body, line = VOID_FUNCTIONS[case]
+    check_refusal(
+        tmp_path, program(declarations, body), "MBPF316", line,
+        ("kernel address",), "length", profile="linux-bpfel-v3-subprog",
+    )
+
+
+def test_void_function_may_store_a_number(tmp_path):
+    built(tmp_path, program(
+        HITS + "\n\n" + PUT,
+        FRAME + "var h = hits.lookup(0)\nif h:\n"
+        "    put(%s, packet_len(f))\nreturn 2\n" % SLOT,
+    ), profile="linux-bpfel-v3-subprog")
+
+
+@pytest.mark.parametrize("statement", [
+    "_ = hits.update(0, UInt64(f.data) - UInt64(UInt16(f.data)))",
+    "_ = hits.update(0, UInt64(f.data) - UInt64(UInt8(f.data)))",
+    "_ = hits.update(0, UInt64(f.data) - UInt64(UInt16(f.data + 14)))",
+    "return Int32(f.data - UInt32(UInt8(f.data + 1)))",
+    "_ = hits.update(0, UInt64(f.data) - UInt64(UInt32(f.data + 14)))",
+    "_ = hits.update(0, UInt64(f.data)"
+    " - UInt64(Int64(Int16(f.data))))",
+    "_ = hits.update(0, UInt64(ctx[unsafe_offset=1]"
+    " - ctx[unsafe_offset=0]))",
+    "_ = hits.update(0, ctx.unsafe_bitcast[UInt64]()[] - UInt64(f.data))",
+], ids=["low-16", "low-8", "low-16-of-offset", "returned", "low-32",
+        "sign-extended", "context-bytes", "context-both-words"])
+def test_part_of_an_address_is_not_a_packet_pointer(tmp_path, statement):
+    count = "" if "hits" in statement else "_ = hits.update(1, 1)\n"
+    check_refusal(
+        tmp_path, program(HITS, FRAME + count + statement + "\nreturn 2\n"),
+        "MBPF316", statement, ("kernel address",), "length",
+    )
+
+
+def test_every_way_to_write_a_length_builds(tmp_path):
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 8]',
+        FRAME + """\
+_ = out.update(0, packet_len(f))
+_ = out.update(1, UInt64(f.data_end) - UInt64(f.data))
+_ = out.update(2, UInt64(f.data_end - f.data))
+_ = out.update(3, UInt64(UInt16(f.data_end - f.data)))
+_ = out.update(4, UInt64(f.data_end) - (UInt64(f.data) + 14))
+_ = out.update(5, UInt64(UInt32(UInt64(f.data_end) - UInt64(f.data))))
+return Int32(f.data_end - f.data)
+""",
+    ))
+
+    def model(state, packet):
+        size = len(packet)
+        state["out"].update({
+            0: size, 1: size, 2: size, 3: size, 4: size - 14 & M64, 5: size,
+        })
+        return size
+
+    compare(path, model, ("out",))
+
+
+@pytest.mark.parametrize("program_type,section", [
+    ("socket", "socket"), ("tc", "classifier"),
+])
+def test_the_socket_pointer_is_an_address(tmp_path, program_type, section):
+    statement = (
+        "_ = hits.update(0, ctx.unsafe_bitcast[UInt64]()[unsafe_offset=21])"
+    )
+    check_refusal(
+        tmp_path, program(HITS, statement + "\nreturn 0\n"), "MBPF316",
+        statement, ("kernel address",), "length",
+        profile="linux-bpfel-v3-net", program_type=program_type,
+        section=section,
+    )
+
+
+def test_numbers_of_a_socket_context_may_be_stored(tmp_path):
+    path = built(
+        tmp_path,
+        program(HITS, "_ = hits.update(0, UInt64("
+                "ctx.unsafe_bitcast[UInt32]()[unsafe_offset=0]))\n"
+                "return 0\n"),
+        profile="linux-bpfel-v3-net", program_type="socket",
+        section="socket",
+    )
+    machine = Machine(path, section="socket")
+    machine.run(context=(1234).to_bytes(4, "little") + bytes(188))
+    assert machine.nonzero("hits") == {0: 1234}
+
+
+def test_the_tracepoint_register_pointer_is_an_address(tmp_path):
+    # The kernel keeps a pointer in the record's first eight bytes.
+    statement = "_ = hits.update(0, ctx.unsafe_bitcast[UInt64]()[])"
+    check_refusal(
+        tmp_path, program(HITS, statement + "\nreturn 0\n"), "MBPF316",
+        statement, ("kernel address",), "length",
+        program_type="tracepoint", section=TRACEPOINT,
+    )
 
 
 @pytest.mark.parametrize("types,which", [
