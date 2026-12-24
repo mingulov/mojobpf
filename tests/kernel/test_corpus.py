@@ -215,8 +215,11 @@ def guest_run():
     guest_proc.stage_consumed_for_guest(
         guest_proc.active_recorder(), stage, STAGED
     )
-    output = projects.boot(stage, SCRIPT, VNG_RELEASE, lambda argv:
-                           _run_guest(argv, stage, VNG_TIMEOUT))
+    output = projects.accept_guest(stage, SCRIPT, *_run_guest(
+        ["vng", "--run", VNG_RELEASE, *guest_proc.vng_accelerator_argv(),
+         "--exec", "bash --norc %s" % os.path.join(stage, SCRIPT)],
+        stage, VNG_TIMEOUT,
+    ))
     print("built in %d s, guest ran for %d s" % (
         built - started, time.monotonic() - built
     ))
