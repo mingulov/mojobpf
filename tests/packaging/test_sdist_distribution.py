@@ -166,7 +166,9 @@ def test_all_archive_markdown_links_resolve(distribution):
     _, _, source, _ = distribution
     broken = []
     for path in source.rglob("*.md"):
-        for target in re.findall(r"\[[^][\]]+\]\(([^)\s]+)\)", path.read_text()):
+        # `Array[UInt32, 2](fill=0)` in a code block is not a link.
+        text = re.sub(r"^ *```.*?^ *```$", "", path.read_text(), flags=re.DOTALL | re.MULTILINE)
+        for target in re.findall(r"\[[^][\]]+\]\(([^)\s]+)\)", text):
             url = urlsplit(target)
             if url.scheme or url.netloc or not url.path:
                 continue
