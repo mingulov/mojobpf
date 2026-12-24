@@ -33,6 +33,8 @@ class Program:
     Functions that are not inlined are in ``.text``; they stand behind the
     program, as a loader puts them. ``calls`` maps a call to the instruction
     it goes to, ``map_loads`` a map address to the map's name.
+    ``function_addresses`` has the instructions that load the address of a
+    function.
     """
 
     def __init__(self, elf: Elf, section: str) -> None:
@@ -50,6 +52,7 @@ class Program:
         self.code = list(struct.iter_unpack("<BBhi", image))
         self.calls: dict[int, int] = {}
         self.map_loads: dict[int, str] = {}
+        self.function_addresses: set[int] = set()
         for relocations in elf.sections:
             if relocations.type != SHT_REL or relocations.info not in starts:
                 continue
@@ -72,6 +75,8 @@ class Program:
         op, _, _, immediate = self.code[at]
         if op != CALL:
             self.map_loads[at] = symbol.name
+            if symbol.shndx in starts:
+                self.function_addresses.add(at)
         elif symbol.shndx in starts:
             start = starts[symbol.shndx] + symbol.value // 8
             self.calls[at] = start + immediate + 1

@@ -388,8 +388,18 @@ list_filtered() {{
 # Every line a tool writes goes through here. The prefix keeps it from
 # being read as one of this script's own lines, which have none. A
 # carriage return would start a new line for the reader.
+# A very long line is cut, because the host reads only 1 MiB. The cut works
+# on bytes, so it also drops the start of a character that it splits.
 quote() {{
-  awk '{{ gsub(/\\r/, ""); print "| " $0 }}'
+  LC_ALL=C awk '{{
+    gsub(/\\r/, "")
+    if (length($0) > 900) {{
+      $0 = substr($0, 1, 900)
+      sub(/[\\200-\\377]+$/, "")
+      $0 = $0 " [...]"
+    }}
+    print "| " $0
+  }}'
 }}
 for i in 1 2 3 4 5 6; do echo "padding-$i: virtme-exec-drops-leading-bytes-0123456789abcdef"; done
 echo "=== begin verify_kernel ==="
@@ -2953,9 +2963,13 @@ def verify_bytes(
                 if len(load_log) > LOG_EXCERPT_CHARS:
                     result["load"]["log_path"] = _save_log(load_log)
                 if classification == "verifier":
-                    result["load"]["refusal"] = read_refusal(
-                        load_log, captured
-                    )
+                    # Explaining the log may not cost the verdict.
+                    try:
+                        result["load"]["refusal"] = read_refusal(
+                            load_log, captured
+                        )
+                    except Exception:
+                        pass
                 _discard_owned(
                     result, stage, runner["farm"], keep_evidence,
                     stage_pin=stage_pin,
@@ -3249,7 +3263,10 @@ def format_summary(result: dict) -> str:
     """
     load = result.get("load", {})
     refusal = load.get("refusal")
-    lines = refusal_lines(refusal) + [""] if refusal else []
+    lines = (
+        refusal_lines(refusal, load.get("log_excerpt") or "") + [""]
+        if refusal else []
+    )
     lines += [
         "%s: status=%s stage=%s" % (
             TOOL_NAME, result.get("status"), result.get("stage"),
