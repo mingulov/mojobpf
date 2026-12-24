@@ -42,6 +42,7 @@ from test_build_commands import (  # noqa: E402
 from mojobpf import __version__ as TOOL_VERSION  # noqa: E402
 from mojobpf import build as build_module  # noqa: E402
 from mojobpf import cli as cli_module  # noqa: E402
+from mojobpf import toolchain as toolchain_module  # noqa: E402
 from mojobpf.sdk import SDK_VERSION  # noqa: E402
 from mojobpf.toolchain import (  # noqa: E402
     GATED_TOOLS,
@@ -607,8 +608,16 @@ def test_doctor_names_the_opt_a_build_would_run(monkeypatch):
     monkeypatch.setenv("MOJOBPF_OPT", chosen)
     _, out, _ = run_cli(["doctor"], path=bindir)
     assert "tool opt: present LLVM version 22.1.8 at %s" % chosen in out
-    if os.geteuid() != 0:
-        os.chmod(chosen, 0o111)
+    # A program may be executable but not readable.
+    with monkeypatch.context() as patch:
+        real = toolchain_module.sha256_file
+
+        def unreadable(path):
+            if path == chosen:
+                raise PermissionError(path)
+            return real(path)
+
+        patch.setattr(toolchain_module, "sha256_file", unreadable)
         _, out, _ = run_cli(["doctor"], path=bindir)
         assert "at %s (sha256 unreadable)\n" % chosen in out, out
     # The variable never falls back, and a build would stop there.
