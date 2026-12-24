@@ -351,6 +351,8 @@ def verify_cli(extra_args, timeout=600):
         VNG_RELEASE,
         "--json",
     ] + list(extra_args)
+    if tool_admission.local_run():
+        argv.append("--local-run")
     lane_accelerator = os.environ.get(
         guest_proc.VNG_ACCELERATOR_ENV, "")
     if lane_accelerator:
@@ -728,7 +730,7 @@ def test_reproducible_manifest_build():
                     "--out-dir",
                     out_dir,
                     "--lockfile",
-                    os.path.join(REPO_ROOT, "toolchains.lock.json"),
+                    tool_admission.toolchain_lock(),
                 ],
                 timeout=900,
                 env=cli_env(),
@@ -1361,6 +1363,8 @@ def _spawn_wrapper(object_path, extra_args):
         "--object",
         object_path,
     ] + list(extra_args)
+    if tool_admission.local_run():
+        argv.append("--local-run")
     lane_accelerator = os.environ.get(
         guest_proc.VNG_ACCELERATOR_ENV, "")
     if lane_accelerator:
