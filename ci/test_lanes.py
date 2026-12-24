@@ -60,6 +60,8 @@ OWNERS = {
         'tests/unit/test_validation_contracts.py',
     ),
     'package': (
+        # Runs tools that it writes, which the guard refuses.
+        'tests/harness/test_tool_staging.py',
         'tests/packaging/test_sdist_distribution.py',
         'tests/packaging/test_wheel_contents.py',
         # Runs git, which the guard on the unit lane refuses.
