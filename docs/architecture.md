@@ -421,12 +421,12 @@ demonstrated in a Linux guest; each bullet names its proof.
 The proofs above were validated on tested combinations; the table
 below names the current pins. The 0.3.0a1 alpha record (see
 [compatibility](compatibility.md) and
-[evidence-0.3.0a1.md](evidence-0.3.0a1.md)) observed the
+[evidence-0.3.0a1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-0.3.0a1.md)) observed the
 measured behaviors on LLVM 22.1.8 with bpftool 7.6.0 /
 libbpf 1.6 under software emulation; the v1.0.1 release
 matrix boards them on five KVM lanes (28-suite x 5-lane
 gating scope; 140/140 green in
-[evidence-1.0.1.md](evidence-1.0.1.md); see the compatibility
+[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md); see the compatibility
 five-lane board description), covering kernels 6.6.0, 6.12.0,
 7.0.14, 7.2.0, and the exact 7.4.0-070400rc4 build (that
 build only, not other 7.4 release candidates or the 7.4
@@ -514,7 +514,7 @@ of them is implied by the results above:
   pinned under the pinned 1.2.0 frontend (see the
   compatibility documentation); each gating lane must pass
   its full 28-suite scope; the merged verdict (140/140) is in
-  [evidence-1.0.1.md](evidence-1.0.1.md) (see the
+  [evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md) (see the
   compatibility five-lane board description). The named
   `v6.12-tcg` fallback is a two-suite spot-proof lane
   (kernel-xdp + kernel-map), not a claimed kernel. Each

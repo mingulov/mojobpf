@@ -45,13 +45,13 @@ its own qualifying run.
   and the exact 7.4.0-070400rc4-generic build — 140 cells
   green 140/140, unchanged from 1.0.1 (no product code
   change, no guest re-board; see
-  [evidence](evidence-1.0.2.md)).
+  [evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.2.md)).
 * Capability registry: 147 IMPLEMENTED of 1451 records
   (1304 PLANNED) at the candidate tree.
 * Host lanes: unit 27/27 modules (1932 nodes), compiler
   84/84 modules (5133 nodes), package 2/2 modules, smoke 4/4
   modules (79 nodes), re-run green on the release commit
-  (see [evidence](evidence-1.0.2.md)).
+  (see [evidence](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.2.md)).
 
 ## What changed in 1.0.2
 

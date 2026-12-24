@@ -113,7 +113,7 @@ exclusions minus the 11 nightly `kernel-isa-*` suites, including
 the `kernel-isa-cpu` smoke): 28 suites x 5 lanes = 140 cells
 via `ci/run_vm_tests.py` per-lane runs plus a scoped `--merge`.
 Release verdict: 140/140 green at board commit 7b0d8b2 (see
-[evidence-1.0.1.md](evidence-1.0.1.md)); the rc4 lane was
+[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)); the rc4 lane was
 re-pinned from rc1 with re-observed fixtures before the run. Ruled
 out of the gating scope: the joint suite (needs
 libbpf-mojo inputs, labelled experimental),
@@ -147,13 +147,13 @@ Every behavior section below outside the named portability
 lanes records the 0.3.0a1 alpha qualification on the tested
 combination at the time (LLVM 22.1.8, bpftool 7.6.0 with
 libbpf 1.6, QEMU 10.2.2, software emulation) in both alpha
-lanes; see [evidence-0.3.0a1.md](evidence-0.3.0a1.md) for the
+lanes; see [evidence-0.3.0a1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-0.3.0a1.md) for the
 anchor board. Those observations stand as the alpha record;
 the v1.0 release matrix re-proved them (see
 [evidence-1.0.0.md](evidence-1.0.0.md)), and the v1.0.1
 release board re-proved them on all five lanes (140/140 cells
 at board commit 7b0d8b2; see above and
-[evidence-1.0.1.md](evidence-1.0.1.md)), except the arithmetic
+[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)), except the arithmetic
 ISA suites, which sit outside the gating board (see
 [Measured arithmetic behavior](#measured-arithmetic-behavior)).
 
@@ -683,7 +683,7 @@ host suites, selected-but-refused vectors).
   spot-proof. The historical alpha matrix ran under software
   emulation; the v1.0.1 release matrix proved all five KVM
   lanes (140/140 cells; board commit 7b0d8b2; see
-  [evidence-1.0.1.md](evidence-1.0.1.md) and above).
+  [evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md) and above).
 
 ## Audit boundaries
 
