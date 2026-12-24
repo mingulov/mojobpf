@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "tracepoint_calls"
+
+[target]
+profile = "linux-bpfel-v3"
+core = false
+
+[artifact]
+name = "tracepoint_calls"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "tracepoint_calls"
+program_type = "tracepoint"
+section = "tracepoint/syscalls/sys_enter_getpid"
