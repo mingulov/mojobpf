@@ -4,21 +4,33 @@
 #   bash ci/hosted_compiler.sh provision
 #   bash ci/hosted_compiler.sh install
 #   bash ci/hosted_compiler.sh run COMMAND [ARG ...]
-# RPM scriptlets are never run. No host files, loader cache or RPM DB are changed.
+# Downloads land in $RUNNER_TEMP/mojobpf-downloads, which a cache may restore.
+# Each file is checked on every use, so a cache is trusted no more than the
+# network. RPM scriptlets are never run. No host files, loader cache or RPM DB are changed.
 set -euo pipefail
 
 : "${RUNNER_TEMP:?need a private runner temporary directory}"
 test "$(uname -m)" = x86_64
 test "$(id -u)" != 0
 stage="$RUNNER_TEMP/mojobpf-compiler"
-cache="$RUNNER_TEMP/mojobpf-rpms"
+cache="$RUNNER_TEMP/mojobpf-downloads"
 prefix="$stage/tools/usr"
 llvm="$prefix/lib64/llvm22"
 root=/work/mojobpf
 mojo="$root/.pixi/envs/default"
 
-# Fedora 44 release and updates repositories. Never substitute a newer build.
+# fetch URL SHA256: leave the verified file in $cache under the URL's last part.
 fetch() {
+    local file="$cache/${1##*/}"
+    if [[ ! -e "$file" ]]; then
+        curl -fsSL --proto '=https' --retry 3 --max-time 240 "$1" -o "$file.part"
+        mv -- "$file.part" "$file"
+    fi
+    printf '%s  %s\n' "$2" "$file" | sha256sum --check -
+}
+
+# Fedora 44 release and updates repositories. Never substitute a newer build.
+fetch_rpm() {
     local rpm=$1 sha=$2 base=https://dl.fedoraproject.org/pub/fedora/linux
     case "$rpm" in
         bpftool-*|fedora-gpg-keys-*) base+=/releases/44/Everything/x86_64/os/Packages ;;
@@ -30,11 +42,12 @@ fetch() {
     if [[ "$rpm" == glibc-2.43-9.fc44.x86_64.rpm ]]; then
         url="https://kojipkgs.fedoraproject.org/packages/glibc/2.43/9.fc44/data/signed/6d9f90a6/x86_64/$rpm"
     fi
-    if [[ ! -f "$cache/$rpm" ]]; then
-        curl -fsSL --proto '=https' --retry 3 --max-time 240 \
-            "$url" -o "$cache/$rpm"
-    fi
-    printf '%s  %s\n' "$sha" "$cache/$rpm" | sha256sum --check -
+    fetch "$url" "$sha"
+}
+
+# unpack RPM PATTERN: extract into the current directory, as this user.
+unpack() {
+    rpm2cpio "$cache/$1" | cpio --quiet -idm --no-absolute-filenames "$2"
 }
 
 # Each package is also checked with an empty private RPM DB containing
@@ -66,8 +79,9 @@ case "${1:-}" in
         mkdir -p "$cache"
         mkdir "$stage" "$stage/db" "$stage/tools" "$stage/runtime" "$stage/c-fixtures" "$stage/uapi"
         keys=fedora-gpg-keys-44-1.noarch.rpm
-        fetch "$keys" 586631445cb43412af8125af71c44d3eca2851f074154a81093faec6514dac5f
-        bsdtar -xOf "$cache/$keys" ./etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary > "$stage/key.asc"
+        fetch_rpm "$keys" 586631445cb43412af8125af71c44d3eca2851f074154a81093faec6514dac5f
+        rpm2cpio "$cache/$keys" | cpio --quiet -i --to-stdout \
+            ./etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary > "$stage/key.asc"
         printf '%s  %s\n' 93642aec521a1e5e96dd715f7ae0ec0850ebc9de09a94ce03cae5263f26cc18a "$stage/key.asc" \
             | sha256sum --check -
         rpmkeys --dbpath "$stage/db" --import "$stage/key.asc"
@@ -75,14 +89,14 @@ case "${1:-}" in
         # LLVM's CMake package checks imported archive/test targets even with
         # BUILD_TESTING=OFF. bpftool 7.6.0 independently links LLVM 21.
         while read -r sha rpm; do
-            fetch "$rpm" "$sha"
+            fetch_rpm "$rpm" "$sha"
             signature "$rpm"
             case "$rpm" in
                 gcc15-*) dest="$stage/c-fixtures" ;;
                 glibc-*|libbpf-*|libedit-*) dest="$stage/runtime" ;;
                 *) dest="$stage/tools" ;;
             esac
-            bsdtar -xf "$cache/$rpm" -C "$dest" --no-same-owner --no-same-permissions './usr/*'
+            (cd "$dest" && unpack "$rpm" './usr/*')
         done <<'RPMS'
 cd6c958ff06a3b6c687f7cf28c597891617b7ba40d42cac0e321663be322b360 gcc15-15.3.1-1.fc44.x86_64.rpm
 594ef5114f0713bdba2a819b70e662e67321755889247ffec2bed31ad6ca4d9f glibc-2.43-9.fc44.x86_64.rpm
@@ -99,13 +113,11 @@ c033e24457336cc887611599a180b623893cefaf2ad0a540741fdd812b20a81d llvm-libs-22.1.
 183383d5f2d6110e6bf05ec9afe7ad511769f6a2631f5ff5cef1636ba2f337c1 llvm-static-22.1.8-4.fc44.x86_64.rpm
 92e6eae64fcdcba4478264bcae7e1f70a96ab74d721be73451785e0ed1d22f2e llvm-test-22.1.8-4.fc44.x86_64.rpm
 RPMS
-        # Two UAPI texts of Linux 6.12.118, pinned here and in the contract test.
-        # Jammy's linux-libc-dev predates some BTF kinds and program flags.
+        # Two UAPI texts of Linux 6.12.118.
+        # The runner's linux-libc-dev predates some BTF kinds and program flags.
         while read -r sha name; do
-            curl -fsSL --proto '=https' --retry 3 --max-time 120 \
-                "https://raw.githubusercontent.com/gregkh/linux/v6.12.118/include/uapi/linux/$name" \
-                -o "$stage/uapi/$name"
-            printf '%s  %s\n' "$sha" "$stage/uapi/$name" | sha256sum --check -
+            fetch "https://raw.githubusercontent.com/gregkh/linux/v6.12.118/include/uapi/linux/$name" "$sha"
+            cp -- "$cache/$name" "$stage/uapi/$name"
         done <<'UAPI'
 6553169c1013e3b9caf7b87372e37fe7a301dc3155b188d4d6ae85bfb0f5bab3 bpf.h
 62e3da6eaf7abbc289e3451bbca664872addb0722e538fa69a313b389efccc9d btf.h
@@ -129,12 +141,9 @@ GCC
         # at the exact hosted prefix so no file needs rewriting. The online
         # step only sees a read-only checkout plus its empty output directory.
         test -f "$stage/ld.so.cache"
-        archive="$stage/pixi.tar.gz"
-        curl -fsSL --proto '=https' --retry 3 --max-time 240 \
-            https://github.com/prefix-dev/pixi/releases/download/v0.83.0/pixi-x86_64-unknown-linux-musl.tar.gz \
-            -o "$archive"
-        printf '%s  %s\n' 064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551 "$archive" | sha256sum --check -
-        tar -xzf "$archive" -C "$stage" pixi
+        fetch https://github.com/prefix-dev/pixi/releases/download/v0.83.0/pixi-x86_64-unknown-linux-musl.tar.gz \
+            064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551
+        tar -xzf "$cache/pixi-x86_64-unknown-linux-musl.tar.gz" -C "$stage" pixi
         mkdir "$PWD/.pixi"
         bwrap --die-with-parent --unshare-user --unshare-pid \
             --ro-bind /usr /usr --ro-bind /etc /etc \
