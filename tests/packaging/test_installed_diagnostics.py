@@ -176,6 +176,12 @@ def _scrubbed_env(venv_bin):
     for name in ("TMPDIR", "TEMP", "TMP"):
         if name in os.environ:
             env[name] = os.environ[name]
+    # The lowering binary refuses programs, so the build needs it.
+    lower = os.environ.get("MOJOBPF_LOWER") or shutil.which(
+        "mojobpf-lower"
+    )
+    if lower and os.path.isfile(lower):
+        env["MOJOBPF_LOWER"] = lower
     return env
 
 

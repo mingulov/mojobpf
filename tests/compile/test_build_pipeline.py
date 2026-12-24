@@ -1769,7 +1769,7 @@ def test_gate_compares_emitted_section_to_manifest_program():
 
 
 def test_bytes4096_outside_core_refused_through_driver():
-    # The value slot has 8 bytes, so an update would read past it.
+    # The handle's values have 8 bytes.
     check_tools()
     core_plain = CORE_MANIFEST_TEMPLATE.replace(
         "core = true", "core = false"
@@ -1790,13 +1790,13 @@ def test_bytes4096_outside_core_refused_through_driver():
     result = build(manifest_path, out_dir)
     assert_failure(result, out_dir)
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF314", diagnostic
+    assert diagnostic.code == "MBPF216", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
-    assert "4096 bytes" in diagnostic.explanation, diagnostic
+    assert "values of 4096 bytes" in diagnostic.explanation, diagnostic
 
 
 def test_bytes4096_pair_member_outside_core_refused():
-    # The value slot has 8 bytes, so an update would read past it.
+    # The handle's values have 8 bytes.
     check_tools()
     parent = tempfile.mkdtemp(prefix="build-bytes4096-pair-")
     root = os.path.join(parent, "proj")
@@ -1823,9 +1823,9 @@ def test_bytes4096_pair_member_outside_core_refused():
     result = build(manifest_path, os.path.join(root, "out"))
     assert_failure(result, os.path.join(root, "out"))
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF314", diagnostic
+    assert diagnostic.code == "MBPF216", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
-    assert "4096 bytes" in diagnostic.explanation, diagnostic
+    assert "values of 4096 bytes" in diagnostic.explanation, diagnostic
 
 
 def test_sdk_package_root_resolves():
