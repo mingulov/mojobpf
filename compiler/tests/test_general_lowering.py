@@ -485,12 +485,18 @@ def test_unreachable_functions_are_dropped(tmp_path):
     ("  %v = call i64 @__mojobpf_map_delete_v2.m.hash.8.8.4(i32 1)",
      "MBPF313", "'m'"),
     ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.12.8.4(i64 1)",
-     "MBPF335", "12 bytes"),
+     "MBPF313", "'x'"),
+    ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.12.8.4(i96 1)",
+     "MBPF313", "'x'"),
+    ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.513.8.4(i64 1)",
+     "MBPF335", "513 bytes"),
+    ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.8.0.4(i64 1)",
+     "MBPF335", "value of 0 bytes"),
     ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.8.8.4294967296"
      "(i64 1)", "MBPF335", "4294967296"),
 ], ids=["indirect", "unknown", "foreign-assembly", "kind-tag", "old-handle",
         "helper-operands", "operation", "short-symbol", "key-type",
-        "key-size", "entries"])
+        "key-size", "wide-key", "key-past-stack", "no-value", "entries"])
 def test_calls(tmp_path, body, code, word):
     callee = body.split("@")[1].split("(")[0] if "@" in body else None
     arguments = body.rsplit("(", 1)[1].rstrip(")").split(" ")[0]
@@ -546,10 +552,284 @@ def test_a_map_call_as_the_first_instruction(tmp_path):
   %v = zext i1 %c to i64""" + STORE))
 
 
+# --- structs ---------------------------------------------------------------
+
+FLOW_LOOKUP = "__mojobpf_map_lookup_v2.f.hash.8.16.4"
+FLOW_UPDATE = "__mojobpf_map_update_v2.f.hash.8.16.4"
+FLOW = f"""
+declare i64 @{FLOW_LOOKUP}(ptr)
+declare i64 @{FLOW_UPDATE}(ptr, ptr, i64)
+"""
+
+
+def flow(body):
+    return module(BOUNDS + body, declarations=FLOW)
+
+
+def test_struct_keys_and_values_by_address(tmp_path):
+    _, built = accepted(tmp_path, flow(f"""\
+  %k = alloca {{ i32, {{ i16, [2 x i8] }} }}
+  %s = alloca {{ i64, i64 }}
+  store {{ i32, {{ i16, [2 x i8] }} }} {{ i32 1, {{ i16, [2 x i8] }} {{
+      i16 2, [2 x i8] c"ab" }} }}, ptr %k
+  store {{ i64, i64 }} {{ i64 1, i64 2 }}, ptr %s
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  %h = call i64 @{FLOW_LOOKUP}(ptr %k)
+  %c = icmp eq i64 %h, 0
+  br i1 %c, label %none, label %some
+some:
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %old = load {{ i64, i64 }}, ptr %p
+  %a = extractvalue {{ i64, i64 }} %old, 1
+  %new = insertvalue {{ i64, i64 }} %old, i64 %a, 0
+  store {{ i64, i64 }} %new, ptr %p
+  %x = atomicrmw add ptr %p, i64 1 monotonic
+  br label %none
+none:
+  ret i32 2"""))
+    assert object_map_specs(str(built)) == (("f", 1, 4),)
+
+
+@pytest.mark.parametrize("setup,operand", [
+    ("  %k = alloca { i32, i16 }", "%k"),
+    ("  %k = alloca { i32, i8 }", "%k"),
+    ("  %k = alloca ptr", "%k"),
+    ("  %k = alloca double", "%k"),
+    ("  %k = alloca { i64, i32, i32 }", "%k"),
+    ("  %k = alloca i32", "%k"),
+    ("  %a = alloca [2 x i64]\n  %k = getelementptr i64, ptr %a, i64 1",
+     "%k"),
+    ("  %k = call ptr asm \"\", \"=r,0\"(i64 %data)", "%k"),
+    ("", "%ctx"), ("", "null"),
+], ids=["padding", "padding-of-3", "pointer", "float", "larger", "smaller",
+        "part-of-an-array", "packet", "context", "null"])
+def test_struct_operand_is_a_variable_of_the_declared_size(
+        tmp_path, setup, operand):
+    refused(tmp_path, flow(
+        setup + f"\n  %h = call i64 @{FLOW_LOOKUP}(ptr {operand})\n"
+        "  ret i32 2"
+    ), "MBPF313", "'f'", line=f"@{FLOW_LOOKUP}")
+
+
+@pytest.mark.parametrize("change", [
+    "  %b = insertvalue { i64, i64 } %n, i64 %data, 1\n"
+    "  store { i64, i64 } %b, ptr %p",
+    "  %x = atomicrmw add ptr %p, i64 %data monotonic",
+    "  %q = getelementptr i8, ptr %s, i64 8\n  store i32 %data32, ptr %q",
+], ids=["struct-in-map", "added", "part-of-local-struct"])
+def test_addresses_do_not_reach_a_struct(tmp_path, change):
+    refused(tmp_path, flow(f"""\
+  %k = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  store {{ i32, i32 }} {{ i32 1, i32 2 }}, ptr %k
+  %n = insertvalue {{ i64, i64 }} undef, i64 1, 0
+  %h = call i64 @{FLOW_LOOKUP}(ptr %k)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+{change}
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  ret i32 2"""), "MBPF316", "kernel address", line=change.splitlines()[-1])
+
+
+def flows_after(tmp_path, body, *, extra="", request=None):
+    """What the program leaves in the struct map, as {key: value} bytes."""
+    text = module(BOUNDS + body, declarations=FLOW + DECLARATIONS,
+                  extra=extra)
+    _, built = accepted(tmp_path, text, request)
+    machine = Machine(built)
+    machine.run(bytes(range(64)))
+    return {
+        key: bytes(machine.values[at]) for key, at in machine.maps["f"].items()
+    }
+
+
+def words(*numbers):
+    return b"".join(n.to_bytes(4, "little") for n in numbers)
+
+
+def test_struct_in_a_loop_with_values_that_need_defining(tmp_path):
+    # Unrolled, so LLVM knows the divisor and the shift count of each round:
+    # 0 and 32 in the first one.
+    got = flows_after(tmp_path, f"""\
+  %k = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  %s1 = getelementptr i8, ptr %s, i64 8
+  %k1 = getelementptr i8, ptr %k, i64 4
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %n = trunc i64 %t to i32
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %start ], [ %next, %loop ]
+  %q = udiv exact i32 %n, %i
+  %c = sub i32 32, %i
+  %h = lshr i32 %n, %c
+  %w = zext i32 %q to i64
+  %m = urem i64 %t, %w
+  store i32 %i, ptr %k
+  store i32 %h, ptr %k1
+  store i64 %w, ptr %s
+  store i64 %m, ptr %s1
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  %next = add nuw nsw i32 %i, 1
+  %more = icmp ult i32 %next, 3
+  br i1 %more, label %loop, label %done
+done:
+  ret i32 2""")
+    expected = {}
+    for i in range(3):
+        quotient = KTIME // i if i else 0
+        rest = KTIME % quotient if quotient else KTIME
+        expected[words(i, KTIME >> (32 - i) % 32)] = (
+            quotient.to_bytes(8, "little") + rest.to_bytes(8, "little")
+        )
+    assert got == expected
+
+
+@pytest.mark.parametrize("operation,expected", [
+    ("udiv", lambda x: KTIME // x if x else 0),
+    ("urem", lambda x: KTIME % x if x else KTIME),
+])
+def test_struct_field_and_amount_with_a_divisor_from_the_round_before(
+        tmp_path, operation, expected):
+    # LLVM takes "-1 / %i" as nonzero, because %i may not be zero there. It
+    # is zero in the first round, so the second divides by zero.
+    got = flows_after(tmp_path, f"""\
+  %k = alloca {{ i32, i32 }}
+  %k2 = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  %s1 = getelementptr i8, ptr %s, i64 8
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %after ]
+  %x = phi i64 [ 1, %start ], [ %y, %after ]
+  %v = {operation} i64 %n, %x
+  %y = udiv i64 -1, %i
+  store i64 %i, ptr %k
+  store i64 %v, ptr %s
+  store i64 1, ptr %s1
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  store i64 %i, ptr %k2
+  %h = call i64 @{FLOW_LOOKUP}(ptr %k2)
+  %none = icmp eq i64 %h, 0
+  br i1 %none, label %after, label %found
+found:
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %p1 = getelementptr i8, ptr %p, i64 8
+  %old = atomicrmw add ptr %p1, i64 %v monotonic
+  br label %after
+after:
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 4
+  br i1 %more, label %loop, label %done
+done:
+  ret i32 2""")
+    assert got == {
+        words(i, 0): b"".join(
+            n.to_bytes(8, "little") for n in (expected(x), 1 + expected(x))
+        ) for i, x in enumerate([1, 0, M64, M64 // 2])
+    }
+
+
+def test_struct_filled_by_a_function_that_is_not_inlined(tmp_path):
+    # It fills one field on some paths only; the other bytes are zeros.
+    got = flows_after(tmp_path, f"""\
+  %k = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  call void @fill(ptr %k, i32 7)
+  call void @fill(ptr %s, i32 3)
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  ret i32 2""", extra="""\
+define internal void @fill(ptr noalias writeonly %to, i32 %n) #1 {
+  %c = icmp ugt i32 %n, 5
+  br i1 %c, label %yes, label %no
+yes:
+  store i32 %n, ptr %to
+  ret void
+no:
+  %q = getelementptr inbounds i8, ptr %to, i64 4
+  store i32 %n, ptr %q
+  ret void
+}
+attributes #1 = { noinline }""", request=spec(subprograms=True))
+    assert got == {words(7, 0): words(0, 3, 0, 0)}
+
+
+def test_what_a_struct_or_an_atomic_add_gets_is_frozen(tmp_path):
+    # Each field by itself: in the struct, in one it is copied from, and in a
+    # function that is not inlined.
+    text = module(BOUNDS + f"""\
+  %k = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  %from = alloca [2 x i64]
+  %a = sub i64 %end, %data
+  %b = sub i32 %end32, %data32
+  %i = and i64 %a, 1
+  %q = getelementptr i64, ptr %from, i64 %i
+  store i64 %a, ptr %q
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %s, ptr align 8 %from,
+      i64 16, i1 false)
+  store i32 %b, ptr %k
+  call void @fill(ptr %k, i32 %b)
+  %h = call i64 @{FLOW_LOOKUP}(ptr %k)
+  %none = icmp eq i64 %h, 0
+  br i1 %none, label %done, label %found
+found:
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %c = mul i64 %a, 5
+  %old = atomicrmw add ptr %p, i64 %c monotonic
+  br label %done
+done:
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, i64 0)
+  ret i32 2""", declarations=FLOW, extra="""\
+define internal void @fill(ptr %to, i32 %n) #1 {
+  %m = mul i32 %n, 3
+  %q = getelementptr i8, ptr %to, i64 4
+  store i32 %m, ptr %q
+  ret void
+}
+attributes #1 = { noinline }""")
+    accepted(tmp_path, text, spec(subprograms=True))
+    lowered = (tmp_path / "out.ll").read_text().splitlines()
+    frozen = {
+        line.split(" = ")[0].strip() for line in lowered if "= freeze " in line
+    }
+    stored = [
+        line.split(",")[0].split()[-1] for line in lowered
+        if line.lstrip().startswith("store ")
+    ] + [
+        line.split(" monotonic")[0].split()[-1] for line in lowered
+        if " = atomicrmw " in line
+    ]
+    assert len(stored) == 4 and set(stored) <= frozen, lowered
+
+
+def test_flags_are_never_an_address(tmp_path):
+    text = flow(f"""\
+  %k = alloca {{ i32, i32 }}
+  %s = alloca {{ i64, i64 }}
+  %u = call i64 @{FLOW_UPDATE}(ptr %k, ptr %s, ptr %k)
+  ret i32 2""").replace("(ptr, ptr, i64)", "(ptr, ptr, ptr)")
+    refused(tmp_path, text, "MBPF313", "'f'", line=f"@{FLOW_UPDATE}")
+
+
+def test_atomic_add_to_a_local_variable(tmp_path):
+    refused(tmp_path, flow("""\
+  %s = alloca { i64, i64 }
+  %p = getelementptr i8, ptr %s, i64 8
+  %x = atomicrmw add ptr %p, i64 1 monotonic
+  ret i32 2"""), "MBPF322", "local variable", line="atomicrmw")
+
+
 # --- instructions, data and stack -------------------------------------------
 
 @pytest.mark.parametrize("body,code,word", [
-    ("  %v = atomicrmw add ptr %cell, i64 1 seq_cst", "MBPF322", "atomic"),
+    ("  %v = atomicrmw sub ptr %cell, i64 1 seq_cst", "MBPF322", "atomic"),
+    ("  %x = atomicrmw add ptr %cell, i16 1 monotonic\n"
+     "  %v = zext i16 %x to i64", "MBPF322", "atomic"),
+    ("  %v = atomicrmw add ptr %cell, i64 1 monotonic, align 4", "MBPF322",
+     "atomic"),
+    ("  %v = atomicrmw volatile add ptr %cell, i64 1 monotonic", "MBPF322",
+     "volatile"),
     ("  %v = load volatile i64, ptr %cell", "MBPF322", "volatile"),
     ("  %v = add i64 undef, 1", "MBPF311", "before it is set"),
     ("  %v = shl i64 %n, 64", "MBPF311", "64 bits"),
@@ -567,8 +847,9 @@ def test_a_map_call_as_the_first_instruction(tmp_path):
      "MBPF304", "llvm.cttz"),
     ("  call void @llvm.trap()\n  %v = add i64 1, 1", "MBPF304",
      "llvm.trap"),
-], ids=["atomic", "volatile", "undef", "shift", "remainder", "constant",
-        "wide", "float", "variable-array", "cttz", "trap"])
+], ids=["atomic-sub", "atomic-16", "atomic-unaligned", "atomic-volatile",
+        "volatile", "undef", "shift", "remainder", "constant", "wide",
+        "float", "variable-array", "cttz", "trap"])
 def test_instructions(tmp_path, body, code, word):
     refused(tmp_path, module(
         f"  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"

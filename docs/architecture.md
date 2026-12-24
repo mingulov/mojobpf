@@ -99,7 +99,12 @@ names, map names, helper counts, loops and arithmetic are free:
 2. Every call is a known SDK operation with the right operands. There is
    no foreign assembly, module data, exception or recursion.
 3. Values are integers of at most 64 bits and pointers.
-4. Every map has one set of facts, valid for its kind.
+4. Every map has one set of facts, valid for its kind. The SDK passes an
+   integer key or value as it is and a struct by the address of a local
+   copy. That copy must have exactly the declared size and no padding, on
+   x86-64 as well as on BPF. The SDK looks at the struct's fields while
+   Mojo compiles, and reports a type it cannot use through a reserved
+   symbol, so that the lowering can refuse it at the author's line.
 5. No kernel address reaches a map, any other memory or the return
    value. Differences of packet pointers are lengths and are allowed.
    A value counts as an address unless a rule shows that it is a number:
@@ -150,8 +155,9 @@ verifier
 
 These programs are tested by running their objects in a userspace
 interpreter against a model. No claim about kernel acceptance is made
-here yet. Current limits: keys and values are integers; ring buffers,
-CO-RE and atomic operations need the 1.0 interface or are missing.
+here yet. The one atomic operation is adding to a 32-bit or 64-bit
+integer in a map. Current limits: map BTF describes structs only by their
+size; ring buffers and CO-RE need the 1.0 interface.
 
 ## Validated subset
 

@@ -48,8 +48,8 @@ SDK_DOC = os.path.join(REPO_ROOT, "docs", "sdk.md")
 
 def test_sdk_version_pinned():
     assert sdk_module.SDK_SCHEMA_VERSION == 1
-    assert sdk_module.SDK_SURFACE_MINOR == 9
-    assert sdk_module.SDK_VERSION == "1.9"
+    assert sdk_module.SDK_SURFACE_MINOR == 10
+    assert sdk_module.SDK_VERSION == "1.10"
     assert sdk_module.SDK_VERSION == "%d.%d" % (
         sdk_module.SDK_SCHEMA_VERSION,
         sdk_module.SDK_SURFACE_MINOR,

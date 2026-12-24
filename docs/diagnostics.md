@@ -217,8 +217,8 @@ Several of these codes do have a Mojo spelling there.
 | MBPF313 | A helper or map operation called with the wrong operands |
 | MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned |
 | MBPF321 | An instruction BPF does not have, such as signed division, or a constant expression that may overflow |
-| MBPF322 | Atomic or volatile memory access |
-| MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps |
+| MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer in a map |
+| MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
 | MBPF337 | Source-declared maps mixed with the 1.0 interface (`MapHandle`, `key_slot`, `RingbufHandle`) in one program |
 | MBPF338 | The source declares maps but the program never uses one, and it does not fit the 1.0 rules (stage `build.frontend`) |
