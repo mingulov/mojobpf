@@ -2574,29 +2574,6 @@ def test_evidence_records_lane_a_transform():
         ], evidence["transforms"]
 
 
-def test_build_second_entry_rejected_by_reconciliation():
-    with _scratch() as parent:
-        bindir, adapter = _fixture_tools(parent)
-        project = _project(parent, programs=2)
-        out_dir = os.path.join(parent, "out")
-        result = build_project(
-            BuildRequest(
-                manifest_path=os.path.join(project, "mojobpf.toml"),
-                out_dir=out_dir,
-                adapter_path=adapter,
-                search_paths=(bindir,),
-                timeout_s=60,
-                lockfile_path=_lockfile(parent, bindir),
-            )
-        )
-        assert result.success is False
-        assert [d.code for d in result.diagnostics] == ["MBPF213"]
-        assert result.artifacts == ()
-        assert not os.path.exists(out_dir) or (
-            os.listdir(out_dir) == []
-        )
-
-
 MAPS_TOML = (
     '[[maps]]\n'
     'name = "mojobpf_map0"\n'

@@ -27,16 +27,6 @@
       "allowed_value_types": [
         "u64"
       ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
-      ],
       "helper_ids": [
         1,
         2,
@@ -79,16 +69,6 @@
       "allowed_value_types": [
         "u64",
         "bytes4096"
-      ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
       ],
       "helper_ids": [
         1,
@@ -133,16 +113,6 @@
       "allowed_value_types": [
         "u64"
       ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
-      ],
       "helper_ids": [
         1,
         2,
@@ -185,16 +155,6 @@
       ],
       "allowed_value_types": [
         "u64"
-      ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
       ],
       "helper_ids": [
         1,
@@ -246,16 +206,6 @@
       "allowed_value_types": [
         "u64"
       ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
-      ],
       "helper_ids": [
         1,
         2,
@@ -299,16 +249,6 @@
       ],
       "allowed_value_types": [
         "u64"
-      ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
       ],
       "helper_ids": [
         1,
@@ -355,16 +295,6 @@
       "allowed_value_types": [
         "u64"
       ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
-      ],
       "helper_ids": [
         1,
         2,
@@ -410,16 +340,6 @@
       ],
       "allowed_value_types": [
         "u64"
-      ],
-      "allowed_max_entries": [
-        1,
-        2,
-        3,
-        4
-      ],
-      "allowed_ringbuf_sizes": [
-        4096,
-        131072
       ],
       "helper_ids": [
         1,

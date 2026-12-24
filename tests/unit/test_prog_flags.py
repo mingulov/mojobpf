@@ -249,17 +249,6 @@ def test_shell_load_sites_carry_no_flags():
     assert hits == [], hits
 
 
-# Sections our pipeline emits (entry -> (prog type, section)).
-EMITTED_SECTIONS = {
-    "xdp_entry": ("xdp", "xdp"),
-    "trace_entry": ("tracepoint",
-                    "tracepoint/syscalls/sys_enter_getpid"),
-    "uprobe_entry": ("uprobe", "uprobe"),
-    "socket_entry": ("socket", "socket"),
-    "tc_entry": ("tc", "classifier"),
-}
-
-
 def _triggers_libbpf_auto_flags(section):
     # libbpf_prepare_prog_load (libbpf 1.6/1.7 src/libbpf.c)
     # sets BPF_F_SLEEPABLE only for SEC_SLEEPABLE section
@@ -274,7 +263,6 @@ def _triggers_libbpf_auto_flags(section):
 
 
 def test_emitted_sections_trigger_no_libbpf_auto_flags():
-    assert build_module.ENTRY_PROGRAM_SECTIONS == EMITTED_SECTIONS
-    for entry, (_prog_type, section) in sorted(
-            EMITTED_SECTIONS.items()):
-        assert not _triggers_libbpf_auto_flags(section), entry
+    assert build_module.REGISTRY_PROGRAM_SECTIONS
+    for section in build_module.REGISTRY_PROGRAM_SECTIONS:
+        assert not _triggers_libbpf_auto_flags(section), section

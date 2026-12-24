@@ -58,11 +58,13 @@ from .source_maps import manifest_map_problem, sources_declare_maps
 
 MANIFEST_SCHEMA_VERSION = 1
 
-# Absolute structural bound for map entry counts: max_entries is a
-# 32-bit field, so values outside 1..0xFFFFFFFF are never meaningful.
-# The target profile may narrow this range further.
-MIN_MAP_ENTRIES = 1
+# The kernel's limits: maps of one program, characters of a map name, and
+# entries of a map, a 32-bit field. The size of a ring buffer is a power of
+# two and a multiple of the page size.
+MAX_MAPS = 64
+MAX_MAP_NAME = 15
 MAX_MAP_ENTRIES = 0xFFFFFFFF
+PAGE_SIZE = 4096
 
 # Names used for ELF/BTF/kernel objects and exported symbols must be
 # conservative: start with a letter or underscore, then letters, digits
@@ -157,16 +159,6 @@ _MAP_KEYS = frozenset(
     {"name", "map_type", "key_type", "value_type", "max_entries"}
 )
 
-SUPPORTED_MAP_NAMES = ("mojobpf_map0", "mojobpf_map1")
-"""Map declarations the build routes emit.
-
-Every route emits a subset of these, so the name gate lives at
-parse (``MBPF214``). Entry roots are NOT listed here: programs
-whose source declares its own maps may use any entry name, so
-``MBPF213``/``MBPF217`` stay at ``build.setup``.
-"""
-
-
 def _fail(
     code: str, explanation: str, location: str, remedy: str
 ) -> ManifestError:
@@ -194,7 +186,7 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
     * ``MBPF202``: unknown field.
     * ``MBPF203``: duplicate program entry name.
     * ``MBPF204``: duplicate map name.
-    * ``MBPF205``: invalid map size or type.
+    * ``MBPF205``: invalid map size or type, or too many maps.
     * ``MBPF206``: conflicting or unsupported section/program-type pair.
     * ``MBPF207``: source path escape (absolute, outside the
       manifest, or unusable like a NUL byte).
@@ -202,15 +194,10 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
     * ``MBPF209``: malformed manifest (syntax, shape or value type).
     * ``MBPF210``: invalid name for ELF/BTF/kernel-object use.
     * ``MBPF211``: manifest requests a capability outside the profile.
-    * ``MBPF214``: map name no build route emits.
-    * ``MBPF215``: map count/shape outside the state-plus-ringbuf form.
 
-    ``MBPF214``, ``MBPF215`` and the profile's map vocabulary bind
-    programs with the fixed 1.0.x maps. Projects whose source declares
-    its own maps may list any of them, or none.
-
-    Entry roots (``MBPF213``) and root/pair pins (``MBPF217``) are
-    route-dependent and stay at ``build.setup``.
+    The profile's map types bind programs that use the SDK's handles.
+    Projects whose source declares its own maps may list any of them,
+    or none.
     """
     manifest_path = Path(path)
     where = str(manifest_path)
@@ -295,6 +282,14 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
             "%s: maps" % where,
             "use [[maps]] entries or omit the maps list",
         )
+    if len(maps_raw) > MAX_MAPS:
+        raise _fail(
+            "MBPF205",
+            "the manifest lists %d maps; a program can use %d"
+            % (len(maps_raw), MAX_MAPS),
+            "%s: maps" % where,
+            "merge maps, or split the project",
+        )
 
     _check_keys(project, _PROJECT_KEYS, where, "project")
     _check_keys(target, _TARGET_KEYS, where, "target")
@@ -363,7 +358,7 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
         entry = _require_str(item, where, slot, "entry")
         program_type = _require_str(item, where, slot, "program_type")
         section = _require_str(item, where, slot, "section")
-        if not SYMBOL_NAME_RE.match(entry):
+        if not SYMBOL_NAME_RE.fullmatch(entry):
             raise _fail(
                 "MBPF210",
                 "invalid program entry name: %r" % (entry,),
@@ -436,8 +431,7 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
             "wider builds need a reviewed route",
         )
 
-    # The rules for the fixed 1.0.x maps do not apply to maps declared
-    # in the source. The question is only asked when a rule fails.
+    # The profile's map types do not apply to maps declared in the source. The question is only asked when a rule fails.
     def declared_in_source() -> bool:
         return sources_declare_maps(
             where, [program.source for program in programs]
@@ -467,13 +461,13 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
                 "%s: %s.max_entries" % (where, slot),
                 "set max_entries to a positive integer",
             )
-        if not SYMBOL_NAME_RE.match(name):
+        if not SYMBOL_NAME_RE.fullmatch(name) or len(name) > MAX_MAP_NAME:
             raise _fail(
                 "MBPF210",
                 "invalid map name: %r" % (name,),
                 "%s: %s.name" % (where, slot),
-                "use letters, digits and underscores, starting with "
-                "a letter or underscore",
+                "use at most %d letters, digits and underscores, starting "
+                "with a letter or underscore" % MAX_MAP_NAME,
             )
         if name in seen_maps:
             raise _fail(
@@ -490,6 +484,15 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
             value_type=value_type,
             max_entries=max_entries,
         )
+        if not _entries_are_valid(entry):
+            raise _fail(
+                "MBPF205",
+                "map %r cannot have max_entries = %d" % (name, max_entries),
+                "%s: %s.max_entries" % (where, slot),
+                "use a number from 1 to %d; for a ringbuf map, the size in "
+                "bytes: a power of two and a multiple of %d"
+                % (MAX_MAP_ENTRIES, PAGE_SIZE),
+            )
         refusal = _map_refusal(profile, entry, where, slot)
         if refusal is not None:
             if not declared_in_source():
@@ -558,10 +561,6 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
                 "create the source file or fix the source path",
             )
 
-    refusal = _map_set_refusal(maps, where)
-    if refusal is not None and not declared_in_source():
-        raise refusal
-
     return ProjectManifest(
         schema_version=MANIFEST_SCHEMA_VERSION,
         project=ProjectInfo(name=project_name),
@@ -577,68 +576,42 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
     )
 
 
+def _entries_are_valid(entry: MapEntry) -> bool:
+    size = entry.max_entries
+    if entry.map_type == "ringbuf" and (size & (size - 1) or size % PAGE_SIZE):
+        return False
+    return 1 <= size <= MAX_MAP_ENTRIES
+
+
 def _map_refusal(
     profile: TargetProfile, entry: MapEntry, where: str, slot: str
 ) -> ManifestError | None:
-    """Apply the profile's map vocabulary to one 1.0.x map."""
-    problem = _map_problem(
-        profile, entry.map_type, entry.key_type, entry.value_type,
-        entry.max_entries,
-    )
-    if problem is None:
-        return None
-    return _fail(
-        "MBPF205",
-        problem,
-        "%s: %s" % (where, slot),
-        "use map_type in {%s}, key_type in {%s}, value_type in "
-        "{%s} and max_entries in {%s} (ringbuf maps use "
-        "key_type/value_type none and max_entries in {%s})"
-        % (
-            ", ".join(profile.allowed_map_types),
-            ", ".join(profile.allowed_key_types),
-            ", ".join(profile.allowed_value_types),
-            ", ".join(str(v) for v in profile.allowed_max_entries),
-            ", ".join(str(v) for v in profile.allowed_ringbuf_sizes),
-        ),
-    )
-
-
-def _map_set_refusal(
-    maps: list[MapEntry] | tuple[MapEntry, ...], where: str
-) -> ManifestError | None:
-    """Apply the fixed names and count of the 1.0.x maps."""
-    rings = sum(entry.map_type == "ringbuf" for entry in maps)
-    if len(maps) > 2 or (len(maps) == 2 and rings != 1):
-        return _fail(
-            "MBPF215",
-            "the manifest lists %d maps (%s); without map declarations in "
-            "the Mojo source it can list one map, or one map and one with "
-            "map_type ringbuf"
-            % (len(maps), ", ".join(repr(entry.name) for entry in maps)),
-            "%s: maps" % where,
-            "declare the maps in the Mojo source, such as "
-            '`comptime hits = ArrayMap["hits", UInt64, 256]`, and leave '
-            "them out of the manifest: delete these [[maps]] tables. For a "
-            "source that uses MapHandle or a similar handle, keep only the "
-            "table of the map that it uses",
-        )
-    for index, entry in enumerate(maps):
-        if entry.name not in SUPPORTED_MAP_NAMES:
+    """Apply the profile's map types to a map of the SDK's handles."""
+    if entry.map_type == "ringbuf":
+        # A ring buffer has neither key nor value.
+        keys = values = ("none",)
+    else:
+        keys, values = profile.allowed_key_types, profile.allowed_value_types
+    for field, allowed in (
+        ("map_type", profile.allowed_map_types),
+        ("key_type", keys),
+        ("value_type", values),
+    ):
+        if getattr(entry, field) not in allowed:
             return _fail(
-                "MBPF214",
-                "map name %r is not a supported map declaration "
-                "(supported: %s)"
-                % (entry.name, ", ".join(SUPPORTED_MAP_NAMES)),
-                "%s: maps[%d].name" % (where, index),
-                "declare map %r; wider shapes need a reviewed route"
-                % (SUPPORTED_MAP_NAMES[0],),
+                "MBPF205",
+                "%s %r of a %s map is not supported by profile %r"
+                % (field, getattr(entry, field), entry.map_type,
+                   profile.profile_id),
+                "%s: %s" % (where, slot),
+                "use %s in {%s}, or declare the map in the Mojo source"
+                % (field, ", ".join(allowed)),
             )
     return None
 
 
 def fixed_map_problem(manifest: ProjectManifest) -> Diagnostic | None:
-    """Why the maps of ``manifest`` do not fit a 1.0.x program.
+    """Why the maps of ``manifest`` do not fit the SDK's handles.
 
     :func:`parse_manifest` lets wider map entries pass when a source
     seems to declare its own maps. The driver calls this for each
@@ -651,8 +624,7 @@ def fixed_map_problem(manifest: ProjectManifest) -> Diagnostic | None:
         )
         if refusal is not None:
             return refusal.diagnostic
-    refusal = _map_set_refusal(manifest.maps, manifest.manifest_path)
-    return None if refusal is None else refusal.diagnostic
+    return None
 
 
 def _require_table(data: dict, where: str, key: str) -> dict:
@@ -716,57 +688,3 @@ def _check_short_name(value: str, where: str, slot: str) -> None:
             "use letters, digits, underscores, dots and dashes, "
             "starting with a letter, digit or underscore",
         )
-
-
-def _map_problem(
-    profile: TargetProfile,
-    map_type: str,
-    key_type: str,
-    value_type: str,
-    max_entries: int,
-) -> str | None:
-    if map_type not in profile.allowed_map_types:
-        return "map_type %r is not supported by profile %r" % (
-            map_type,
-            profile.profile_id,
-        )
-    if map_type == "ringbuf":
-        if key_type != "none" or value_type != "none":
-            return (
-                "ringbuf maps carry no key/value vocabulary "
-                "(key_type %r value_type %r)"
-                % (key_type, value_type)
-            )
-        if not MIN_MAP_ENTRIES <= max_entries <= MAX_MAP_ENTRIES:
-            return (
-                "max_entries %r is outside the structural range "
-                "%d..%d" % (max_entries, MIN_MAP_ENTRIES, MAX_MAP_ENTRIES)
-            )
-        if max_entries not in profile.allowed_ringbuf_sizes:
-            return "max_entries %r is not supported by profile %r" % (
-                max_entries,
-                profile.profile_id,
-            )
-        return None
-    if key_type not in profile.allowed_key_types:
-        return "key_type %r is not supported by profile %r" % (
-            key_type,
-            profile.profile_id,
-        )
-    if value_type not in profile.allowed_value_types:
-        return "value_type %r is not supported by profile %r" % (
-            value_type,
-            profile.profile_id,
-        )
-    if not MIN_MAP_ENTRIES <= max_entries <= MAX_MAP_ENTRIES:
-        return "max_entries %r is outside the structural range %d..%d" % (
-            max_entries,
-            MIN_MAP_ENTRIES,
-            MAX_MAP_ENTRIES,
-        )
-    if max_entries not in profile.allowed_max_entries:
-        return "max_entries %r is not supported by profile %r" % (
-            max_entries,
-            profile.profile_id,
-        )
-    return None

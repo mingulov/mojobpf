@@ -760,30 +760,6 @@ def test_doctor_notes_a_missing_modular_home(monkeypatch):
     assert "MODULAR_HOME" not in out, out
 
 
-def test_check_without_lockfile_refuses_what_build_refuses():
-    parent = tempfile.mkdtemp(prefix="agree-entry-")
-    manifest_path, out_dir = write_project(
-        parent, programs=(("src/main.mojo", "my_program"),)
-    )
-    bindir = write_tool_bindir(parent)
-    lockfile = write_lockfile(parent, bindir)
-    build_code, _, build_err = run_cli(
-        [
-            "build", "--manifest", manifest_path, "--out-dir", out_dir,
-            "--adapter", _write_adapter(parent), "--lockfile", lockfile,
-        ],
-        path=bindir,
-    )
-    check_code, check_out, check_err = run_cli(
-        ["check", "--manifest", manifest_path], path=bindir
-    )
-    refusal = _mbpf_lines(build_err, "MBPF213")
-    assert len(refusal) == 1, build_err
-    assert _mbpf_lines(check_err, "MBPF213") == refusal, check_err
-    assert check_code == build_code, check_err
-    assert "manifest OK" not in check_out, check_out
-
-
 def _lock(path, bindir, *extra):
     return run_cli(["lock", "--output", path, *extra], path=bindir)
 

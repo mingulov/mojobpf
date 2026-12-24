@@ -961,124 +961,6 @@ def test_maps_manifest_passes_sdk_import_path():
             shutil.rmtree(result.work_dir, ignore_errors=True)
 
 
-def test_unsupported_entry_roots_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-multi-")
-    manifest_path, out_dir = write_project(
-        parent,
-        programs=(("src/a.mojo", "xdp_entry"), ("src/b.mojo", "xdp_b")),
-    )
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF213"]
-    assert result.diagnostics[0].stage == "build.setup"
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
-def test_mismatched_entry_pair_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-pair-")
-    manifest_path, out_dir = write_project(
-        parent,
-        programs=(("src/main.mojo", "xdp_entry"),),
-    )
-    with open(manifest_path, encoding="utf-8") as handle:
-        text = handle.read()
-    text = text.replace('program_type = "xdp"', 'program_type = "tracepoint"')
-    text = text.replace(
-        'section = "xdp"', 'section = "tracepoint/syscalls/sys_enter_getpid"'
-    )
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF217"]
-    assert result.diagnostics[0].stage == "build.setup"
-    assert "xdp_entry" in result.diagnostics[0].explanation
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
-def test_mismatched_trace_entry_pair_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-tracepair-")
-    manifest_path, out_dir = write_project(
-        parent,
-        programs=(("src/main.mojo", "trace_entry"),),
-    )
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF217"]
-    assert result.diagnostics[0].stage == "build.setup"
-    assert "trace_entry" in result.diagnostics[0].explanation
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
-def test_mismatched_socket_entry_pair_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-socketpair-")
-    manifest_path, out_dir = write_project(
-        parent,
-        programs=(("src/main.mojo", "socket_entry"),),
-    )
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF217"]
-    assert result.diagnostics[0].stage == "build.setup"
-    assert "socket_entry" in result.diagnostics[0].explanation
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
-def test_mismatched_tc_entry_pair_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-tcpair-")
-    manifest_path, out_dir = write_project(
-        parent,
-        programs=(("src/main.mojo", "tc_entry"),),
-    )
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF217"]
-    assert result.diagnostics[0].stage == "build.setup"
-    assert "tc_entry" in result.diagnostics[0].explanation
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
-def test_unsupported_map_names_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-mapname-")
-    manifest_path, out_dir = write_project(parent, with_maps=True)
-    with open(manifest_path, encoding="utf-8") as handle:
-        text = handle.read()
-    text = text.replace('name = "mojobpf_map0"', 'name = "counts"')
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF214"]
-    assert result.diagnostics[0].stage == "manifest.parse"
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
-def test_extra_maps_rejected_before_compiling():
-    parent = tempfile.mkdtemp(prefix="build-mapcount-")
-    manifest_path, out_dir = write_project(parent, with_maps=True)
-    with open(manifest_path, "a", encoding="utf-8") as handle:
-        handle.write(
-            "[[maps]]\n"
-            'name = "mojobpf_map1"\n'
-            'map_type = "array"\n'
-            'key_type = "u32"\n'
-            'value_type = "u64"\n'
-            "max_entries = 1\n"
-        )
-    result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF215"]
-    assert result.diagnostics[0].stage == "manifest.parse"
-    assert result.commands == ()
-    assert result.artifacts == ()
-
-
 def test_declared_map_missing_from_object_rejected():
     parent = tempfile.mkdtemp(prefix="build-nomap-")
     manifest_path, out_dir = write_project(parent, with_maps=True)
@@ -1238,43 +1120,6 @@ def test_build_captures_transitive_imports_in_evidence():
     assert sorted(
         item["path"] for item in doc["inputs"]["imports"]
     ) == ["deep.mojo", "helper.mojo"]
-
-
-def test_supported_roots_match_adapter_emission():
-    from mojobpf.build import SUPPORTED_ENTRY_ROOTS
-    from mojobpf.manifest import SUPPORTED_MAP_NAMES
-    with open(SIBLING, encoding="utf-8") as handle:
-        adapter_source = handle.read()
-    assert tuple(SUPPORTED_ENTRY_ROOTS) == (
-        "xdp_entry", "trace_entry", "uprobe_entry",
-        "socket_entry", "tc_entry",
-    )
-    assert tuple(SUPPORTED_MAP_NAMES) == ("mojobpf_map0", "mojobpf_map1")
-    for root in SUPPORTED_ENTRY_ROOTS:
-        assert ("@%s" % root) in adapter_source, (
-            "entry root the adapter never emits: %s" % root
-        )
-    for name in SUPPORTED_MAP_NAMES:
-        assert ("@%s" % name) in adapter_source, (
-            "map name the adapter never emits: %s" % name
-        )
-
-
-def test_supported_roots_pin_profile_pairs():
-    from mojobpf.build import ENTRY_PROGRAM_SECTIONS
-    from mojobpf.manifest import SUPPORTED_PROFILES
-    registry = set(ENTRY_PROGRAM_SECTIONS.values())
-    union = set()
-    for profile in SUPPORTED_PROFILES.values():
-        assert set(profile.allowed_pairs) <= registry, (
-            "profile %s admits a pair no entry root pins"
-            % profile.profile_id
-        )
-        union |= set(profile.allowed_pairs)
-    assert union == registry, (
-        "entry root pins a pair no profile admits: %r"
-        % (registry - union,)
-    )
 
 
 def test_missing_tools_fail_without_fallback():
@@ -2826,10 +2671,7 @@ def test_attributes_of_the_program_itself_are_not_drift():
     assert compiled == ["main.mojo", "dialect_probe.mojo"]
 
 
-def test_the_fixed_probe_runs_once_for_several_programs(monkeypatch):
-    monkeypatch.setattr(
-        build_module, "_fixed_program_problem", lambda *_program: None
-    )
+def test_the_fixed_probe_runs_once_for_several_programs():
     sibling = load_module("mojo_ir_adapter_two_programs", SIBLING)
     result, compiled = _dialect_build(
         attrs="attributes #0 = { cold }", probe_attrs=sibling.HOST_ATTRS,
@@ -6658,28 +6500,6 @@ def test_check_rejects_uncompilable_source():
     assert "MBPF106" in err
 
 
-def test_check_routes_entry_pair_mismatch_to_usage():
-    parent = tempfile.mkdtemp(prefix="cli-check-pair217-")
-    manifest_path, bindir, adapter, lockfile = _write_check_project(parent)
-    with open(manifest_path, encoding="utf-8") as handle:
-        text = handle.read()
-    text = text.replace('program_type = "xdp"', 'program_type = "tracepoint"')
-    text = text.replace(
-        'section = "xdp"', 'section = "tracepoint/syscalls/sys_enter_getpid"'
-    )
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    code, _, err = run_cli(
-        [
-            "check", "--manifest", manifest_path,
-            "--lockfile", lockfile, "--adapter", adapter,
-        ],
-        path=bindir,
-    )
-    assert code == 2, err
-    assert "MBPF217" in err, err
-
-
 def test_check_json_carries_compile_verdict():
     parent = tempfile.mkdtemp(prefix="cli-check-json-")
     manifest_path, bindir, adapter, lockfile = _write_check_project(parent)
@@ -7184,21 +7004,6 @@ def test_verify_pass_exits_0():
     assert code == 0, out
 
 
-def test_check_rejects_unbuildable_map_name_at_parse():
-    parent = tempfile.mkdtemp(prefix="cli-check-mapname-")
-    manifest_path, _ = write_project(parent, with_maps=True)
-    with open(manifest_path, encoding="utf-8") as handle:
-        text = handle.read()
-    text = text.replace(
-        'name = "mojobpf_map0"', 'name = "counts"'
-    )
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    code, _, err = run_cli(["check", "--manifest", manifest_path])
-    assert code == cli_module.EXIT_USAGE
-    assert "MBPF214" in err
-
-
 def _lockfile_help_text(command):
     code, out, _ = run_cli([command, "--help"])
     assert code == 0
@@ -7323,27 +7128,6 @@ def test_cli_buildable_examples_build_via_cli():
                 path=bindir,
             )
         assert code == 0, (name, out, err)
-
-
-def test_check_routes_route_manifest_failure_to_usage():
-    parent = tempfile.mkdtemp(prefix="cli-check-213-")
-    manifest_path, bindir, adapter, lockfile = _write_check_project(
-        parent
-    )
-    with open(manifest_path, encoding="utf-8") as handle:
-        text = handle.read()
-    text = text.replace('entry = "xdp_entry"', 'entry = "xdp_bogus"')
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    code, _, err = run_cli(
-        [
-            "check", "--manifest", manifest_path,
-            "--lockfile", lockfile, "--adapter", adapter,
-        ],
-        path=bindir,
-    )
-    assert code == cli_module.EXIT_USAGE
-    assert "MBPF213" in err
 
 
 def test_check_routes_environment_failure_to_environment():
