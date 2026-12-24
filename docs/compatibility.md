@@ -98,9 +98,10 @@ suites) in both lanes on the same committed bits
 (`ci/run_vm_tests.py`, `tests/kernel/test_cleanup.py` for the
 lane-identity assertions); the portability suite runs as its
 own lane (next section), never in the matrix. The runner now
-registers 41 suites: the 28 release-matrix suites plus the 12
+registers 42 suites: the 28 release-matrix suites plus the 12
 `kernel-isa-*` qualification suites plus `kernel-percpu-hash`
-(`ci/run_vm_tests.py` `SUITES`,
+plus `kernel-corpus`, which compares programs with source-declared
+maps with C and is newer than release 1.0.3 (`ci/run_vm_tests.py` `SUITES`,
 `tests/unit/test_portability_locks.py::test_x86_matrix_shape_unchanged`).
 
 Five kernels form the gating scope: 6.6.0-060600-generic,

@@ -5525,15 +5525,15 @@ def test_consumption_sweep_covers_leased_suites():
     # every staged-input fixture must hand its staged bytes to
     # the guest through consume-then-restage before executing
     # (A1: the handoff helper, not the legacy scan).
-    # Structural guard for the round-5 #1 sweep: 29 mains,
-    # 30 fixture files (31 fixture functions: lifecycle stages
+    # Structural guard for the round-5 #1 sweep: 30 mains,
+    # 31 fixture files (32 fixture functions: lifecycle stages
     # both its guest closure and its preflight objects).
     import ast
 
     mains = [
         "tests/kernel/test_%s.py" % name
         for name in (
-            "array_maps", "cleanup", "core_layouts",
+            "array_maps", "cleanup", "core_layouts", "corpus",
             "generalized_arrays", "hash_maps", "joint_stack",
             "lru_maps", "map_roundtrip", "mojo_percpu", "mojo_xdp",
             "net_classifier", "packet_sdk", "parse_checksum_sdk",
@@ -5551,11 +5551,12 @@ def test_consumption_sweep_covers_leased_suites():
             "external", "hash", "reserve", "subprog", "uprobe"
         )
     ]
-    assert len(mains) == 29, len(mains)
+    assert len(mains) == 30, len(mains)
     fixtures = {
         "tests/kernel/test_array_maps.py": ("guest_run",),
         "tests/kernel/test_cleanup.py": ("fixture",),
         "tests/kernel/test_core_layouts.py": ("guest_run",),
+        "tests/kernel/test_corpus.py": ("guest_run",),
         "tests/kernel/test_generalized_arrays.py": ("guest_run",),
         "tests/kernel/test_hash_maps.py": ("guest_run",),
         "tests/kernel/test_isa_cpu_qual.py": ("guest_run",),
@@ -5586,8 +5587,8 @@ def test_consumption_sweep_covers_leased_suites():
         "tests/packaging/test_subprog_consumer.py": ("guest_run",),
         "tests/packaging/test_uprobe_consumer.py": ("guest_run",),
     }
-    assert len(fixtures) == 30, len(fixtures)
-    assert sum(len(funcs) for funcs in fixtures.values()) == 31, (
+    assert len(fixtures) == 31, len(fixtures)
+    assert sum(len(funcs) for funcs in fixtures.values()) == 32, (
         sum(len(funcs) for funcs in fixtures.values())
     )
     for relpath in mains:

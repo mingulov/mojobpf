@@ -6084,7 +6084,7 @@ def test_gating_scope_is_the_reviewed_one():
         "packaging-reserve-consumer packaging-subprog-consumer "
         "packaging-uprobe-consumer kernel-core-layouts kernel-hash "
         "kernel-ringbuf kernel-subprog kernel-uprobe kernel-cleanup "
-        "kernel-net kernel-lru"
+        "kernel-net kernel-corpus kernel-lru"
     ).split())
     names = {item[0] for item in runner.SUITES}
     assert runner.NON_GATING_SUITES <= names
@@ -6173,7 +6173,7 @@ def test_merge_refuses_an_incomplete_or_mixed_split_lane():
 
     for breakage, reason in (
         (drop_shard, "covers"),
-        (drop_suite, "covers 27 of 28"),
+        (drop_suite, "covers 28 of 29"),
         (repeat_suite, "covered more than once"),
         (other_qemu, "disagrees on 'runner'"),
         (other_tool_bytes, "disagrees on 'runner'"),
