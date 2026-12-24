@@ -211,11 +211,11 @@ Several of these codes do have a Mojo spelling there.
 | MBPF306 | Inline assembly that is not the SDK's |
 | MBPF309 | Constant or global data, such as a string or a lookup table |
 | MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
-| MBPF311 | A value used before it is set, or a constant shift by the width or more |
+| MBPF311 | A value used before it is set, a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
 | MBPF312 | A function that calls itself |
 | MBPF313 | A helper or map operation called with the wrong operands |
 | MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned |
-| MBPF321 | An instruction BPF does not have, such as signed division |
+| MBPF321 | An instruction BPF does not have, such as signed division, or a constant expression that may overflow |
 | MBPF322 | Atomic or volatile memory access |
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |

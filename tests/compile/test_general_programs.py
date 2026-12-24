@@ -599,6 +599,41 @@ return 2
     compare(path, model, ("out",))
 
 
+def quotient(a, b):
+    return a // b if b else 0
+
+
+@pytest.mark.parametrize("body,row", [
+    ("for i in range(4):\n    _ = out.update(UInt32(i), n / UInt64(i))",
+     lambda n: {i: quotient(n, i) for i in range(4)}),
+    ("for i in range(4):\n    var h = out.lookup(0)\n"
+     "    if h:\n        h[] = n / UInt64(3 - i)", lambda n: {0: 0}),
+    ("var m = UInt32(n)\nfor i in range(4):\n"
+     "    _ = out.update(UInt32(i), UInt64(m / UInt32(i)))",
+     lambda n: {i: quotient(n, i) for i in range(4)}),
+    ("var sum = UInt64(0)\nfor i in range(4):\n    sum += n / UInt64(i)\n"
+     "_ = out.update(0, sum)",
+     lambda n: {0: sum(quotient(n, i) for i in range(4))}),
+    ("for i in range(4):\n    _ = out.update(UInt32(i), n % UInt64(i))",
+     lambda n: {i: n % i if i else 0 for i in range(4)}),
+    ("_ = out.update(0, n / UInt64(0) + 1)", lambda n: {0: 1}),
+], ids=["counter", "reversed", "32-bit", "sum", "remainder", "literal"])
+def test_division_by_zero_is_defined(tmp_path, body, row):
+    # BPF defines x / 0 as 0. Mojo's own % and // return 0 as well.
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 4]',
+        "var n = packet_len(XdpCtx.from_ctx(ctx)) + 600\n" + body
+        + "\nreturn 2\n",
+    ))
+    assert backward_jumps(path) == 0
+
+    def model(state, packet):
+        state["out"] = row(len(packet) + 600)
+        return PASS
+
+    compare(path, model, ("out",))
+
+
 def test_local_array_on_the_stack(tmp_path):
     path = built(tmp_path, program(
         "from std.collections import Array\n"

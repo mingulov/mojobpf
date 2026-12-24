@@ -326,6 +326,9 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 * `update(key, value, flags=0)` and `delete(key)` return 0 or a
   negative kernel error code. All three update flags work. `delete`
   always fails on arrays.
+* `x / 0` on unsigned integers is 0, as in BPF
+  (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`),
+  and a shift uses the low bits of its count.
 * `value[] += 1` is not atomic. Use a per-CPU map when several CPUs
   count at once and the total must be exact.
 * Short loops with a constant number of rounds are unrolled, as clang
