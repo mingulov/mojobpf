@@ -229,6 +229,7 @@
   "src/mojobpf/inspect.py",
   "src/mojobpf/manifest.py",
   "src/mojobpf/models.py",
+  "src/mojobpf/refusal.py",
   "src/mojobpf/resources/adapter/adapter_service.py",
   "src/mojobpf/resources/adapter/admission.json",
   "src/mojobpf/resources/adapter/audit.py",
