@@ -9,8 +9,8 @@ directories, injected symlink/directory swaps, concurrent
 publishers, backup/replace-boundary failures), and sidecar
 qualification (object/input/run-plan binding with fail-closed
 schema and hash validation). Deterministic on any host: builds run
-through fixture tools resolved via ``search_paths``; only the audit
-and adapter siblings run for real (both need just Python). The
+through fixture tools resolved via ``search_paths``; only the
+adapter service runs for real (it needs just Python). The
 hardening tests need POSIX file locking and directory file
 descriptors (the project's Linux host scope).
 
@@ -24,7 +24,6 @@ import dataclasses
 import errno
 import fcntl
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -67,12 +66,6 @@ from test_inspect_btf import _valid_blob as _map_attr_blob  # noqa: E402
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
-AUDIT = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "audit.py"
-)
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
 )
 SCHEMA_DIR = os.path.join(REPO_ROOT, "schemas")
 
@@ -351,13 +344,6 @@ def _expect_error(func, code, stage):
         assert exc.diagnostic.stage == stage, exc.diagnostic
         return exc
     raise AssertionError("expected %s/%s, call succeeded" % (code, stage))
-
-
-def _load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 # The inspect-pinned map-attribute blob as a single-backslash
@@ -924,16 +910,7 @@ def test_kernel_recognized_set():
         assert recognized(declaration) is False, declaration
 
 
-def test_license_layer_agrees_with_audit_on_unknown_helper():
-    audit = _load_module("audit_unknown_helper_check", AUDIT)
-    line = "  %2 = call i64 inttoptr (i64 7 to ptr)(i64 0, ptr %0)\n"
-    try:
-        audit.audit_post(line, "classifier")
-    except audit.AuditError as exc:
-        assert exc.code == "MBPF306", exc
-        assert exc.stage == "adapter.audit", exc.stage
-    else:
-        raise AssertionError("expected the audit to reject helper 7")
+def test_license_layer_refuses_an_unknown_helper():
     _expect_error(
         lambda: inspect_module.requires_gpl(
             (7,), ("xdp",), (), "linux-bpfel-v3"
@@ -941,45 +918,6 @@ def test_license_layer_agrees_with_audit_on_unknown_helper():
         "MBPF706",
         "inspect.license",
     )
-
-
-def _ir_payload(block):
-    start = block.index('c"') + 2
-    chars = []
-    index = start
-    while block[index] != '"':
-        if block[index] == "\\":
-            chars.append(
-                chr(int(block[index + 1:index + 3], 16))
-            )
-            index += 3
-        else:
-            chars.append(block[index])
-            index += 1
-    return "".join(chars).encode("latin-1")
-
-
-def test_emitter_bytes_equal_validated_declaration():
-    adapter = _load_module("adapter_license_bytes_check", ADAPTER)
-    validated = inspect_module.validate_declaration_pair(APACHE, APACHE)
-    expected = validated.expected_license_bytes
-    assert expected == APACHE_BYTES
-    blocks = (
-        adapter.LICENSE_BLOCK,
-        adapter.MAP_LICENSE_BLOCK,
-        adapter.TRACEPOINT_MAP_LICENSE_BLOCK,
-        adapter.SOCKET_LICENSE_BLOCK,
-        adapter.TC_LICENSE_BLOCK,
-    )
-    for block in blocks:
-        payload = _ir_payload(block)
-        assert payload == expected, block[:60]
-        head, _, _ = block.partition(" ")
-        assert head.startswith("@_license"), head
-    for block in blocks:
-        found = re.search(r"\[(\d+) x i8\]", block)
-        assert found is not None, block[:60]
-        assert int(found.group(1)) == len(expected), block[:60]
 
 
 def test_no_link_step_passes_on_build_commands():
@@ -1652,7 +1590,7 @@ def _cache_inputs(**overrides):
         "profile_sha256": profile_digest(
             lookup_profile("linux-bpfel-v3")
         ),
-        "adapter": ("adapter_service.py abc", "audit.py def"),
+        "adapter": ("adapter_service.py abc", "admission.json def"),
         "tool_version": TOOL_VERSION,
         "sdk_version": SDK_VERSION,
     }

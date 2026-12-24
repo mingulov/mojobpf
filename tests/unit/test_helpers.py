@@ -4,8 +4,8 @@
 Pins the registry version and table (twelve profile helpers plus
 the GPL-only witness), the lookup behavior over hostile input,
 and the cross-layer agreement: the registry's admitted IDs equal
-the target profile's helper IDs and the audit's lowered callee
-IDs, while the witness is admitted nowhere.
+the target profile's helper IDs and the IDs that the lowerer
+knows, while the witness is admitted nowhere.
 
 Deterministic on any host: only the standard library plus pytest's
 plain function collection. The closing tests pin the one
@@ -20,7 +20,6 @@ repository root) or directly (``python3
 tests/unit/test_helpers.py``).
 """
 
-import importlib.util
 import os
 import re
 import sys
@@ -32,7 +31,6 @@ sys.path.insert(
     ),
 )
 
-from mojobpf import helpers as helpers_module  # noqa: E402
 from mojobpf.helpers import (  # noqa: E402
     HELPER_CAPABILITIES,
     HELPER_REGISTRY_VERSION,
@@ -51,9 +49,6 @@ from mojobpf.manifest import lookup_profile  # noqa: E402
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
-AUDIT_PATH = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "audit.py"
 )
 
 # The full pinned table: (helper ID, kernel symbol, GPL-only, profiles).
@@ -78,13 +73,6 @@ PINNED_RESERVE_IDS = (131, 132, 133)
 PINNED_UPROBE_IDS = (1, 2, 3, 5, 8, 14, 130)
 PINNED_NET_NEW_IDS = (9, 26)
 PINNED_NET_IDS = (1, 2, 3, 5, 8, 9, 14, 26, 130)
-
-
-def _load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_registry_version_pinned():
@@ -185,17 +173,17 @@ def test_registry_net_admission():
         assert entry.profiles == ("linux-bpfel-v3-net",), helper_id
 
 
-def test_registry_matches_audit_callees():
-    audit = _load_module("audit_registry_check", AUDIT_PATH)
-    lowered = set()
-    for _name, callee in sorted(audit.LOWERED_CALLEE.items()):
-        match = re.fullmatch(r"inttoptr \(i64 (\d+) to ptr\)", callee)
-        assert match is not None, callee
-        lowered.add(int(match.group(1)))
-    assert lowered == set(
-        PINNED_PROFILE_IDS + PINNED_RESERVE_IDS + PINNED_NET_NEW_IDS
-    ), lowered
-    assert 35 not in lowered, "the audit must still refuse the witness"
+def test_registry_matches_the_lowerer():
+    path = os.path.join(REPO_ROOT, "compiler", "lib", "General.cpp")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    enum = dict(re.findall(
+        r"(\w+) = (\d+)", text.split("enum HelperID", 1)[1].split("}")[0]
+    ))
+    rows = re.findall(r'^    \{"__mojobpf_\w+", (\w+), ', text, re.M)
+    assert sorted(int(enum.get(row, row)) for row in rows) == [
+        row[0] for row in PINNED_TABLE if row[3]
+    ]
 
 
 APACHE = "Apache-2.0 WITH LLVM-exception"

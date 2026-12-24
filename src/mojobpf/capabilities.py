@@ -179,11 +179,7 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
     # admits, plus the socket-filter and TC classifier pairs
     # (``("socket", "socket")`` and ``("tc", "classifier")``)
     # and the two skb helpers (IDs 9 and 26). No map kind,
-    # key/value width, or entry count beyond the base set. The
-    # socket and TC entries export the classifier shape and the
-    # skb shape (one skb helper call plus its key slot); every
-    # other shape stays pinned to its established entry (see
-    # the entry/family rule in audit.py).
+    # key/value width, or entry count beyond the base set.
     "linux-bpfel-v3-net": TargetProfile(
         profile_id="linux-bpfel-v3-net",
         byte_order="little",

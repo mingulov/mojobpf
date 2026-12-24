@@ -70,7 +70,7 @@ PINNED_GENERATED_DROPPED = (
 REQUIRED_SHIPPED = (
     "src/mojobpf/cli.py",
     "compiler/lib/General.cpp",
-    "src/mojobpf/resources/adapter/audit.py",
+    "src/mojobpf/resources/adapter/adapter_service.py",
     "MANIFEST.in",
 )
 

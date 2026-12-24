@@ -55,9 +55,6 @@ CLASSIFIER_SOURCE = os.path.join(
 )
 MAP_SOURCE = os.path.join(REPO_ROOT, "tests", "compile", "map_roundtrip.mojo")
 HASH_SOURCE = os.path.join(REPO_ROOT, "tests", "compile", "hash_rmw1.mojo")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 SERVICE = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
 )
@@ -793,7 +790,7 @@ def _require_tools():
     if not os.environ.get("MODULAR_HOME"):
         raise EnvironmentFailure("MODULAR_HOME is not set")
     for path in (
-        CLASSIFIER_SOURCE, MAP_SOURCE, HASH_SOURCE, ADAPTER, SERVICE,
+        CLASSIFIER_SOURCE, MAP_SOURCE, HASH_SOURCE, SERVICE,
         SDK_DIR,
     ):
         if not os.path.exists(path):

@@ -63,10 +63,6 @@ C_FIXTURE = os.path.join(
 )
 RECORD_PATH = os.path.join(REPO_ROOT, "tests", "elf", "abi_layouts.json")
 
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
-import audit  # noqa: E402
 
 EM_BPF = 247
 LICENSE_BYTES = b"Apache-2.0 WITH LLVM-exception\x00"
@@ -170,7 +166,7 @@ def body_lines(ir_text):
     lines = []
     in_body = False
     for raw in ir_text.splitlines():
-        line = audit.strip_comment(raw).strip()
+        line = raw.split(";", 1)[0].strip()
         if line.startswith("define "):
             in_body = True
             continue

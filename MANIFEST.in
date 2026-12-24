@@ -26,7 +26,6 @@ include ci/canonical-test-requirements.txt
 include toolchains.lock.json pixi.toml pixi.lock
 include quickstart/counter quickstart/counter.py quickstart/acceptance.py quickstart/pixi.toml quickstart/pixi.lock
 include tests/compile/probe.mojo tests/compile/map_roundtrip.mojo tests/compile/map_roundtrip_mutated.mojo
-include tests/ir/test_audit.py
 include tests/harness/packaging_source.py
 include tests/codegen_cost/cases.json tests/codegen_cost/collect.py
 include tests/packaging/sdist-members.json

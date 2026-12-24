@@ -159,13 +159,6 @@ def _make_inventory(workdir):
         b"# fixture adapter service\n",
     )
     _write(
-        os.path.join(adapter_dir, "audit.py"), b"# fixture audit\n"
-    )
-    _write(
-        os.path.join(adapter_dir, "mojo_ir_adapter.py"),
-        b"# fixture adapter\n",
-    )
-    _write(
         os.path.join(adapter_dir, "admission.json"),
         b'{"fixture": true}\n',
     )
@@ -343,9 +336,7 @@ def test_toolchains_generate_records_pins_and_report():
         assert lock["adapter"]["service_sha256"] == _sha256_file(
             os.path.join(fix["adapter_dir"], "adapter_service.py")
         )
-        assert set(lock["adapter"]["siblings"]) == {
-            "audit.py", "mojo_ir_adapter.py", "admission.json"
-        }
+        assert set(lock["adapter"]["siblings"]) == {"admission.json"}
         assert lock["adapter"]["siblings"]["admission.json"] == (
             _sha256_file(
                 os.path.join(fix["adapter_dir"], "admission.json")
@@ -890,7 +881,7 @@ def test_verify_release_checks_bound_bytes():
         shutil.rmtree(workdir, ignore_errors=True)
 
     def _wrong_adapter(document):
-        document["adapter"]["siblings"]["audit.py"] = "2" * 64
+        document["adapter"]["siblings"]["admission.json"] = "2" * 64
 
     workdir, copy_path = _mutated_lock_copy(RELEASE_LOCK, _wrong_adapter)
     try:

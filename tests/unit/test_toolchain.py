@@ -12,10 +12,10 @@ repository root) or directly (``python3 tests/unit/test_toolchain.py``).
 
 import contextlib
 import hashlib
-import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1022,11 +1022,7 @@ def test_adapter_modified_default_refused():
     staged = os.path.join(parent, "adapter")
     os.makedirs(staged)
     service_dir = os.path.dirname(default_adapter_path())
-    for name in (
-        "adapter_service.py",
-        "mojo_ir_adapter.py",
-        "audit.py",
-    ):
+    for name in ("adapter_service.py", "admission.json"):
         with open(os.path.join(service_dir, name), "rb") as handle:
             content = handle.read()
         with open(os.path.join(staged, name), "wb") as handle:
@@ -1080,7 +1076,7 @@ def test_adapter_modified_sibling_refused():
     )
     with open(REPO_LOCKFILE, encoding="utf-8") as handle:
         data = json.load(handle)
-    data["adapter"]["siblings"]["audit.py"] = "0" * 64
+    data["adapter"]["siblings"]["admission.json"] = "0" * 64
     with open(lock_path, "w", encoding="utf-8") as handle:
         json.dump(data, handle)
     diagnostics = []
@@ -1143,7 +1139,7 @@ def test_adapter_sibling_only_pins_refused():
     lockfile = write_lockfile(bindir, versions)
     with open(lockfile, encoding="utf-8") as handle:
         document = json.load(handle)
-    document["adapter"] = {"siblings": {"audit.py": "0" * 63 + "1"}}
+    document["adapter"] = {"siblings": {"admission.json": "0" * 63 + "1"}}
     with open(lockfile, "w", encoding="utf-8") as handle:
         json.dump(document, handle)
     diagnostics = []
@@ -1168,12 +1164,7 @@ def _measured_adapter_pins():
         "service_sha256": _sha(service),
         "siblings": {
             name: _sha(os.path.join(service_dir, name))
-            for name in (
-                "mojo_ir_adapter.py",
-                "audit.py",
-                "admission.json",
-                "target_proof_table.json",
-            )
+            for name in build_module.ADAPTER_SIBLING_FILES
         },
     }
 
@@ -1209,7 +1200,7 @@ def test_adapter_partial_sibling_pins_refused():
     with open(lockfile, encoding="utf-8") as handle:
         document = json.load(handle)
     _service, pins = _measured_adapter_pins()
-    pins["siblings"].pop("audit.py")
+    pins["siblings"].pop("admission.json")
     document["adapter"] = pins
     with open(lockfile, "w", encoding="utf-8") as handle:
         json.dump(document, handle)
@@ -1737,11 +1728,7 @@ def test_pinned_adapter_sibling_missing_refused():
     service_dir = os.path.dirname(default_adapter_path())
     with open(REPO_LOCKFILE, encoding="utf-8") as handle:
         pins = json.load(handle)["adapter"]
-    for name in ("adapter_service.py", "mojo_ir_adapter.py"):
-        with open(os.path.join(service_dir, name), "rb") as handle:
-            content = handle.read()
-        with open(os.path.join(staged, name), "wb") as handle:
-            handle.write(content)
+    shutil.copy(default_adapter_path(), staged)
 
     def _admit_staged():
         return execution_module.admit_script_data(
@@ -1750,7 +1737,7 @@ def test_pinned_adapter_sibling_missing_refused():
             script_path=os.path.join(staged, "adapter_service.py"),
             script_sha256=pins["service_sha256"],
             sibling_shas=dict(pins["siblings"]),
-            sibling_names=("mojo_ir_adapter.py", "audit.py"),
+            sibling_names=("admission.json",),
         )
 
     try:
@@ -1760,16 +1747,10 @@ def test_pinned_adapter_sibling_missing_refused():
     else:
         raise AssertionError("missing pinned sibling admitted")
     # Control: the complete staged tree admits.
-    with open(os.path.join(service_dir, "audit.py"), "rb") as handle:
-        audit = handle.read()
-    with open(os.path.join(staged, "audit.py"), "wb") as handle:
-        handle.write(audit)
+    shutil.copy(os.path.join(service_dir, "admission.json"), staged)
     admitted = _admit_staged()
     assert admitted is not None
-    assert sorted(item.name for item in admitted.modules) == [
-        "audit.py",
-        "mojo_ir_adapter.py",
-    ]
+    assert [item.name for item in admitted.modules] == ["admission.json"]
 
 
 def test_spawn_env_omits_injection_variables():
@@ -2257,24 +2238,6 @@ def test_spawned_environment_strips_injection_variables():
     assert not os.path.exists(marker), "shell startup file executed"
 
 
-def _host_contract_lines():
-    root = os.path.dirname(os.path.abspath(__file__))
-    root = os.path.dirname(os.path.dirname(root))
-    path = os.path.join(
-        root, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "mojo_ir_adapter_contract", path
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return (
-        module.HOST_DATALAYOUT,
-        module.HOST_TRIPLE,
-        module.HOST_ATTRS,
-    )
-
-
 def write_ir_mojo(bindir, body):
     """Replace bindir mojo with a stub emitting fixed IR to -o."""
     script = (
@@ -2291,14 +2254,14 @@ def write_ir_mojo(bindir, body):
 
 
 def _canary_body(datalayout=None, triple=None, attrs=None):
-    host_datalayout, host_triple, host_attrs = _host_contract_lines()
+    host = toolchain_module.PRODUCER_CONTRACT
     lines = [
-        datalayout if datalayout is not None else host_datalayout,
-        triple if triple is not None else host_triple,
+        datalayout if datalayout is not None else host["datalayout"],
+        triple if triple is not None else host["triple"],
         "define dso_local i32 @xdp_entry(ptr noundef %0) #0 {",
         "  ret i32 2",
         "}",
-        attrs if attrs is not None else host_attrs,
+        attrs if attrs is not None else host["attrs"],
     ]
     return "\n".join(lines) + "\n"
 
@@ -2418,7 +2381,7 @@ def _dialect_problem(**change):
 
 
 def test_program_output_in_the_qualified_dialect():
-    _datalayout, _triple, attrs = _host_contract_lines()
+    attrs = toolchain_module.PRODUCER_CONTRACT["attrs"]
     assert _dialect_problem() is None
     # A program can have several groups, and its own attributes in them.
     noinline = attrs.replace("#0 = { ", "#1 = { noinline ", 1)
@@ -2440,7 +2403,7 @@ def _program(group, attrs):
 
 
 def test_attributes_of_an_ordinary_program():
-    attrs = _host_contract_lines()[2]
+    attrs = toolchain_module.PRODUCER_CONTRACT["attrs"]
     noinline = attrs.replace("#0 = { ", "#1 = { noinline ", 1)
     both = attrs + "\n" + noinline
     # The attributes of LLVM's own functions say nothing about Mojo.
@@ -2451,7 +2414,7 @@ def test_attributes_of_an_ordinary_program():
 
 
 def test_attributes_that_the_contract_does_not_know():
-    attrs = _host_contract_lines()[2]
+    attrs = toolchain_module.PRODUCER_CONTRACT["attrs"]
     for change in (
         "attributes #0 = { nounwind }",
         attrs.replace(" }", ' "frame-pointer"="all" }'),

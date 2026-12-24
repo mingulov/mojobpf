@@ -42,10 +42,6 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
-import audit  # noqa: E402
 
 EM_BPF = 247
 ET_REL = 1
@@ -204,7 +200,7 @@ def body_lines(ir_text):
     lines = []
     in_body = False
     for raw in ir_text.splitlines():
-        line = audit.strip_comment(raw).strip()
+        line = raw.split(";", 1)[0].strip()
         if line.startswith("define "):
             in_body = True
             continue

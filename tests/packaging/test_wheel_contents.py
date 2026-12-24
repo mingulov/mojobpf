@@ -5,9 +5,8 @@ Builds the ``mojobpf`` wheel offline (``pip wheel --no-deps
 --no-build-isolation``, so no network fetch can smuggle in
 content) and pins its contract:
 
-* the payload is exactly the Python tool modules, the eight Mojo SDK sources, and the three
-  adapter scripts plus the admission descriptor and target
-  proof table (byte-identical
+* the payload is exactly the Python tool modules, the eight Mojo SDK sources, and the
+  adapter service with its admission descriptor (byte-identical
   to the tree), with the four contract schemas shipped as
   versioned wheel data files;
 * the console script, license texts, and metadata (name, version,
@@ -65,9 +64,6 @@ PINNED_PAYLOAD = (
     "mojobpf/refusal.py",
     "mojobpf/resources/adapter/adapter_service.py",
     "mojobpf/resources/adapter/admission.json",
-    "mojobpf/resources/adapter/audit.py",
-    "mojobpf/resources/adapter/mojo_ir_adapter.py",
-    "mojobpf/resources/adapter/target_proof_table.json",
     "mojobpf/resources/sdk/mojobpf/checksum.mojo",
     "mojobpf/resources/sdk/mojobpf/core.mojo",
     "mojobpf/resources/sdk/mojobpf/events.mojo",
@@ -303,9 +299,6 @@ def test_adapter_sync():
     assert sorted(dist_files) == [
         "mojobpf/resources/adapter/adapter_service.py",
         "mojobpf/resources/adapter/admission.json",
-        "mojobpf/resources/adapter/audit.py",
-        "mojobpf/resources/adapter/mojo_ir_adapter.py",
-        "mojobpf/resources/adapter/target_proof_table.json",
     ]
     for name, shipped in dist_files.items():
         with open(

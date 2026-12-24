@@ -231,7 +231,7 @@ def test_command_uses_only_installed_files():
     assert package.is_relative_to(Path(run["venv"]).resolve()), package
     # Damage one installed file at a time. If the project still builds,
     # the command reads that file from somewhere else.
-    for part in ("sdk/mojobpf/helpers.mojo", "adapter/mojo_ir_adapter.py"):
+    for part in ("sdk/mojobpf/helpers.mojo", "adapter/admission.json"):
         path = package / "resources" / part
         assert path.is_file(), "the wheel has no %s" % part
         good = path.read_bytes()

@@ -12,7 +12,7 @@ For each stable ``MBPF`` code the suite proves three things:
 * driver-path audit refusals (``MBPF3xx`` reached through
   ``build_project``) carry an accurate source ``file:line`` plus
   the offending source excerpt, mapped through verified line
-  tables; direct-audit IR probes keep their IR line locations.
+  tables.
 
 Trigger layers: manifest/toolchain/gate/license/evidence codes run
 against the library directly (no toolchain needed for those
@@ -20,11 +20,7 @@ cases); audit ``MBPF3xx`` codes with a genuine Mojo spelling plus
 the build-step codes (``MBPF106``/``MBPF216``/``MBPF218``) run
 through the genuine driver; object codes (``MBPF4xx``) run against
 synthetic ELF images shared with the artifact-contract suite.
-Six audit codes have no Mojo spelling (the frontend cannot emit
-their shapes, or only rejected flag combinations produce them):
-they pin the IR-level rendering with a one-line neighboring-valid
-IR mutant each. ``MBPF301`` is an adapter-internal consistency
-check (never a program finding) and pins its direct-call form.
+Codes that no Mojo program reaches are tested in ``compiler/tests/``.
 
 Requires the working Mojo compiler and LLVM ``llc`` on PATH for
 the driver cases. A missing tool is reported as an environment
@@ -51,12 +47,8 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-import audit
 from mojobpf import cli as cli_module  # noqa: E402
 from mojobpf import evidence as evidence_module  # noqa: E402
 from mojobpf import inspect as inspect_module  # noqa: E402
@@ -82,9 +74,6 @@ SERVICE = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
 )
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
-FIXTURE_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "unsupported"
-)
 SUBSET_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "subset"
 )
@@ -96,40 +85,14 @@ CONTRACT_PATH = os.path.join(
 CLASSIFIER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "xdp_pass", "xdp_pass.mojo"
 )
-MAP_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "map_roundtrip.mojo"
-)
-MUTATED_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "map_roundtrip_mutated.mojo"
-)
-COMBINED_SOURCE = os.path.join(
-    REPO_ROOT, "examples", "packet_counter", "packet_counter.mojo"
-)
 BAD_SOURCE = os.path.join(REPO_ROOT, "tests", "compile", "probe_bad.mojo")
 DEEP_STACK_SOURCE = os.path.join(
     SUBSET_DIR, "subset_deep_stack.mojo"
 )
 BAD_HELPER_SOURCE = os.path.join(SUBSET_DIR, "subset_bad_helper.mojo")
-ESCAPE_SOURCE = os.path.join(SUBSET_DIR, "subset_escape_value.mojo")
 GETNEXT_SOURCE = os.path.join(
     COMPILE_DIR, "maps_getnext_attempt.mojo"
 )
-CONTENT_SOURCE = os.path.join(
-    COMPILE_DIR, "counter_content_attempt.mojo"
-)
-TRACEPOINT_SOURCE = os.path.join(
-    REPO_ROOT, "examples", "tracepoint_counter", "counter.mojo"
-)
-TRACEPOINT_CTX_SOURCE = os.path.join(
-    COMPILE_DIR, "tracepoint_ctx_attempt.mojo"
-)
-UPROBE_SOURCE = os.path.join(
-    REPO_ROOT, "examples", "uprobe_counter", "counter.mojo"
-)
-UPROBE_REG_SOURCE = os.path.join(
-    COMPILE_DIR, "uprobe_reg_attempt.mojo"
-)
-
 APACHE = "Apache-2.0 WITH LLVM-exception"
 
 MANIFEST_TEMPLATE = """\
@@ -154,28 +117,6 @@ program_type = "xdp"
 section = "xdp"
 {maps}"""
 
-TRACEPOINT_MANIFEST_TEMPLATE = """\
-schema_version = 1
-
-[project]
-name = "{project}"
-
-[target]
-profile = "linux-bpfel-v3"
-core = false
-
-[artifact]
-name = "{artifact}"
-source_license = "Apache-2.0 WITH LLVM-exception"
-kernel_license = "Apache-2.0 WITH LLVM-exception"
-
-[[programs]]
-source = "{source}"
-entry = "trace_entry"
-program_type = "tracepoint"
-section = "tracepoint/syscalls/sys_enter_getpid"
-{maps}"""
-
 MAPS_BLOCK_TEMPLATE = """\
 [[maps]]
 name = "mojobpf_map0"
@@ -184,29 +125,6 @@ key_type = "u32"
 value_type = "u64"
 max_entries = {max_entries}
 """
-
-UPROBE_MANIFEST_TEMPLATE = """\
-schema_version = 1
-
-[project]
-name = "{project}"
-
-[target]
-profile = "linux-bpfel-v3-uprobe"
-core = false
-
-[artifact]
-name = "{artifact}"
-source_license = "Apache-2.0 WITH LLVM-exception"
-kernel_license = "Apache-2.0 WITH LLVM-exception"
-
-[[programs]]
-source = "{source}"
-entry = "uprobe_entry"
-program_type = "uprobe"
-section = "uprobe"
-{maps}"""
-
 
 class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
@@ -217,11 +135,8 @@ def check_tools():
         if shutil.which(tool) is None:
             raise EnvironmentFailure("%s not found on PATH" % tool)
     for path in (
-        CLASSIFIER_SOURCE, MAP_SOURCE, MUTATED_SOURCE,
-        COMBINED_SOURCE, BAD_SOURCE, DEEP_STACK_SOURCE,
-        BAD_HELPER_SOURCE, ESCAPE_SOURCE, GETNEXT_SOURCE,
-        CONTENT_SOURCE, TRACEPOINT_SOURCE,
-        TRACEPOINT_CTX_SOURCE, UPROBE_SOURCE, UPROBE_REG_SOURCE,
+        CLASSIFIER_SOURCE, BAD_SOURCE, DEEP_STACK_SOURCE,
+        BAD_HELPER_SOURCE, GETNEXT_SOURCE,
         SERVICE, LOCKFILE, CONTRACT_PATH,
     ):
         if not os.path.isfile(path):
@@ -301,22 +216,6 @@ def tool_extra():
     )
 
 
-def assert_audit_rendered(exc, expected):
-    """Assert exact rendering of a direct audit rejection."""
-    assert re.match(r"^MBPF3[0-9]{2}$", exc.code)
-    assert exc.stage == "adapter.audit"
-    assert exc.severity == "error"
-    assert exc.explanation
-    observed = audit_rendered(exc)
-    if os.environ.get("MOJOBPF_CATALOG_DUMP"):
-        print("DUMP %s: %r" % (exc.code, observed))
-        return
-    assert observed == expected, (
-        "rendering mismatch:\n  observed: %r\n  expected: %r"
-        % (observed, expected)
-    )
-
-
 def stage_project(source_text, filename, manifest_text):
     """Stage inline sources plus a manifest; return (root, paths)."""
     root = tempfile.mkdtemp(prefix="diag-catalog-")
@@ -360,30 +259,6 @@ def xdp_manifest(filename, entry, artifact, max_entries=None):
     )
 
 
-def tracepoint_manifest(filename, artifact, max_entries=2):
-    maps = MAPS_BLOCK_TEMPLATE.format(
-        map_type="array", max_entries=max_entries
-    )
-    return TRACEPOINT_MANIFEST_TEMPLATE.format(
-        project="tracepoint-proj",
-        artifact=artifact,
-        source=filename,
-        maps=maps,
-    )
-
-
-def uprobe_manifest(filename, artifact, max_entries=2):
-    maps = MAPS_BLOCK_TEMPLATE.format(
-        map_type="array", max_entries=max_entries
-    )
-    return UPROBE_MANIFEST_TEMPLATE.format(
-        project="uprobe-proj",
-        artifact=artifact,
-        source=filename,
-        maps=maps,
-    )
-
-
 def build(manifest_path, out_dir):
     return build_project(
         BuildRequest(
@@ -413,41 +288,6 @@ def assert_no_diagnose_record(result):
     assert "build.diagnose" not in [
         record.stage for record in result.commands
     ], "valid builds never run the diagnose re-emit"
-
-
-def assert_audit_rejected(text, code):
-    try:
-        audit.validate(text)
-    except audit.AuditError as exc:
-        assert exc.code == code, (
-            "expected code %s, got %s (%s)" % (code, exc.code, exc)
-        )
-        assert exc.stage == "adapter.audit", exc.stage
-        return exc
-    raise AssertionError(
-        "audit accepted input it must reject with %s" % code
-    )
-
-
-def read_fixture(name):
-    path = os.path.join(FIXTURE_DIR, name)
-    if not os.path.isfile(path):
-        raise EnvironmentFailure("missing fixture: %s" % path)
-    with open(path, "r", encoding="utf-8") as handle:
-        return handle.read()
-
-
-def audit_rendered(exc):
-    """CLI-style rendering of a direct audit rejection."""
-    parts = [
-        "%s (%s/%s): %s"
-        % (exc.code, exc.stage, exc.severity, exc.explanation)
-    ]
-    if exc.location:
-        parts.append("location: %s" % exc.location)
-    if exc.remedy:
-        parts.append("remedy: %s" % exc.remedy)
-    return "; ".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -1016,132 +856,6 @@ def test_gate_212_malformed_adapter_response():
 
 
 # ---------------------------------------------------------------------------
-# Audit codes without a Mojo spelling (IR-level rendering + IR neighbor).
-# ---------------------------------------------------------------------------
-
-IR_NEIGHBORS = {
-    # Fixture -> (expected code, offending line, neighboring line,
-    # expected neighbor mode). Each neighbor differs from its
-    # trigger by the minimum that removes the prohibited shape.
-    "unwind_invoke.ll": (
-        "MBPF304",
-        "  invoke void @f() to label %ok unwind label %fail\n"
-        "ok:\n  ret i32 2\nfail:\n  ret i32 1",
-        "  br label %ok\nok:\n  ret i32 2",
-        "classifier",
-    ),
-    "static_alloca.ll": (
-        "MBPF310",
-        "  %3 = alloca i32, align 4\n",
-        "",
-        "classifier",
-    ),
-    "ptrtoint_op.ll": (
-        "MBPF311",
-        "  %3 = ptrtoint ptr %0 to i64",
-        "  %3 = add i64 %1, 0",
-        "classifier",
-    ),
-    "pseudo_decl_attrs.ll": (
-        "MBPF313",
-        "declare i64 @__mojobpf_lookup_v1(i64, ptr) nounwind #0",
-        "declare i64 @__mojobpf_lookup_v1(i64, ptr) #0",
-        "map",
-    ),
-    "undefined_ssa_use.ll": (
-        "MBPF315",
-        "%a = add i64 %99, 1",
-        "%a = add i64 %1, 1",
-        "classifier",
-    ),
-    "ptr_store_map_mem.ll": (
-        "MBPF316",
-        "18:\n  store i64 %4, ptr %9, align 8\n  br label %15",
-        "18:\n  store i64 %11, ptr %9, align 8\n  br label %15",
-        "map",
-    ),
-}
-
-
-EXPECTED_IR_RENDERINGS = {
-    'MBPF304': (
-            'MBPF304 (adapter.audit/error): unwinding, TLS, constructor, '
-            "or intrinsic machinery 'invoke' is not in the audited "
-            "subset: 'invoke void @f() to label %ok unwind label %fail'; "
-            'location: line 12; remedy: remove runtime, allocator, '
-            'unwinding, TLS, constructor, and intrinsic use from the '
-            'reachable graph'
-        ),
-    'MBPF310': (
-            "MBPF310 (adapter.audit/error): stack allocation 'alloca' is "
-            "not in the audited subset: '%3 = alloca i32, align 4'; "
-            'location: line 12; remedy: keep no LLVM-managed frame '
-            'objects; use the audited slot shapes for key and value '
-            'storage'
-        ),
-    'MBPF311': (
-            'MBPF311 (adapter.audit/error): poison/undef, address space, '
-            "or pointer/integer erasure 'ptrtoint' is not in the audited "
-            "subset: '%3 = ptrtoint ptr %0 to i64'; location: line 13; "
-            'remedy: initialize every value and keep pointers typed; '
-            'only the adapter introduces the lowered helper callee form'
-        ),
-    'MBPF313': (
-            'MBPF313 (adapter.audit/error): reserved helper declaration '
-            "deviates from its exact admitted signature: 'declare i64 "
-            "@__mojobpf_lookup_v1(i64, ptr) nounwind #0'; location: line "
-            '30; remedy: use the SDK helper wrappers unchanged'
-        ),
-    'MBPF315': (
-            'MBPF315 (adapter.audit/error): SSA value %99 is used at '
-            'line 14 but never defined; location: line 14; remedy: '
-            'define every used value exactly once'
-        ),
-    'MBPF316': (
-            'MBPF316 (adapter.audit/error): lookup-derived value %4 '
-            'stored into map memory would persist a kernel address: '
-            "'store i64 %4, ptr %9, align 8'; location: line 31; remedy: "
-            'store only loaded values and computed scalars; never store '
-            'a lookup result, a value derived from one, or a pointer'
-        ),
-}
-
-
-def test_audit_ir_codes_exact_with_neighbors():
-    for name in sorted(IR_NEIGHBORS):
-        code, old, new, mode = IR_NEIGHBORS[name]
-        text = read_fixture(name)
-        exc = assert_audit_rejected(text, code)
-        assert_audit_rendered(exc, EXPECTED_IR_RENDERINGS[code])
-        assert text.count(old) == 1, (name, old)
-        neighbor = text.replace(old, new)
-        observed = audit.validate(neighbor)
-        assert observed == mode, (
-            "%s neighbor validated as %s, expected %s"
-            % (name, observed, mode)
-        )
-        print("PASS %s exact + neighbor validates" % code)
-
-
-def test_audit_301_fallback_direct():
-    try:
-        audit.check_graph_preserved(["a"], ["b"], {})
-    except audit.AuditError as exc:
-        assert exc.code == "MBPF301", exc.code
-        assert exc.stage == "adapter.audit"
-        assert exc.location is None
-        assert_audit_rendered(exc, (
-            'MBPF301 (adapter.audit/error): lowering altered body line 1 '
-            "beyond the admitted callee edit: 'a' -> 'b'; remedy: report "
-            'this adapter failure as a bug'
-        ))
-    else:
-        raise AssertionError("expected MBPF301 for altered bodies")
-    assert audit.check_graph_preserved(["a"], ["a"], {}) is None
-    print("PASS MBPF301 exact + neighbor preserves")
-
-
-# ---------------------------------------------------------------------------
 # Audit codes with a Mojo spelling (driver file:line + excerpt rendering).
 # ---------------------------------------------------------------------------
 
@@ -1190,22 +904,6 @@ DIAG_FLOAT_NEIGHBOR = DIAG_FLOAT_TRIGGER.replace(
     "var x = Float32(Int(eth_last)) + Float32(0.5)",
     "var x = Int(eth_last) + 1",
 ).replace("if x > Float32(1.0):", "if x > 1:")
-
-DIAG_EXCEPT_TRIGGER = (
-    DIAG_SPDX
-    + DIAG_PKT_IMPORT
-    + DIAG_SIG
-    + DIAG_GUARD
-    + '    try:\n        if eth_last == 0:\n            raise Error("boom")\n'
-    "    except:\n"
-    "        return Int32(XDP_DROP)\n"
-    "    return Int32(XDP_PASS)\n"
-)
-DIAG_EXCEPT_NEIGHBOR = DIAG_EXCEPT_TRIGGER.replace(
-    '    try:\n        if eth_last == 0:\n            raise Error("boom")\n'
-    "    except:\n        return Int32(XDP_DROP)",
-    "    if eth_last == 0:\n        return Int32(XDP_DROP)",
-)
 
 DIAG_SELF_TRIGGER = (
     DIAG_SPDX
@@ -1297,20 +995,6 @@ def driver_neighbor_inline(source_text, filename, manifest_text):
     """Build inline Mojo expecting success; return the result."""
     _root, manifest_path, out_dir = stage_project(
         source_text, filename, manifest_text
-    )
-    result = build(manifest_path, out_dir)
-    assert result.success is True, result.diagnostics
-    assert [item.role for item in result.artifacts] == [
-        "object", "evidence",
-    ]
-    assert_no_diagnose_record(result)
-    return result
-
-
-def driver_neighbor_file(source, manifest_text):
-    """Build a tree source expecting success; return the result."""
-    _root, manifest_path, out_dir = copy_project(
-        source, manifest_text
     )
     result = build(manifest_path, out_dir)
     assert result.success is True, result.diagnostics
