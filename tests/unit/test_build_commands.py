@@ -2732,14 +2732,18 @@ def test_producer_contract_matches_adapter_and_frontend():
     )
 
 
-def write_ir_mojo_local(bindir, body, program_exit=0):
+def write_ir_mojo_local(
+    bindir, body, program_exit=0, error="", probe=None, hang=False
+):
     """Mojo stub emitting fixed IR to -o (local copy: cross-test
     imports are collection-order fragile, so each suite owns its).
-    It lists the sources it compiled in ``compiled.txt`` and exits
-    with ``program_exit`` for all but the fixed dialect probe."""
+    It lists the sources it compiled in ``compiled.txt``. For all but
+    the fixed dialect probe it prints ``error`` and exits with
+    ``program_exit``, or waits for its end if ``hang`` is set. The
+    probe gets ``probe`` instead of ``body``."""
     script = (
         "#!" + sys.executable + "\n"
-        "import os, sys\n"
+        "import os, sys, time\n"
         "if sys.argv[1:] == ['--version']:\n"
         "    print('Mojo 9.9.9 (fixture)')\n"
         "    sys.exit(0)\n"
@@ -2747,12 +2751,18 @@ def write_ir_mojo_local(bindir, body, program_exit=0):
         "with open(" + repr(os.path.join(bindir, "compiled.txt"))
         + ", 'a', encoding='utf-8') as handle:\n"
         "    handle.write(source + '\\n')\n"
-        "if source != 'dialect_probe.mojo' and " + repr(program_exit) + ":\n"
-        "    print('main.mojo:1:1: error: fixture', file=sys.stderr)\n"
-        "    sys.exit(" + repr(program_exit) + ")\n"
+        "body = " + repr(body) + "\n"
+        "if source != 'dialect_probe.mojo':\n"
+        "    time.sleep(" + ("60" if hang else "0") + ")\n"
+        "    if " + repr(error) + ":\n"
+        "        print(" + repr(error) + ", file=sys.stderr)\n"
+        "    if " + repr(program_exit) + ":\n"
+        "        sys.exit(" + repr(program_exit) + ")\n"
+        "else:\n"
+        "    body = " + repr(body if probe is None else probe) + "\n"
         "out = sys.argv[sys.argv.index('-o') + 1]\n"
         "with open(out, 'w', encoding='utf-8') as handle:\n"
-        "    handle.write(" + repr(body) + ")\n"
+        "    handle.write(body)\n"
     )
     path = os.path.join(bindir, "mojo")
     with open(path, "w", encoding="utf-8") as handle:
@@ -2760,8 +2770,13 @@ def write_ir_mojo_local(bindir, body, program_exit=0):
     os.chmod(path, 0o755)
 
 
-def _dialect_build(datalayout=None, program_exit=0):
+def _dialect_build(
+    datalayout=None, program_exit=0, error="", attrs=None, probe_attrs=None,
+    programs=(("src/main.mojo", "xdp_entry"),), hang=False,
+):
     """Build with a stub frontend; return the result and its compiles."""
+    if program_exit:
+        error = "main.mojo:1:1: error: fixture"
     parent = tempfile.mkdtemp(prefix="dialect-build-")
     bindir = write_tool_bindir(parent)
     sibling = load_module("mojo_ir_adapter_drift", SIBLING)
@@ -2772,13 +2787,14 @@ def _dialect_build(datalayout=None, program_exit=0):
             "define dso_local i32 @xdp_entry(ptr noundef %0) #0 {",
             "  ret i32 2",
             "}",
-            sibling.HOST_ATTRS,
+            attrs or sibling.HOST_ATTRS,
         ]
     ) + "\n"
-    write_ir_mojo_local(bindir, body, program_exit)
+    probe = body.replace(attrs, probe_attrs) if probe_attrs else None
+    write_ir_mojo_local(bindir, body, program_exit, error, probe, hang)
     adapter = os.path.join(parent, "adapter-ok.py")
     write_executable(adapter, ADAPTER_OK_FIXTURE)
-    manifest_path, out_dir = write_project(parent)
+    manifest_path, out_dir = write_project(parent, programs=programs)
     result = build_project(
         BuildRequest(
             manifest_path=manifest_path,
@@ -2786,9 +2802,12 @@ def _dialect_build(datalayout=None, program_exit=0):
             adapter_path=adapter,
             search_paths=(bindir,),
             lockfile_path=write_lockfile(parent, bindir),
+            **({"timeout_s": 2} if hang else {}),
         )
     )
-    with open(os.path.join(bindir, "compiled.txt"), encoding="utf-8") as handle:
+    compiled = os.path.join(bindir, "compiled.txt")
+    assert os.path.exists(compiled), result.diagnostics
+    with open(compiled, encoding="utf-8") as handle:
         return result, handle.read().split()
 
 
@@ -2822,6 +2841,76 @@ def test_failed_compile_with_a_drifted_frontend_names_the_drift():
     assert any(item.stage == "build.frontend" for item in errors[1:]), errors
     assert cli_module._build_exit_code(result) == 3
     assert compiled == ["main.mojo", "dialect_probe.mojo"]
+
+
+def test_errors_with_exit_zero_and_a_drifted_frontend_name_the_drift():
+    result, compiled = _dialect_build(
+        datalayout='target datalayout = "e-m:e"',
+        error="main.mojo:1:1: error: fixture",
+    )
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert errors[0].code == "MBPF102", errors
+    assert cli_module._build_exit_code(result) == 3
+    assert compiled == ["main.mojo", "dialect_probe.mojo"]
+
+
+def test_added_function_attributes_fail_as_environment():
+    """They would otherwise reach a lowering that ignores them, or one
+    that blames the program."""
+    added = 'attributes #0 = { nounwind "frame-pointer"="all" }'
+    result, compiled = _dialect_build(attrs=added)
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert [item.code for item in errors] == ["MBPF102"], errors
+    assert "frame-pointer" in errors[0].explanation, errors
+    assert cli_module._build_exit_code(result) == 3
+    assert compiled == ["main.mojo", "dialect_probe.mojo"]
+    assert not _adapter_ran_local(result)
+
+
+def test_attributes_of_the_program_itself_are_not_drift():
+    sibling = load_module("mojo_ir_adapter_own_attrs", SIBLING)
+    result, compiled = _dialect_build(
+        attrs="attributes #0 = { cold }", probe_attrs=sibling.HOST_ATTRS
+    )
+    assert result.success, result.diagnostics
+    assert compiled == ["main.mojo", "dialect_probe.mojo"]
+
+
+def test_the_fixed_probe_runs_once_for_several_programs(monkeypatch):
+    monkeypatch.setattr(
+        build_module, "_fixed_program_problem", lambda *_program: None
+    )
+    sibling = load_module("mojo_ir_adapter_two_programs", SIBLING)
+    result, compiled = _dialect_build(
+        attrs="attributes #0 = { cold }", probe_attrs=sibling.HOST_ATTRS,
+        programs=(("src/a.mojo", "xdp_entry"), ("src/b.mojo", "xdp_other")),
+    )
+    assert result.success, result.diagnostics
+    assert compiled == ["a.mojo", "dialect_probe.mojo", "b.mojo"]
+
+
+def test_a_compile_that_hangs_is_not_followed_by_the_probe():
+    result, compiled = _dialect_build(
+        datalayout='target datalayout = "e-m:e"', hang=True
+    )
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert ["timed out" in item.explanation for item in errors] == [True]
+    assert compiled == ["main.mojo"]
+
+
+def test_drift_is_reported_before_a_problem_with_the_manifest(monkeypatch):
+    refused = build_module._frontend_rules_outcome
+
+    def with_problem(manifest, index, raw_path):
+        text, _problem = refused(manifest, index, raw_path)
+        return text, build_module._step_failure(
+            "manifest", "a manifest problem", "mojobpf.toml", "fix it"
+        )
+
+    monkeypatch.setattr(build_module, "_frontend_rules_outcome", with_problem)
+    result, _compiled = _dialect_build(datalayout='target datalayout = "e-m:e"')
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert [item.code for item in errors] == ["MBPF102"], errors
 
 
 def test_failed_compile_with_the_right_frontend_reports_only_the_failure():

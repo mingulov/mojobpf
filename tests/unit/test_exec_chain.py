@@ -896,6 +896,17 @@ def test_console_root_clean_admits():
         ), admitted
 
 
+def test_a_captured_chain_of_another_file_is_not_used():
+    with tempfile.TemporaryDirectory(prefix="exec-chain-other-") as parent:
+        request, pins = _startup_console_admission(parent, {})
+        expected = execution_module.admit_execution(request, pins)
+        other = execution_module.capture_chain(os.path.realpath("/bin/true"))
+        admitted = execution_module.admit_execution(
+            request, pins, captured=other
+        )
+        assert admitted == expected
+
+
 def test_spawn_rescan_refuses_startup_planted_after_admission():
     # A startup file planted on an admitted root after admission
     # refuses at spawn time: the run records spawn failure and

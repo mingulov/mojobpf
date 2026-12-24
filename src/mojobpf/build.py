@@ -157,6 +157,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -274,6 +275,7 @@ from .toolchain import (
     check_frontend_dialect,
     check_toolchain_distribution,
     frontend_dialect_problem,
+    has_unfamiliar_attributes,
     load_toolchain_document,
 )
 
@@ -2655,6 +2657,14 @@ def _build_stages(
         seal.versions["llc"],
         request.lockfile_path or "",
     )
+
+    @functools.cache
+    def probed_drift() -> Diagnostic | None:
+        """What the fixed probe says about this Mojo; it runs once."""
+        return check_frontend_dialect(
+            tool_executions["mojo"], *dialect_facts
+        )[1]
+
     staged: list[tuple[str, str]] = []
     routes: list[str] = []
     used_maps: set[str] = set()
@@ -2708,12 +2718,10 @@ def _build_stages(
             saw_marker,
         )
         if failure is not None:
-            if record.exit_code:
+            if record.status not in (STATUS_TIMEOUT, STATUS_SPAWN_FAILED):
                 # An unsupported Mojo mostly fails in the SDK, with
                 # errors that do not say why.
-                _verdict, drift = check_frontend_dialect(
-                    tool_executions["mojo"], *dialect_facts
-                )
+                drift = probed_drift()
                 if drift is not None:
                     diagnostics.append(drift)
             diagnostics.append(_display_failure(failure, snapshot))
@@ -2726,9 +2734,10 @@ def _build_stages(
             manifest, index, raw_path
         )
         if source_ir is not None:
-            problem = (
-                frontend_dialect_problem(source_ir, *dialect_facts) or problem
-            )
+            drift = frontend_dialect_problem(source_ir, *dialect_facts)
+            if drift is None and has_unfamiliar_attributes(source_ir):
+                drift = probed_drift()
+            problem = drift or problem
         if problem is not None:
             diagnostics.append(problem)
             kept = _finish_workdir(request, workdir)
