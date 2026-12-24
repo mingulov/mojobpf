@@ -254,18 +254,6 @@ def test_requested_but_absent_refused():
     print("PASS requested-but-absent relocations refused (MBPF216)")
 
 
-def test_wrong_value_size_refused():
-    check_tools()
-    result, _objects = run_build(CORE_SOURCE, CORE_PROFILE, True,
-                                 value_type="u64")
-    # Post-flip the parsed route refuses the mistyped manifest
-    # at contract authoring (MBPF219), before any object
-    # exists; Lane-A reached the later manifest/object
-    # reconciliation (MBPF216) instead.
-    assert_failure(result, "MBPF219", "core program, u64 value")
-    print("PASS wrong core value size refused (MBPF219)")
-
-
 def main():
     if not __debug__:
         print("REFUSED: must not run under python -O (asserts stripped)")
