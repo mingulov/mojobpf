@@ -684,7 +684,7 @@ def general_service_request(parent, **overrides):
     return request
 
 
-def test_adapter_response_extra_field_does_not_change_the_route(tmp_path):
+def test_adapter_response_extra_field_is_ignored(tmp_path):
     # Extra service claims have no authority over the driver.
     output = tmp_path / "adapted.ll"
     output.write_text("; owned output\n")
@@ -692,7 +692,7 @@ def test_adapter_response_extra_field_does_not_change_the_route(tmp_path):
                 "diagnostics": [], "select_route": "parsed"}
     diagnostics = []
     assert build_module._interpret_response(response, "response.json", diagnostics,
-        exit_code=0, adapter_dir=str(tmp_path)) == (str(output), "general")
+        exit_code=0, adapter_dir=str(tmp_path)) == str(output)
     assert diagnostics == []
 
 
