@@ -326,9 +326,12 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 * `update(key, value, flags=0)` and `delete(key)` return 0 or a
   negative kernel error code. All three update flags work. `delete`
   always fails on arrays.
-* `x / 0` on unsigned integers is 0, as in BPF
+* Check the divisor before you use `/`, and keep shift counts below the
+  width. Mojo does not say what `/` by zero gives; for two constants the
+  program does not compile. `//` and `%` give 0. A division by zero that
+  is still there when the program runs gives 0, as BPF defines it
   (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`),
-  and a shift uses the low bits of its count.
+  but do not rely on it.
 * `value[] += 1` is not atomic. Use a per-CPU map when several CPUs
   count at once and the total must be exact.
 * Many short loops with a constant number of rounds are unrolled, but not

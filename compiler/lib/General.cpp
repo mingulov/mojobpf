@@ -11,6 +11,10 @@
 //                      for all operands, and drops all promises about values
 //   clearStack         gives every byte of every local variable the value zero
 //
+// freezeResults is a second line of defense: should an undefined value still
+// arise, it is written or returned as some number and cannot make the write
+// disappear, which would leave old stack bytes in its place.
+//
 // One thing stays the author's: a load or store through a pointer must stay
 // inside the variable, packet or map value that the pointer belongs to.
 //
@@ -40,7 +44,6 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/FormatVariadic.h"
-#include "llvm/Support/KnownBits.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Triple.h"
@@ -576,9 +579,7 @@ private:
   uint8_t binary(const BinaryOperator &I) const {
     uint8_t A = of(I.getOperand(0)), B = of(I.getOperand(1));
     auto *C = dyn_cast<ConstantInt>(I.getOperand(1));
-    auto *Disjoint = dyn_cast<PossiblyDisjointInst>(&I);
-    if (I.getOpcode() == Instruction::Add || (Disjoint && Disjoint->isDisjoint()))
-      return combine(A, B, sum);
+    if (I.getOpcode() == Instruction::Add) return combine(A, B, sum);
     if (I.getOpcode() == Instruction::Sub)
       return combine(A, B, [](uint8_t X, uint8_t Y) { return sum(X, negate(Y)); });
     if (I.getOpcode() == Instruction::Xor && C && C->isMinusOne()) // -X - 1
@@ -1067,9 +1068,14 @@ private:
       F.eraseFromParent();
     }
     for (Function *F : functions()) {
+      freezeResults(*F);
       clearStack(*F, Locals[F]);
       unrollLoops(*F);
       if (!Locals[F].empty()) removeDeadStores(*F);
+      // The backend would pick what an old register holds.
+      for (Instruction &I : make_early_inc_range(instructions(*F)))
+        if (isa<FreezeInst>(I) && isa<UndefValue>(I.getOperand(0)))
+          I.replaceAllUsesWith(Constant::getNullValue(I.getType()));
       putLoopHeadsFirst(*F);
     }
     if (!Maps.empty()) {
@@ -1113,19 +1119,16 @@ private:
 
   // Give every operation that the checks admit a result for all operands, and
   // the one that BPF gives. The optimizations after this may then use all that
-  // LLVM knows. Constant shift counts have been checked.
+  // LLVM knows. Until all operations are defined it must not be asked: it takes
+  // x / y as proof that y is not zero. So nothing here depends on what a value
+  // may be, only on constants and on which instruction made an operand.
   void defineOperations() {
     for (Function *F : functions()) {
       F->setAttributes(withoutPromises(F->getAttributes(), F->arg_size(), false));
       for (Instruction &I : make_early_inc_range(instructions(*F))) dropPromises(I);
     }
-    // What is known about an operand no longer rests on a promise.
     for (Function *F : functions())
-      for (Instruction &I : make_early_inc_range(instructions(*F))) {
-        if (I.isShift()) defineShift(I);
-        if (I.getOpcode() == Instruction::UDiv || I.getOpcode() == Instruction::URem)
-          defineDivision(I);
-      }
+      for (Instruction &I : make_early_inc_range(instructions(*F))) defineOperation(I);
   }
 
   // Remove what only promises something about a value or the program: flags
@@ -1140,6 +1143,12 @@ private:
     if (auto *Call = dyn_cast<CallInst>(&I))
       Call->setAttributes(withoutPromises(Call->getAttributes(), Call->arg_size(),
                                           isa<MemIntrinsic>(I)));
+  }
+
+  void defineOperation(Instruction &I) {
+    if (I.isShift()) return defineShift(I);
+    if (I.getOpcode() == Instruction::UDiv || I.getOpcode() == Instruction::URem)
+      return defineDivision(I);
     if (auto *N = dyn_cast<IntrinsicInst>(&I);
         N && (N->getIntrinsicID() == Intrinsic::ctlz || N->getIntrinsicID() == Intrinsic::abs))
       N->setArgOperand(1, ConstantInt::getFalse(M.getContext()));
@@ -1189,18 +1198,17 @@ private:
     return AttributeList::get(C, Keep(All.getFnAttrs()), Keep(All.getRetAttrs()), Parameters);
   }
 
-  // BPF uses the low bits of a shift count.
+  // BPF uses the low bits of a shift count. Constant counts have been checked.
   void defineShift(Instruction &I) {
-    unsigned Width = I.getType()->getIntegerBitWidth();
-    if (computeKnownBits(I.getOperand(1), M.getDataLayout()).getMaxValue().ult(Width)) return;
+    if (isa<ConstantInt>(I.getOperand(1))) return;
     IRBuilder<> B(&I);
-    I.setOperand(1, B.CreateAnd(I.getOperand(1), Width - 1));
+    I.setOperand(1, B.CreateAnd(I.getOperand(1), I.getType()->getIntegerBitWidth() - 1));
   }
 
   // BPF defines x / 0 as 0 and x % 0 as x.
   void defineDivision(Instruction &I) {
     Value *X = I.getOperand(0), *Y = I.getOperand(1);
-    if (isKnownNonZero(Y, SimplifyQuery(M.getDataLayout(), &I))) return;
+    if (auto *C = dyn_cast<ConstantInt>(Y); C && !C->isZero()) return;
     IRBuilder<> B(&I);
     Value *IsZero = B.CreateIsNull(Y);
     I.setOperand(1, B.CreateSelect(IsZero, ConstantInt::get(Y->getType(), 1), Y));
@@ -1208,6 +1216,16 @@ private:
     Value *ForZero = I.getOpcode() == Instruction::URem ? X : Constant::getNullValue(X->getType());
     auto *Result = cast<Instruction>(B.Insert(SelectInst::Create(IsZero, ForZero, &I)));
     I.replaceUsesWithIf(Result, [&](Use &U) { return U.getUser() != Result; });
+  }
+
+  // Give every value that is stored or returned some number, whatever LLVM
+  // later concludes about it. This includes the cells for keys and values.
+  void freezeResults(Function &F) {
+    for (Instruction &I : instructions(F)) {
+      if (!isa<StoreInst, ReturnInst, MemSetInst>(I) || !I.getNumOperands()) continue;
+      Use &Written = I.getOperandUse(isa<MemSetInst>(I) ? 1 : 0);
+      if (!isa<Constant>(Written)) Written.set(IRBuilder<>(&I).CreateFreeze(Written));
+    }
   }
 
   // Old stack bytes can hold kernel addresses, and the kernel lets privileged
