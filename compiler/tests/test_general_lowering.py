@@ -1337,6 +1337,37 @@ out:
     assert signed_comparisons(machine)
 
 
+@pytest.mark.parametrize("operation,limit", [
+    ("urem i64 %t, 10", "and i64 %x, 15"),
+    ("urem i64 %t, 3", "and i64 %x, 3"),
+    ("udiv i64 %t, 4611686018427387904", "and i64 %x, 7"),
+    ("urem i64 %t, 10", "call i64 @llvm.umin.i64(i64 %x, i64 15)"),
+    ("urem i16 %s, 10", "and i16 %x, 15"),
+], ids=["remainder", "small-remainder", "quotient", "minimum", "16-bits"])
+def test_limit_after_a_division_stays(tmp_path, operation, limit):
+    # llc sees that the limit changes nothing and drops it. Older kernels know
+    # nothing about the result of a division and need it.
+    text = module(f"""
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %s = trunc i64 %t to i16
+  %x = {operation}
+  %n = {limit}
+  %i = {"zext i16 %n to i64" if "i16" in limit else "add i64 %n, 0"}
+  %a = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %a
+  %p = getelementptr i8, ptr %a, i64 %i
+  store i8 7, ptr %p
+  %b = load i8, ptr %p
+  %v = zext i8 %b to i64{STORE}""")
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    kinds = [op for op, _, _, _ in machine.code]
+    assert 0x57 in kinds or 0x54 in kinds or any(
+        op & 7 in (5, 6) and op >> 4 not in (0, 8, 9) for op in kinds
+    )
+    assert machine.run(bytes(64)) == 2
+
+
 def test_address_is_computed_after_the_check_of_its_index(tmp_path):
     # Mojo computes both addresses first. The kernel refuses to add a number
     # without bounds to an address, also if nothing uses the sum.
@@ -1347,7 +1378,7 @@ def test_address_is_computed_after_the_check_of_its_index(tmp_path):
   br i1 %none, label %out, label %found
 found:
   %p = call ptr asm "", "=r,0"(i64 %h)
-  %x = udiv i64 %t, 40
+  %x = lshr i64 %t, 4
   %a = getelementptr i8, ptr %p, i64 %x
   %b = getelementptr i8, ptr %a, i64 1
   %c = icmp slt i64 %x, 8

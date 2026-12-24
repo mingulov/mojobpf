@@ -126,7 +126,7 @@ Its usual limits apply, and a range with a step stays a loop. Unrolling
 comes after the checks, so it changes only one refusal: an unrolled loop
 can need more stack for the values it keeps, or less.
 
-The kernel has to see the limits of every index, and three things that LLVM
+The kernel has to see the limits of every index, and four things that LLVM
 does stand in its way. After the last optimization the lowering therefore
 
 - makes a signed comparison unsigned if LLVM knows that no side is negative,
@@ -135,8 +135,12 @@ does stand in its way. After the last optimization the lowering therefore
 - computes the address of an element in the block that uses it, not before
   the check of the index
   (`compiler/tests/test_general_lowering.py::test_address_is_computed_after_the_check_of_its_index`);
+- passes the result of a division or remainder through an empty assembly
+  template. `llc` would drop the mask in `n % 10 & 15`, which changes nothing,
+  but Linux up to 6.18 knows nothing about the result without it
+  (`compiler/tests/test_general_lowering.py::test_limit_after_a_division_stays`);
 - passes a variable offset into a local variable, also one chosen from two
-  constants, through an empty assembly template. `llc` would add it with `|=`
+  constants, through such a template. `llc` would add it with `|=`
   where the bits of offset and address cannot overlap, and the kernel refuses
   that on an address
   (`compiler/tests/test_general_lowering.py::test_variable_index_into_a_local_array`,
