@@ -171,8 +171,8 @@ def run_packets(program, packets, repeat=1):
 def run_on_all_cpus(program, packets, rounds, cpus):
     """Run the packets on every CPU, all starting at the same moment.
 
-    The runs take some milliseconds, as long as a sleeping process can take to
-    wake up. So every child is awake and spins until all of them are.
+    A sleeping process can take milliseconds to wake up. So every child is
+    awake and spins until all of them are.
     """
     if cpus < 2:
         raise ValueError("the guest has only one CPU")
