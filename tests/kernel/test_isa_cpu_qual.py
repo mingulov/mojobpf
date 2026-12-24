@@ -240,7 +240,7 @@ def _run_guest(argv, stage, timeout):
 def guest_run():
     """Build both objects, boot one guest, return parsed case results."""
     admitted, diagnostics = admit_tools(
-        lockfile_path=os.path.join(REPO_ROOT, "toolchains.lock.json"),
+        lockfile_path=tool_admission.toolchain_lock(),
         names=("mojo", "llc"),
     )
     if sorted(admitted) != ["llc", "mojo"]:

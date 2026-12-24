@@ -21,7 +21,9 @@ Usage::
 
     python3 ci/run_vm_tests.py [--lock ci/kernels.lock.json]
         [--lane v6.12-kvm] [--suite kernel-xdp] [--out-dir DIR]
+        [--gating] [--shard INDEX/COUNT]
         [--timeout SECS] [--consumer-path DIR]
+        [--local-run [--toolchain-lock LOCK]]
 
 The ``packaging-*`` consumer suites build with an independently
 installed toolchain that must resolve outside the checkout;
@@ -190,6 +192,47 @@ LANE_SUITE_EXCLUSIONS = {
     "v7.4-rc4-kvm": ("kernel-joint", "kernel-percpu-hash"),
     "v6.12-tcg": ("kernel-joint", "kernel-percpu-hash"),
 }
+
+# Suites outside the gating scope: the two suites every lane
+# excludes above, plus the per-instruction ISA suites, which are
+# not in the release scope (SUITES in ci/release_attestation.py).
+# Everything else in SUITES gates, so a new suite gates by default.
+NON_GATING_SUITES = frozenset(
+    (
+        "kernel-joint", "kernel-percpu-hash",
+        "kernel-isa-alu", "kernel-isa-logic", "kernel-isa-alu32",
+        "kernel-isa-regs", "kernel-isa-mem", "kernel-isa-pseudo",
+        "kernel-isa-jmp", "kernel-isa-jcc", "kernel-isa-atomic",
+        "kernel-isa-endian", "kernel-isa-legacy",
+    )
+)
+GATING_SUITES = tuple(
+    item[0] for item in SUITES if item[0] not in NON_GATING_SUITES
+)
+
+# Rough cost of the slow suites in seconds on a hosted runner, used
+# only to balance --shard. A suite missing here still runs, at the
+# default weight; a stale number costs balance, never coverage.
+SUITE_WEIGHTS = {
+    "kernel-accounting": 260,
+    "kernel-cleanup": 140,
+    "kernel-packet": 105,
+    "kernel-tracing-lifecycle": 105,
+    "kernel-parse": 65,
+    "verifier-subset": 60,
+    "packaging-uprobe-consumer": 50,
+    "kernel-net": 50,
+    "packaging-subprog-consumer": 45,
+    "kernel-mojopercpu": 45,
+    "packaging-consumer": 40,
+    "packaging-reserve-consumer": 40,
+    "packaging-hash-consumer": 40,
+    "kernel-events": 40,
+    "kernel-lru": 35,
+    "kernel-subprog": 35,
+    "kernel-xdp": 30,
+}
+DEFAULT_SUITE_WEIGHT = 25
 
 # Pinned plan case IDs per suite (the matrix's independent
 # expectation: a plan omitting or adding IDs is rejected).
@@ -946,6 +989,25 @@ def _refuse(message):
     return EXIT_SETUP
 
 
+# Where an admission record sits on one machine, not what it holds.
+# "digest" hashes a record that contains the others.
+_MACHINE_LOCAL_KEYS = frozenset(
+    ("digest", "dev", "ino", "mtime_ns", "link_dev", "link_ino")
+)
+
+
+def _without_machine_local(value):
+    if isinstance(value, dict):
+        return {
+            key: _without_machine_local(item)
+            for key, item in value.items()
+            if key not in _MACHINE_LOCAL_KEYS
+        }
+    if isinstance(value, list):
+        return [_without_machine_local(item) for item in value]
+    return value
+
+
 def _runner_merge_identity(runner):
     """Runner identity shared across merge shards (no spawn).
 
@@ -953,12 +1015,76 @@ def _runner_merge_identity(runner):
     runner identity: every lane run mints its own, so shards
     from separate runs always differ there. Everything else in
     the block (paths, hashes, versions, admissions) must match
-    exactly.
+    exactly. Shards of an observed (``--local-run``) board may
+    come from separate machines holding the same tools, so inode
+    numbers, timestamps and the digests derived from them do not
+    count there; paths, content hashes and versions still do.
     """
     if not isinstance(runner, dict):
         return runner
-    return {
+    shared = {
         key: value for key, value in runner.items() if key != "farm"
+    }
+    if runner.get("admission_mode") == LOCAL_RUN_ADMISSION_MODE:
+        return _without_machine_local(shared)
+    return shared
+
+
+def shard_suites(suites, index, count):
+    """Return the part of ``suites`` that shard ``index`` runs.
+
+    Heaviest first onto the lightest shard. The result depends only
+    on the suite names, so every shard computes the same partition
+    and each suite lands in exactly one of them.
+    """
+    loads = [0] * count
+    owner = {}
+    for item in sorted(
+        suites,
+        key=lambda item: (
+            -SUITE_WEIGHTS.get(item[0], DEFAULT_SUITE_WEIGHT), item[0]
+        ),
+    ):
+        target = loads.index(min(loads))
+        owner[item[0]] = target
+        loads[target] += SUITE_WEIGHTS.get(item[0], DEFAULT_SUITE_WEIGHT)
+    return tuple(item for item in suites if owner[item[0]] == index - 1)
+
+
+def _parse_shard(text):
+    """Parse ``INDEX/COUNT`` (1-based), or raise SetupFailure."""
+    index, sep, count = text.partition("/")
+    if (
+        not sep
+        or not (index.isascii() and index.isdigit())
+        or not (count.isascii() and count.isdigit())
+        or not 1 <= int(index) <= int(count)
+    ):
+        raise SetupFailure(
+            "--shard needs INDEX/COUNT with 1 <= INDEX <= COUNT, got %r"
+            % (text,)
+        )
+    return int(index), int(count)
+
+
+def load_toolchain_lock(path):
+    """Read the local toolchain lock for the report and the suites."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        tools = json.loads(raw)["tools"]
+        observed = {
+            name: {"version": tool["version"], "sha256": tool["sha256"]}
+            for name, tool in tools.items()
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SetupFailure(
+            "cannot read toolchain lock %s: %r" % (path, exc)
+        )
+    return {
+        "path": os.path.abspath(path),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "tools": observed,
     }
 
 
@@ -1080,9 +1206,11 @@ def merge_reports(
     """Merge per-shard boards into one; return the process exit code.
 
     Every shard must test the same commit under the same runner,
-    interpreter and consumer path, and lane ids must be disjoint
-    across shards: anything else refuses (exit 2) instead of
-    blending runs that never shared their bits. When an expected
+    interpreter, consumer path and toolchain lock, and no
+    lane-suite cell may appear twice: anything else refuses
+    (exit 2) instead of blending runs that never shared their
+    bits. Shards may split one lane by suite when they describe
+    that lane identically. When an expected
     commit is supplied, even mutually consistent shards from a
     different commit refuse. When
     ``expect_lanes`` names the full lane set, the merged lanes
@@ -1127,8 +1255,8 @@ def merge_reports(
             % (first["commit"], expect_commit)
         )
     for path, shard in zip(paths[1:], shards[1:]):
-        for key in ("commit", "python", "consumer_path"):
-            if shard[key] != first[key]:
+        for key in ("commit", "python", "consumer_path", "toolchain"):
+            if shard.get(key) != first.get(key):
                 raise SetupFailure(
                     "shard %s disagrees on %r; shards must share "
                     "their commit, runner, interpreter and "
@@ -1142,18 +1270,27 @@ def merge_reports(
                 "share their commit, runner, interpreter and "
                 "consumer path" % (path,)
             )
-    seen_lanes = set()
+    seen_lanes = {}
     lanes = []
     for path, shard in zip(paths, shards):
+        own = set()
         for lane in shard["lanes"]:
             lane_id = lane.get("id", "?")
-            if lane_id in seen_lanes:
+            if lane_id in own:
                 raise SetupFailure(
                     "lane %r is covered more than once "
                     "(%s repeats it)" % (lane_id, path)
                 )
-            seen_lanes.add(lane_id)
-            lanes.append(lane)
+            own.add(lane_id)
+            if lane_id not in seen_lanes:
+                seen_lanes[lane_id] = lane
+                lanes.append(lane)
+            elif lane != seen_lanes[lane_id]:
+                raise SetupFailure(
+                    "shard %s describes lane %r differently from an "
+                    "earlier shard; refusing a mixed board"
+                    % (path, lane_id)
+                )
     seen_cases = set()
     results = []
     for path, shard in zip(paths, shards):
@@ -1204,8 +1341,8 @@ def merge_reports(
             seen_cases.add(case)
             results.append(item)
     if expect_lanes is not None:
-        missing = set(expect_lanes) - seen_lanes
-        extra = seen_lanes - set(expect_lanes)
+        missing = set(expect_lanes) - set(seen_lanes)
+        extra = set(seen_lanes) - set(expect_lanes)
         if missing or extra:
             raise SetupFailure(
                 "merged lanes %s do not cover the expected set "
@@ -1296,6 +1433,7 @@ def merge_reports(
         "commit": first["commit"],
         "python": first["python"],
         "consumer_path": first["consumer_path"],
+        "toolchain": first.get("toolchain"),
         # The merge keeps shared blocks verbatim, but the farm is
         # per-shard ephemeral state (a removed mkdtemp path), never
         # shared identity: scrub it rather than keep one shard's
@@ -1330,6 +1468,8 @@ def merge_reports(
         )
     print("matrix board (commit %s, merged %d shards):"
           % (merged["commit"], len(shards)))
+    for line in _tool_lines(merged):
+        print(line)
     if scope is not None:
         print("matrix scope (%d suites): %s"
               % (len(scope), " ".join(sorted(scope))))
@@ -1376,6 +1516,31 @@ def merge_reports(
     print("matrix: %d/%d lane-suites passed (%d excluded)"
           % (len(results), len(results), excluded_cells))
     return EXIT_OK
+
+
+def _tool_lines(report):
+    """Name the tools behind a board, and whether they were pinned."""
+    runner = report["runner"]
+    observed = runner.get("admission_mode") == LOCAL_RUN_ADMISSION_MODE
+    lines = [
+        "matrix runner tools (%s): %s; %s"
+        % (
+            "observed, not checked against the lane lock"
+            if observed else "checked against the lane lock",
+            runner.get("version"),
+            runner.get("qemu_version"),
+        )
+    ]
+    toolchain = report.get("toolchain")
+    if toolchain:
+        lines.append(
+            "matrix toolchain (local lock): %s"
+            % "; ".join(
+                "%s %s" % (name, tool["version"])
+                for name, tool in sorted(toolchain["tools"].items())
+            )
+        )
+    return lines
 
 
 def sha256_file(path):
@@ -2109,6 +2274,8 @@ LINE_SUITE = "MOJOBPF_SUITE_RESULT "
 ENV_TARGET_MANIFEST = "MOJOBPF_TARGET_MANIFEST"
 ENV_PLAN_COMMIT = "MOJOBPF_PLAN_COMMIT"
 ENV_PLAN_TOOL = "MOJOBPF_PLAN_TOOL"
+ENV_TOOLCHAIN_LOCK = "MOJOBPF_TOOLCHAIN_LOCK"
+ENV_LOCAL_RUN = "MOJOBPF_LOCAL_RUN"
 
 ZERO_SHA256 = "0" * 64
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -2805,8 +2972,15 @@ def _kill_suite_tree(pgid):
 
 
 def run_suite(suite_id, relpath, lane, out_dir, timeout, commit,
-              consumer_path, farm=None):
+              consumer_path, farm=None, toolchain_lock=None,
+              local_run=False):
     """Run one suite in one lane; return its result record.
+
+    ``toolchain_lock`` replaces the repository toolchain lock for
+    the suites that admit tools; without it an ambient override is
+    dropped, so a run never picks one up by accident. The same
+    holds for ``local_run``, which tells suites that admit the
+    guest runner themselves to observe it, as this board does.
 
     The suite runs as a session leader, so a timeout kills the
     whole owned suite tree (the suite group plus any detached
@@ -2894,6 +3068,12 @@ def run_suite(suite_id, relpath, lane, out_dir, timeout, commit,
     )
     env[ENV_PLAN_COMMIT] = commit
     env[ENV_PLAN_TOOL] = PLAN_TOOL
+    env.pop(ENV_TOOLCHAIN_LOCK, None)
+    if toolchain_lock is not None:
+        env[ENV_TOOLCHAIN_LOCK] = toolchain_lock
+    env.pop(ENV_LOCAL_RUN, None)
+    if local_run:
+        env[ENV_LOCAL_RUN] = "1"
     env["LC_ALL"] = "C"
     env.pop("PYTHONOPTIMIZE", None)
     stripped = [
@@ -3040,6 +3220,26 @@ def build_parser():
         help="suite id to run (default: every suite)",
     )
     parser.add_argument(
+        "--gating",
+        action="store_true",
+        help="select the gating suites (with --merge: require every "
+        "merged lane to cover exactly them)",
+    )
+    parser.add_argument(
+        "--shard",
+        default=None,
+        metavar="INDEX/COUNT",
+        help="run one of COUNT disjoint parts of the selected suites; "
+        "every part together covers the selection",
+    )
+    parser.add_argument(
+        "--toolchain-lock",
+        default=None,
+        metavar="LOCK",
+        help="local toolchain lock for the suites that admit tools "
+        "(needs --local-run; its versions go into the report)",
+    )
+    parser.add_argument(
         "--out-dir",
         default=None,
         help="directory for per-suite logs and the report "
@@ -3121,6 +3321,10 @@ def main(argv=None):
                 "--timeout/--lock/--consumer-path\n"
             )
             return EXIT_SETUP
+        if args.shard is not None or args.toolchain_lock is not None:
+            return _refuse("--merge takes no --shard/--toolchain-lock")
+        if args.gating and args.expect_suites is not None:
+            return _refuse("--gating already names the expected suites")
         # A missing shell variable can leave either an empty list
         # or a single blank CSV field. Neither may narrow a release.
         expect = None
@@ -3130,7 +3334,7 @@ def main(argv=None):
                 return _refuse("--expect-lanes must name at least one lane")
             if not all(expect):
                 return _refuse("--expect-lanes contains an empty entry")
-        scope = None
+        scope = list(GATING_SUITES) if args.gating else None
         if args.expect_suites is not None:
             scope = [item.strip() for item in args.expect_suites.split(",")]
             if not any(scope):
@@ -3179,7 +3383,14 @@ def main(argv=None):
         return EXIT_SETUP
     if args.expect_commit is not None:
         return _refuse("--expect-commit needs --merge")
+    if args.gating and args.suite:
+        return _refuse("--gating and --suite exclude each other")
+    if args.toolchain_lock is not None and not args.local_run:
+        return _refuse("--toolchain-lock needs --local-run")
+    toolchain = None
     try:
+        if args.toolchain_lock is not None:
+            toolchain = load_toolchain_lock(args.toolchain_lock)
         lock = load_lock(args.lock)
         commit = git_head()
         dirt = git_clean()
@@ -3210,6 +3421,12 @@ def main(argv=None):
                 raise SetupFailure(
                     "unknown suite(s): %s" % ", ".join(sorted(missing))
                 )
+        if args.gating:
+            suites = tuple(
+                item for item in SUITES if item[0] in GATING_SUITES
+            )
+        if args.shard is not None:
+            suites = shard_suites(suites, *_parse_shard(args.shard))
         caches = {}
         for lane in lanes:
             caches[lane["id"]] = check_lane_cache(lane)
@@ -3313,6 +3530,8 @@ def main(argv=None):
                 commit,
                 args.consumer_path,
                 runner["farm"],
+                toolchain["path"] if toolchain else None,
+                args.local_run,
             )
             mid_commit = git_head()
             mid_dirt = git_clean()
@@ -3347,6 +3566,7 @@ def main(argv=None):
             "version": sys.version.split()[0],
         },
         "consumer_path": list(args.consumer_path),
+        "toolchain": toolchain,
         "runner": runner_report(runner),
         "lanes": [
             {

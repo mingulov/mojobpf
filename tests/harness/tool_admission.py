@@ -26,6 +26,33 @@ REPO_ROOT = os.path.dirname(
 )
 
 
+TOOLCHAIN_LOCK_ENV = "MOJOBPF_TOOLCHAIN_LOCK"
+
+
+def toolchain_lock():
+    """Return the lock that admits the build tools of a suite.
+
+    The release lock by default. A machine with other builds of the
+    same tool versions passes its own lock through the matrix
+    runner's ``--toolchain-lock``, which records it in the report.
+    """
+    return os.environ.get(TOOLCHAIN_LOCK_ENV) or os.path.join(
+        REPO_ROOT, "toolchains.lock.json"
+    )
+
+
+LOCAL_RUN_ENV = "MOJOBPF_LOCAL_RUN"
+
+
+def local_run():
+    """Tell whether the guest runner is observed, not held to its pins.
+
+    Only the matrix runner's ``--local-run`` says so, and its report
+    records it.
+    """
+    return os.environ.get(LOCAL_RUN_ENV) == "1"
+
+
 class ToolAdmissionError(Exception):
     """A tool was refused admission before execution."""
 

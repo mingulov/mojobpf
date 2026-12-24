@@ -108,7 +108,8 @@ _FAKE_COMMIT = "a" * 40
 
 
 def _run_fake(runner, source, timeout, extra_env=None, farm=None,
-              case_ids=("test_fake_case",), commit=_FAKE_COMMIT):
+              case_ids=("test_fake_case",), commit=_FAKE_COMMIT,
+              toolchain_lock=None, local_run=False):
     root = tempfile.mkdtemp(prefix="mojobpf-matrix-unit-")
     out_dir = os.path.join(root, "out")
     os.makedirs(out_dir)
@@ -125,7 +126,7 @@ def _run_fake(runner, source, timeout, extra_env=None, farm=None,
             os.environ.update(extra_env)
         record = runner.run_suite(
             "fake-suite", "fake_suite.py", _LANE, out_dir,
-            timeout, commit, None, farm,
+            timeout, commit, None, farm, toolchain_lock, local_run,
         )
     finally:
         runner.REPO_ROOT = saved_root
@@ -3072,6 +3073,39 @@ def test_run_suite_uses_farm_first_and_strips_import_path():
         shutil.rmtree(tree["root"], ignore_errors=True)
 
 
+def test_suites_relax_pins_only_when_the_runner_says_so():
+    # Ambient overrides must not reach the suites: only the
+    # recorded --toolchain-lock and --local-run count.
+    runner = _load_runner()
+    prelude = (
+        "import os\n"
+        "print('LOCK=' + "
+        "os.environ.get('MOJOBPF_TOOLCHAIN_LOCK', '<absent>'))\n"
+        "print('LOCAL=' + "
+        "os.environ.get('MOJOBPF_LOCAL_RUN', '<absent>'))\n"
+    )
+    for given, local, want in (
+        (None, False, "LOCK=<absent>\nLOCAL=<absent>\n"),
+        ("/given.json", True, "LOCK=/given.json\nLOCAL=1\n"),
+    ):
+        root, _out, record = _run_fake(
+            runner,
+            _typed_source(["test_fake_case"], prelude=prelude),
+            120,
+            extra_env={
+                "MOJOBPF_TOOLCHAIN_LOCK": "/ambient.json",
+                "MOJOBPF_LOCAL_RUN": "1",
+            },
+            toolchain_lock=given,
+            local_run=local,
+        )
+        try:
+            with open(record["log"], encoding="utf-8") as handle:
+                assert want in handle.read()
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 def test_matrix_propagates_but_never_synthesizes_the_lease():
     # The matrix carries the incoming target lease verbatim to
     # the suite: absent stays absent, "0" stays "0", and only
@@ -6011,6 +6045,179 @@ def test_main_refuses_undumpable_board():
         print("PASS main refuses undumpable board")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _split_lane(runner, count=3, lane="lane-a"):
+    """One gating lane as ``count`` observed shard reports."""
+    gating = [
+        item for item in runner.SUITES if item[0] in runner.GATING_SUITES
+    ]
+    reports = []
+    for index in range(1, count + 1):
+        report = _shard_report(
+            lane,
+            outcomes=[
+                (item[0], "pass")
+                for item in runner.shard_suites(gating, index, count)
+            ],
+            digest=str(index) * 64,
+        )
+        report["runner"].update(
+            admission_mode="local-run-unverified",
+            qemu_version="QEMU emulator version 8.2.2",
+            qemu_sha256="a" * 64,
+            admission={"entry": {"ino": index, "sha256": "b" * 64}},
+        )
+        report["toolchain"] = {
+            "path": "/tools/lock.json", "sha256": "c" * 64,
+            "tools": {"mojo": {"version": "Mojo 1.2.0", "sha256": "d" * 64}},
+        }
+        reports.append(report)
+    return reports
+
+
+def _merge_split(runner, workdir, reports, *extra):
+    paths = [
+        _write_report(workdir, "%d.json" % index, report)
+        for index, report in enumerate(reports)
+    ]
+    out = os.path.join(workdir, "merged")
+    return ["--merge", *paths, "--gating", "--out-dir", out, *extra], out
+
+
+def test_gating_scope_is_the_reviewed_one():
+    runner = _load_runner()
+    assert sorted(runner.GATING_SUITES) == sorted((
+        "kernel-xdp kernel-isa-cpu kernel-map kernel-packet kernel-parse "
+        "kernel-array kernel-percpu kernel-accounting kernel-generalized "
+        "kernel-mojopercpu kernel-tracepoint kernel-events "
+        "kernel-tracing-lifecycle verifier-subset verifier-licenses "
+        "packaging-consumer packaging-hash-consumer "
+        "packaging-reserve-consumer packaging-subprog-consumer "
+        "packaging-uprobe-consumer kernel-core-layouts kernel-hash "
+        "kernel-ringbuf kernel-subprog kernel-uprobe kernel-cleanup "
+        "kernel-net kernel-lru"
+    ).split())
+    names = {item[0] for item in runner.SUITES}
+    assert runner.NON_GATING_SUITES <= names
+    assert set(runner.SUITE_WEIGHTS) <= names
+    for lane, skipped in runner.LANE_SUITE_EXCLUSIONS.items():
+        assert not set(skipped) & set(runner.GATING_SUITES), lane
+
+
+def test_shards_partition_every_suite():
+    runner = _load_runner()
+    added = runner.SUITES + (("kernel-new", "tests/new.py", 1),)
+    for count in (1, 3, 5, len(added) + 2):
+        seen = [
+            item
+            for index in range(1, count + 1)
+            for item in runner.shard_suites(added, index, count)
+        ]
+        assert sorted(seen) == sorted(added), count
+
+
+def test_shard_argument_refuses_nonsense():
+    runner = _load_runner()
+    assert runner._parse_shard("2/3") == (2, 3)
+    for text in ("", "3", "0/3", "4/3", "1/0", "-1/3", "a/b", "1/3/3"):
+        try:
+            runner._parse_shard(text)
+        except runner.SetupFailure:
+            continue
+        raise AssertionError("accepted %r" % text)
+
+
+def test_merge_joins_one_lane_split_across_machines():
+    import io
+    from contextlib import redirect_stdout
+
+    runner = _load_runner()
+    printed = io.StringIO()
+    with tempfile.TemporaryDirectory() as workdir:
+        args, out = _merge_split(
+            runner, workdir, _split_lane(runner),
+            "--expect-lanes", "lane-a",
+        )
+        with redirect_stdout(printed):
+            assert runner.main(args) == 0
+        with open(os.path.join(out, "matrix-report.json"),
+                  encoding="utf-8") as handle:
+            merged = json.load(handle)
+    assert [lane["id"] for lane in merged["lanes"]] == ["lane-a"]
+    assert {item["suite"] for item in merged["results"]} == set(
+        runner.GATING_SUITES
+    )
+    assert merged["toolchain"]["tools"]["mojo"]["version"] == "Mojo 1.2.0"
+    assert merged["runner"]["qemu_version"] == "QEMU emulator version 8.2.2"
+    printed = printed.getvalue()
+    assert "observed, not checked against the lane lock" in printed
+    assert "QEMU emulator version 8.2.2" in printed
+    assert "mojo Mojo 1.2.0" in printed
+
+
+def test_merge_refuses_an_incomplete_or_mixed_split_lane():
+    runner = _load_runner()
+
+    def drop_shard(reports):
+        del reports[1]
+
+    def drop_suite(reports):
+        del reports[0]["results"][0]
+
+    def repeat_suite(reports):
+        reports[0]["results"].append(dict(reports[1]["results"][0]))
+
+    def other_qemu(reports):
+        reports[2]["runner"]["qemu_sha256"] = "e" * 64
+
+    def other_tool_bytes(reports):
+        reports[2]["runner"]["admission"]["entry"]["sha256"] = "e" * 64
+
+    def other_toolchain(reports):
+        reports[2]["toolchain"]["sha256"] = "e" * 64
+
+    def other_kernel(reports):
+        reports[2]["lanes"][0]["kernel_release"] = "2.0-test"
+
+    def locked_shard(reports):
+        reports[2]["runner"]["admission_mode"] = "locked"
+
+    for breakage, reason in (
+        (drop_shard, "covers"),
+        (drop_suite, "covers 27 of 28"),
+        (repeat_suite, "covered more than once"),
+        (other_qemu, "disagrees on 'runner'"),
+        (other_tool_bytes, "disagrees on 'runner'"),
+        (other_toolchain, "disagrees on 'toolchain'"),
+        (other_kernel, "differently"),
+        (locked_shard, "disagrees on 'runner'"),
+    ):
+        with tempfile.TemporaryDirectory() as workdir:
+            reports = _split_lane(runner)
+            breakage(reports)
+            args, out = _merge_split(runner, workdir, reports)
+            message = _merge_rejection_text(runner, args, out)
+            assert reason in message, (breakage.__name__, message)
+
+
+def test_toolchain_lock_needs_a_local_run():
+    runner = _load_runner()
+    with tempfile.TemporaryDirectory() as workdir:
+        message = _merge_rejection_text(
+            runner, ["--toolchain-lock", os.path.join(workdir, "x.json")],
+            os.path.join(workdir, "none"),
+        )
+        assert "needs --local-run" in message, message
+        path = os.path.join(workdir, "lock.json")
+        for text in ("", "[]", "{}", '{"tools": {"mojo": {}}}'):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            try:
+                runner.load_toolchain_lock(path)
+            except runner.SetupFailure:
+                continue
+            raise AssertionError("accepted %r" % text)
 
 
 def test_merge_refuses_intra_shard_duplicate_lane():
