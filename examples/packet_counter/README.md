@@ -2,15 +2,14 @@
 
 # Packet counter example
 
-`packet_counter.mojo` is a Mojo-authored XDP program combining the
+`packet_counter.mojo` is an XDP program combining the
 packet workload in one program: it returns the classifier action
 (`1`, `XDP_DROP`, when the frame holds at least 15 bytes and bit 0
 of byte 14 is set, else `2`, `XDP_PASS`), adds one to entry 0, and
 adds the frame length to entry 1 of the two-entry array map on
 every invocation. Frames shorter than 15 bytes return `2` without
 touching packet bytes; short frames are ordinary traffic under this
-rule, so the short-input action is `XDP_PASS`, not the SDK's
-fail-closed guard idiom.
+rule, so they pass.
 
 Counting is unconditional: both map pairs run on every path that
 reaches them, including the drop path. On a lookup miss the program

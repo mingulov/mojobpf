@@ -343,7 +343,7 @@ declares all its maps in the manifest and uses the [handles](#the-10-interface-s
   `event_version_slot()`, `event_size_slot()`, `event_tgid_slot()`,
   `event_tid_slot()`, `event_cpu_slot()`, `event_seq_slot()` and
   `event_time_slot()` point to its fields.
-* `RingbufHandle.load(size)` with 4096 or 131072 bytes, as in the manifest.
+* `RingbufHandle.load(size)` with the size in bytes, the same as in the manifest.
 * `bpf_ringbuf_output(map, record, 32, 0)` copies the record into the ring.
   It returns 0 or an error code.
 * `bpf_ringbuf_reserve(map, 32, 0)` returns a record inside the ring. Test

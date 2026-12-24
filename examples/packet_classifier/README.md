@@ -2,7 +2,7 @@
 
 # Packet classifier example
 
-`classifier.mojo` is a Mojo-authored XDP program built on the packet
+`classifier.mojo` is an XDP program built on the packet
 SDK. It reads the kernel XDP context (packet `data`/`data_end`
 offsets), guards the load with an explicit 15-byte length check, and
 returns an action code:
@@ -13,9 +13,7 @@ returns an action code:
 | anything else (clear bit, short frame)  | `2` (`XDP_PASS`)    |
 
 The bounds check is explicit: frames shorter than 15 bytes return `2`
-without touching packet bytes. Short frames are ordinary traffic
-under this rule, so the short-input action is `XDP_PASS`, not the
-SDK's fail-closed guard idiom. `classifier_mutated.mojo` is identical
+without touching packet bytes. `classifier_mutated.mojo` is identical
 except that the bit test is inverted (drops when the bit is clear), so
 the corpus expectations below flip on every frame of at least 15
 bytes; it exists for behavior-change proofs.
