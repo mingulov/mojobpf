@@ -55,20 +55,7 @@ from bpf_interp import PID_TGID, Machine  # noqa: E402
 import mojobpf.build as build_module  # noqa: E402
 from mojobpf.build import (  # noqa: E402
     BuildRequest,
-    LOWERED_CALLEE_MARKERS,
-    QUALIFIED_COMBINED_ADD_IMMS,
-    QUALIFIED_CORE_ADD_IMMS,
-    QUALIFIED_EVENT_ADD_IMMS,
-    QUALIFIED_MAP_ADD_IMMS,
-    QUALIFIED_RESERVE_ADD_IMMS,
-    QUALIFIED_SHAPE_IMMS,
-    QUALIFIED_SKB_ADD_IMMS,
-    QUALIFIED_SKB_LOADMAP_ADD_IMMS,
-    QUALIFIED_TRACEPOINT_ADD_IMMS,
-    QUALIFIED_UPROBE_ADD_IMMS,
-    PARSED_MAP_TYPE_KINDS,
     _discover_imports,
-    _parsed_object_kind,
     _resolves_to_sdk,
     _sdk_dir,
     _verify_gate_outcome,
@@ -657,8 +644,7 @@ def write_tracepoint_project(source, artifact, max_entries=2,
     return manifest_path, os.path.join(root, "out")
 
 
-def write_uprobe_project(source, artifact, max_entries=2,
-                         pair=("uprobe", "uprobe")):
+def write_uprobe_project(source, artifact, max_entries=2):
     """Stage a uprobe source with its manifest; return paths."""
     parent = tempfile.mkdtemp(prefix="build-uprobe-")
     root = os.path.join(parent, "proj")
@@ -678,13 +664,6 @@ def write_uprobe_project(source, artifact, max_entries=2,
         source=filename,
         maps=maps,
     )
-    if pair != ("uprobe", "uprobe"):
-        manifest_text = manifest_text.replace(
-            'program_type = "uprobe"',
-            'program_type = "%s"' % pair[0],
-        ).replace(
-            'section = "uprobe"', 'section = "%s"' % pair[1]
-        )
     manifest_path = os.path.join(root, "mojobpf.toml")
     with open(manifest_path, "w", encoding="utf-8") as handle:
         handle.write(manifest_text)
@@ -1039,41 +1018,6 @@ def test_a_missing_null_check_is_for_the_verifier():
     assert result.diagnostics == ()
 
 
-def test_mir_frame_slots_empty():
-    assert build_module._mir_frame_slots("fixedStack: []\nstack: []\n") == ()
-
-
-def test_mir_frame_slots_key_value():
-    # Real llc key/value records (multi-line): names and sizes
-    # come from the records, nothing else is trusted.
-    mir = (
-        "fixedStack:      []\n"
-        "stack:\n"
-        "  - { id: 0, name: mojobpf.key, type: default, offset: -4, size: 4, alignment: 4, \n"
-        "      stack-id: default, callee-saved-register: '', callee-saved-restored: true, \n"
-        "      debug-info-variable: '', debug-info-expression: '', debug-info-location: '' }\n"
-        "  - { id: 1, name: mojobpf.value, type: default, offset: -16, size: 8, \n"
-        "      alignment: 8, stack-id: default, callee-saved-register: '', callee-saved-restored: true, \n"
-        "      debug-info-variable: '', debug-info-expression: '', debug-info-location: '' }\n"
-        "body:             |\n"
-    )
-    assert build_module._mir_frame_slots(mir) == (
-        ("mojobpf.key", 4), ("mojobpf.value", 8),
-    )
-
-
-def test_mir_frame_slots_foreign_shape_fails_closed():
-    # A foreign slot name, a wrong size, and an unparseable
-    # block all fail closed (None): only exact key/value cells
-    # pass, and only the gate decides.
-    foreign = "stack:\n  - { id: 0, name: spill.tmp, size: 8 }\nbody: |\n"
-    assert build_module._mir_frame_slots(foreign) == (
-        ("spill.tmp", 8),
-    )
-    assert build_module._mir_frame_slots("no stack block here\n") is None
-    assert build_module._mir_frame_slots("stack:\n  - { id: 0 }\n") is None
-
-
 def test_cli_build_matches_pin():
     check_tools()
     manifest_path, out_dir = write_project(
@@ -1240,97 +1184,6 @@ def test_changed_counters_build_and_count():
     }
 
 
-def test_spill_gate_contract_matches_audit():
-    # The gate detects map families with the audit's own lowered
-    # callee spellings and enforces the lowering suites' pinned
-    # add-immediate multisets; either side drifting breaks this.
-    assert tuple(LOWERED_CALLEE_MARKERS) == (
-        audit.LOWERED_CALLEE["lookup"],
-        audit.LOWERED_CALLEE["update"],
-        audit.LOWERED_CALLEE["delete"],
-        audit.LOWERED_CALLEE["pid"],
-        audit.LOWERED_CALLEE["ktime"],
-        audit.LOWERED_CALLEE["cpu"],
-        audit.LOWERED_CALLEE["output"],
-        audit.LOWERED_CALLEE["reserve"],
-        audit.LOWERED_CALLEE["submit"],
-        audit.LOWERED_CALLEE["discard"],
-        audit.LOWERED_CALLEE["skbload"],
-        audit.LOWERED_CALLEE["skbstore"],
-    )
-    assert list(QUALIFIED_MAP_ADD_IMMS) == [-16, -4, -4, 1]
-    assert list(QUALIFIED_COMBINED_ADD_IMMS) == [
-        -16, -16, -4, -4, -4, -4, 1, 15,
-    ]
-    assert list(QUALIFIED_TRACEPOINT_ADD_IMMS) == [-16, -4, -4, -4, 1]
-    assert list(QUALIFIED_EVENT_ADD_IMMS) == [
-        -64, -64, -62, -60, -56, -52, -48, -40,
-        -16, -16, -16,
-        -4, -4, -4, -4, -4, -4, -4,
-        1, 1, 1,
-    ]
-    assert list(QUALIFIED_RESERVE_ADD_IMMS) == [
-        -16, -16, -16,
-        -4, -4, -4, -4, -4, -4, -4,
-        1, 1, 1,
-    ]
-    assert list(QUALIFIED_CORE_ADD_IMMS) == [-4]
-    assert list(QUALIFIED_UPROBE_ADD_IMMS) == [-16, -4, -4, -4, 1]
-    assert list(QUALIFIED_SKB_ADD_IMMS) == [-4]
-    assert list(QUALIFIED_SKB_LOADMAP_ADD_IMMS) == [-16, -4, -4]
-    assert QUALIFIED_SHAPE_IMMS[("map", 1)] == QUALIFIED_MAP_ADD_IMMS
-    assert (
-        QUALIFIED_SHAPE_IMMS[("combined", 2)]
-        == QUALIFIED_COMBINED_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("tracepoint", 2)]
-        == QUALIFIED_TRACEPOINT_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("event", 4)]
-        == QUALIFIED_EVENT_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("core", 1)]
-        == QUALIFIED_CORE_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("reserve", 4)]
-        == QUALIFIED_RESERVE_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("uprobe", 2)]
-        == QUALIFIED_UPROBE_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("skb", 0)]
-        == QUALIFIED_SKB_ADD_IMMS
-    )
-    assert (
-        QUALIFIED_SHAPE_IMMS[("skb", 2)]
-        == QUALIFIED_SKB_LOADMAP_ADD_IMMS
-    )
-    assert sorted(QUALIFIED_SHAPE_IMMS) == [
-        ("combined", 2),
-        ("core", 1),
-        ("delete", 1),
-        ("delete", 2),
-        ("delete", 3),
-        ("delete", 4),
-        ("event", 4),
-        ("map", 1),
-        ("map", 2),
-        ("map", 3),
-        ("map", 4),
-        ("reserve", 4),
-        ("skb", 0),
-        ("skb", 2),
-        ("tracepoint", 2),
-        ("uprobe", 2),
-    ]
-
-
 def test_the_manifest_sets_the_number_of_entries():
     # Two entries for one key that the source uses.
     check_tools()
@@ -1364,8 +1217,7 @@ def _check_shape_builds(source, entries, map_type, artifact):
 
 def test_rmw_shapes_build_through_driver():
     # Each multi-pair map-only shape builds end to end with its
-    # matching array manifest: audit, adapter, spill gate,
-    # inspection, and kind/count reconciliation all pass.
+    # matching array manifest: audit, adapter, inspection, and kind/count reconciliation all pass.
     check_tools()
     for entries, source in sorted(RMW_SOURCES.items()):
         _check_shape_builds(
@@ -1441,38 +1293,6 @@ def test_verify_gate_percpuhash_profile_refused():
     assert "linux-bpfel-v3-percpu-hash" in diagnostic.explanation, diagnostic
 
 
-def test_parsed_object_kind_rejects_unreviewed_type():
-    # The parsed-arm kind gate (_parsed_object_kind) still
-    # refuses BTF map types outside its reviewed table with
-    # MBPF216. Per-CPU hash no longer stages through the
-    # driver, so the miss path is pinned with a ring-buffer
-    # map (type 27, likewise unreviewed) from an honest
-    # reserve-profile build.
-    check_tools()
-    out_dir = tempfile.mkdtemp(prefix="build-unreviewed-kind-")
-    result = build(RESERVE_MANIFEST, out_dir)
-    assert result.success is True, result.diagnostics
-    staged = os.path.join(out_dir, "ringbuf_reserve.bpf.o")
-    assert os.path.isfile(staged), staged
-    specs = dict(
-        (name, map_type)
-        for name, map_type, _entries in object_map_specs(staged)
-    )
-    assert specs, staged
-    # The reserve object carries an array companion plus the
-    # ring buffer; the ring buffer's type is the unreviewed one.
-    unreviewed = sorted(
-        name for name, map_type in specs.items()
-        if map_type not in PARSED_MAP_TYPE_KINDS
-    )
-    assert unreviewed, specs
-    kind, refusal = _parsed_object_kind(staged, unreviewed[0])
-    assert kind is None, kind
-    assert refusal is not None and refusal.code == "MBPF216", refusal
-    assert refusal.stage == "build.backend", refusal
-    assert "no reviewed parsed-route map kind" in refusal.explanation, refusal
-
-
 def _check_hash_shape_builds(source, entries, artifact):
     manifest_path, out_dir = write_project(
         source, "xdp_entry", artifact, True,
@@ -1495,7 +1315,7 @@ def _check_hash_shape_builds(source, entries, artifact):
 def test_hash_shapes_build_through_driver():
     # Every hash pair shape and every hash delete probe builds end
     # to end with its matching hash manifest: audit, adapter,
-    # spill gate, inspection, and kind/count reconciliation all
+    # inspection, and kind/count reconciliation all
     # pass under the hash capability profile.
     check_tools()
     for entries, source in sorted(HASH_RMW_SOURCES.items()):
@@ -1530,7 +1350,7 @@ def _check_lru_shape_builds(source, entries, artifact):
 def test_lru_shapes_build_through_driver():
     # Every LRU pair shape and every LRU delete probe builds end
     # to end with its matching LRU manifest: audit, adapter,
-    # spill gate, inspection, and kind/count reconciliation all
+    # inspection, and kind/count reconciliation all
     # pass under the LRU capability profile.
     check_tools()
     for entries, source in sorted(LRU_RMW_SOURCES.items()):
@@ -1609,37 +1429,29 @@ def test_array_program_percpuhash_manifest_rejected():
     assert "linux-bpfel-v3-percpu-hash" in diagnostic.explanation, diagnostic
 
 
-def test_core_value_size_mismatch_refused():
+def test_a_core_object_must_match_the_manifest():
     check_tools()
-    core_manifest_path, core_out = write_core_project("core_value_obj")
-    core_result = build(core_manifest_path, core_out, save_temps=True)
-    try:
-        assert core_result.success is True, core_result.diagnostics
-        assert core_result.work_dir is not None
-        staged = os.path.join(core_result.work_dir, "xdp_entry.bpf.o")
-        adapted = os.path.join(
-            core_result.work_dir, "xdp_entry.adapter", "adapted.ll"
-        )
-        assert os.path.isfile(staged), staged
-        assert os.path.isfile(adapted), adapted
-        manifest = parse_manifest(core_manifest_path)
-        assert manifest.target.core
-        program = manifest.programs[0]
-        assert _verify_gate_outcome(
-            manifest, program, staged, adapted, "lane-a"
-        ) == []
-        mutated = _mutate_value_size(
-            staged, core_result.work_dir, "core_mut8", 8
-        )
-        outcome = _verify_gate_outcome(
-            manifest, manifest.programs[0], mutated, adapted,
-            "lane-a",
-        )
-        assert [item.code for item in outcome] == ["MBPF216"], outcome
-        assert "map value" in outcome[0].explanation, outcome[0]
-    finally:
-        if core_result.work_dir is not None:
-            shutil.rmtree(core_result.work_dir, ignore_errors=True)
+    manifest_path, out_dir = write_core_project("core_match_obj")
+    result = build(manifest_path, out_dir)
+    assert result.success is True, result.diagnostics
+    built = os.path.join(out_dir, "core_match_obj.bpf.o")
+    facts = manifest_maps(parse_manifest(manifest_path), ["mojobpf_map0"])
+    assert object_problem(built, facts) is None
+    for wrong in (
+        _mutate_key_size(built, out_dir, "core_key8", 8),
+        _mutate_value_size(built, out_dir, "core_value8", 8),
+    ):
+        assert object_problem(wrong, facts).code == "MBPF216"
+    # The older lowering always emits one entry.
+    with open(manifest_path, encoding="utf-8") as handle:
+        text = handle.read()
+    assert text.count("max_entries = 1") == 1
+    with open(manifest_path, "w", encoding="utf-8") as handle:
+        handle.write(text.replace("max_entries = 1", "max_entries = 2"))
+    out_dir = os.path.join(out_dir, "two")
+    result = build(manifest_path, out_dir)
+    assert_failure(result, out_dir)
+    assert [d.code for d in result.diagnostics] == ["MBPF216"]
 
 
 def test_the_object_must_match_the_manifest():
@@ -1670,37 +1482,6 @@ def test_the_object_must_match_the_manifest():
         assert wrong is not None and wrong.code == "MBPF216", wrong
 
 
-def test_core_key_size_mismatch_refused():
-    check_tools()
-    core_manifest_path, core_out = write_core_project("core_key_obj")
-    core_result = build(core_manifest_path, core_out, save_temps=True)
-    try:
-        assert core_result.success is True, core_result.diagnostics
-        assert core_result.work_dir is not None
-        staged = os.path.join(core_result.work_dir, "xdp_entry.bpf.o")
-        adapted = os.path.join(
-            core_result.work_dir, "xdp_entry.adapter", "adapted.ll"
-        )
-        manifest = parse_manifest(core_manifest_path)
-        assert manifest.target.core
-        program = manifest.programs[0]
-        assert _verify_gate_outcome(
-            manifest, program, staged, adapted, "lane-a"
-        ) == []
-        mutated = _mutate_key_size(
-            staged, core_result.work_dir, "core_key8", 8
-        )
-        outcome = _verify_gate_outcome(
-            manifest, manifest.programs[0], mutated, adapted,
-            "lane-a",
-        )
-        assert [item.code for item in outcome] == ["MBPF216"], outcome
-        assert "map key" in outcome[0].explanation, outcome[0]
-    finally:
-        if core_result.work_dir is not None:
-            shutil.rmtree(core_result.work_dir, ignore_errors=True)
-
-
 def test_mismatched_entry_section_refused_through_driver():
     # The entry of the manifest is not in the source.
     check_tools()
@@ -1729,15 +1510,11 @@ def test_gate_compares_emitted_section_to_manifest_program():
         assert result.success is True, result.diagnostics
         assert result.work_dir is not None
         staged = os.path.join(result.work_dir, "xdp_entry.bpf.o")
-        adapted = os.path.join(
-            result.work_dir, "xdp_entry.adapter", "adapted.ll"
-        )
         assert os.path.isfile(staged), staged
-        assert os.path.isfile(adapted), adapted
         manifest = parse_manifest(manifest_path)
         program = manifest.programs[0]
         assert _verify_gate_outcome(
-            manifest, program, staged, adapted, "parsed"
+            manifest, program, staged
         ) == []
         trace_path, _ = write_project(
             CLASSIFIER_SOURCE, "trace_entry", "section_trace",
@@ -1746,7 +1523,7 @@ def test_gate_compares_emitted_section_to_manifest_program():
         trace_manifest = parse_manifest(trace_path)
         outcome = _verify_gate_outcome(
             trace_manifest, trace_manifest.programs[0],
-            staged, adapted, "parsed",
+            staged,
         )
         assert [item.code for item in outcome] == [
             "MBPF216"
@@ -1758,7 +1535,7 @@ def test_gate_compares_emitted_section_to_manifest_program():
         uprobe_manifest = parse_manifest(uprobe_path)
         outcome = _verify_gate_outcome(
             uprobe_manifest, uprobe_manifest.programs[0],
-            staged, adapted, "parsed",
+            staged,
         )
         assert [item.code for item in outcome] == [
             "MBPF216"
@@ -1769,7 +1546,7 @@ def test_gate_compares_emitted_section_to_manifest_program():
 
 
 def test_bytes4096_outside_core_refused_through_driver():
-    # The handle's values have 8 bytes.
+    # A handle takes values of 8 bytes.
     check_tools()
     core_plain = CORE_MANIFEST_TEMPLATE.replace(
         "core = true", "core = false"
@@ -1796,7 +1573,7 @@ def test_bytes4096_outside_core_refused_through_driver():
 
 
 def test_bytes4096_pair_member_outside_core_refused():
-    # The handle's values have 8 bytes.
+    # A handle takes values of 8 bytes.
     check_tools()
     parent = tempfile.mkdtemp(prefix="build-bytes4096-pair-")
     root = os.path.join(parent, "proj")
@@ -2195,7 +1972,7 @@ def test_reserve_example_manifest_builds():
     # The committed reservation example manifest builds as-is
     # through build_project and reproduces the pinned object, so
     # the example cannot drift from the qualified route (audit,
-    # adapter, reservation profile, spill gate, inspection, and
+    # adapter, reservation profile, inspection, and
     # pair reconciliation all run on the driver path).
     check_tools()
     out_dir = tempfile.mkdtemp(prefix="build-reserve-example-")
@@ -2374,8 +2151,7 @@ def _check_subprog_shape_builds(source, artifact):
 
 def test_subprog_shapes_build_through_driver():
     # Both definition orders build end to end under the
-    # subprogram capability profile: audit, adapter, spill gate
-    # (classifier path), inspection, and reconciliation all pass.
+    # subprogram capability profile: audit, adapter, inspection, and reconciliation all pass.
     check_tools()
     _check_subprog_shape_builds(SUBPROG_SOURCE, "subprog_decision_obj")
     _check_subprog_shape_builds(
@@ -2433,7 +2209,7 @@ def test_uprobe_example_manifest_builds():
     # The committed uprobe example manifest builds as-is through
     # build_project and reproduces the pinned object, so the
     # example cannot drift from the qualified route (audit,
-    # adapter, uprobe profile, spill gate, inspection, and pair
+    # adapter, uprobe profile, inspection, and pair
     # reconciliation all run on the driver path).
     check_tools()
     out_dir = tempfile.mkdtemp(prefix="build-uprobe-example-")

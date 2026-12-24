@@ -115,14 +115,7 @@ def main(argv):
         sys.stderr.write("fixture frontend boom\\\\n")
         return 3
     out = argv[argv.index("-o") + 1]
-    if os.environ.get("MOJOBPF_PUB_MOJO") == "maps":
-        body = (
-            "; fixture raw IR with one map lookup and one update\\\\n"
-            "; lowered lookup inttoptr (i64 1 to ptr)\\\\n"
-            "; lowered update inttoptr (i64 2 to ptr)\\\\n"
-        )
-    else:
-        body = "; fixture raw IR\\\\n"
+    body = "define i32 @%s(ptr %%0)\\\\n" % os.path.basename(out)[:-7]
     with open(out, "w", encoding="utf-8") as handle:
         handle.write(body)
     return 0
@@ -140,18 +133,6 @@ import sys
 
 LICENSE = b"Apache-2.0 WITH LLVM-exception\\x00"
 XDP_CODE = (
-    b"\\xb0\\x00\\x00\\x00\\x02\\x00\\x00\\x00"
-    b"\\x95\\x00\\x00\\x00\\x00\\x00\\x00\\x00"
-)
-# The qualified ("map", 1) add-immediate multiset (-16, -4, -4,
-# +1) as four ADD64_IMM instructions plus the return/exit tail,
-# so the maps-mode object passes the spill gate exactly like the
-# pinned backend's proven layout.
-MAP_XDP_CODE = (
-    b"\\x07\\x00\\x00\\x00\\xf0\\xff\\xff\\xff"
-    b"\\x07\\x00\\x00\\x00\\xfc\\xff\\xff\\xff"
-    b"\\x07\\x00\\x00\\x00\\xfc\\xff\\xff\\xff"
-    b"\\x07\\x00\\x00\\x00\\x01\\x00\\x00\\x00"
     b"\\xb0\\x00\\x00\\x00\\x02\\x00\\x00\\x00"
     b"\\x95\\x00\\x00\\x00\\x00\\x00\\x00\\x00"
 )
@@ -259,16 +240,8 @@ def main(argv):
         print("llc 9.9.9 (fixture)")
         return 0
     out = argv[argv.index("-o") + 1]
-    if "-stop-after=prologepilog" in argv:
-        with open(out, "w", encoding="utf-8") as handle:
-            handle.write(
-                "; fixture MIR frame dump" + chr(10)
-                + "fixedStack: []" + chr(10)
-                + "stack: []" + chr(10)
-            )
-        return 0
     if os.environ.get("MOJOBPF_PUB_LLC") == "maps":
-        payload = minimal_map_elf(MAP_XDP_CODE)
+        payload = minimal_map_elf(XDP_CODE)
     else:
         payload = minimal_elf(XDP_CODE)
     with open(out, "wb") as handle:
@@ -339,7 +312,7 @@ def main(argv):
         response = {
             "schema_version": 1,
             "ok": True,
-            "outputs": {"adapted_ir": adapted, "route": "lane-a"},
+            "outputs": {"adapted_ir": adapted, "route": "general"},
             "diagnostics": [],
         }
     with open(resp_path, "w", encoding="utf-8") as handle:
@@ -2569,7 +2542,7 @@ def test_evidence_records_lane_a_transform():
             evidence = json.load(handle)
         assert evidence["transforms"] == [
             "mojo-frontend",
-            "ir-adapter(lane-a)",
+            "ir-adapter(general)",
             "llc-backend",
         ], evidence["transforms"]
 
@@ -2666,7 +2639,7 @@ def test_build_captures_real_sdk_and_imports():
         ) as handle:
             handle.write("from helper import thing\n")
         out_dir = os.path.join(parent, "out")
-        with _env(MOJOBPF_PUB_LLC="maps", MOJOBPF_PUB_MOJO="maps"):
+        with _env(MOJOBPF_PUB_LLC="maps"):
             result = _build_demo(
                 parent, bindir, adapter, project, out_dir
             )
@@ -2776,7 +2749,7 @@ def test_build_cache_key_invalidates_on_sdk_change():
         build_module._sdk_dir = lambda: fake_sdk
         evidence_module._sdk_root = lambda: fake_sdk
         try:
-            with _env(MOJOBPF_PUB_LLC="maps", MOJOBPF_PUB_MOJO="maps"):
+            with _env(MOJOBPF_PUB_LLC="maps"):
                 first = _build_demo(
                     parent, bindir, adapter, project, out_dir
                 )
@@ -2787,7 +2760,7 @@ def test_build_cache_key_invalidates_on_sdk_change():
             ]
             with open(sdk_file, "a", encoding="utf-8") as handle:
                 handle.write("# changed\n")
-            with _env(MOJOBPF_PUB_LLC="maps", MOJOBPF_PUB_MOJO="maps"):
+            with _env(MOJOBPF_PUB_LLC="maps"):
                 second = _build_demo(
                     parent, bindir, adapter, project, out_dir
                 )

@@ -6,7 +6,7 @@ Builds ``tests/core/core_read.mojo`` through the genuine driver
 in-tree adapter service) under the CO-RE capability profile and
 asserts the full route accepts it: the manifest vocabulary
 (``core = true``, the ``bytes4096`` map value), the profile
-metadata, the spill gate, the map reconciliation, and the
+metadata, the map reconciliation, and the
 CO-RE-flag/object agreement all pass, and the published object
 carries exactly the two pinned relocation records (checked with
 the independent reader).

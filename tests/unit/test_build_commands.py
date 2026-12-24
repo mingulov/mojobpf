@@ -48,6 +48,7 @@ from mojobpf import build as build_module  # noqa: E402
 from mojobpf import cli as cli_module  # noqa: E402
 from mojobpf import evidence as evidence_module  # noqa: E402
 from mojobpf import inputs as inputs_module  # noqa: E402
+from mojobpf import source_maps  # noqa: E402
 from mojobpf.sdk import SDK_VERSION  # noqa: E402
 from mojobpf.build import (  # noqa: E402
     ADAPTER_REQUEST_VERSION,
@@ -170,9 +171,7 @@ def main(argv):
     src = argv[-1]
     with open(out, "w", encoding="utf-8") as handle:
         handle.write("; fixture raw IR for %s\\n" % src)
-        if mode == "mapmode":
-            handle.write("; inttoptr (i64 1 to ptr)\\n")
-            handle.write("; inttoptr (i64 2 to ptr)\\n")
+        handle.write("define i32 @%s(ptr %%0)\\n" % os.path.basename(out)[:-7])
     if mode == "stderr-error":
         sys.stderr.write("error: fixture latent error\\n")
     if mode == "buried-error":
@@ -199,27 +198,6 @@ WRONG_LICENSE = b"MIT\\x00"
 XDP_CODE = (
     b"\\xb0\\x00\\x00\\x00\\x02\\x00\\x00\\x00"
     b"\\x95\\x00\\x00\\x00\\x00\\x00\\x00\\x00"
-)
-MIR_EMPTY = (
-    "---\\n"
-    "name: xdp_entry\\n"
-    "fixedStack:      []\\n"
-    "stack:           []\\n"
-    "body:            |\\n"
-    "  $r0 = MOV_32_64 2\\n"
-    "  RET implicit $r0\\n"
-    "...\\n"
-)
-MIR_FRAMED = (
-    "---\\n"
-    "name: xdp_entry\\n"
-    "fixedStack:      []\\n"
-    "stack:\\n"
-    "  - {{ id: 0, size: 8 }}\\n"
-    "body:            |\\n"
-    "  $r0 = MOV_32_64 2\\n"
-    "  RET implicit $r0\\n"
-    "...\\n"
 )
 
 
@@ -317,14 +295,6 @@ def minimal_map_elf(code):
     )
 
 
-def mapshape_code():
-    code = b"".join(
-        struct.pack("<BBhi", 0x07, 0x11, 0, imm)
-        for imm in (-16, -4, -4, 1)
-    )
-    return code + XDP_CODE
-
-
 def main(argv):
     if argv[1:] == ["--version"]:
         print("llc fixture 0.0")
@@ -337,15 +307,6 @@ def main(argv):
         time.sleep(30)
         return 0
     out = argv[argv.index("-o") + 1]
-    if "-stop-after=prologepilog" in argv:
-        mir_mode = os.environ.get("MOJOBPF_FIXTURE_MIR", "empty")
-        if mir_mode == "crash":
-            sys.stderr.write("fixture MIR boom\\n")
-            return 4
-        text = MIR_FRAMED if mir_mode == "framed" else MIR_EMPTY
-        with open(out, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        return 0
     if mode == "garbage":
         with open(out, "wb") as handle:
             handle.write(b"not-an-elf-object")
@@ -353,7 +314,7 @@ def main(argv):
     if mode == "badlicense":
         payload = minimal_elf(XDP_CODE, WRONG_LICENSE)
     elif mode == "mapshape":
-        payload = minimal_map_elf(mapshape_code())
+        payload = minimal_map_elf(XDP_CODE)
     else:
         payload = minimal_elf(XDP_CODE)
     with open(out, "wb") as handle:
@@ -418,7 +379,7 @@ def main(argv):
             {{
                 "schema_version": 1,
                 "ok": True,
-                "outputs": {{"adapted_ir": adapted, "route": "lane-a"}},
+                "outputs": {{"adapted_ir": adapted, "route": "general"}},
                 "diagnostics": [],
             }},
             handle,
@@ -754,11 +715,11 @@ def test_adapter_response_extra_field_does_not_change_the_route(tmp_path):
     # Extra service claims have no authority over the driver.
     output = tmp_path / "adapted.ll"
     output.write_text("; owned output\n")
-    response = {"schema_version": 1, "ok": True, "outputs": {"adapted_ir": str(output), "route": "lane-a"},
+    response = {"schema_version": 1, "ok": True, "outputs": {"adapted_ir": str(output), "route": "general"},
                 "diagnostics": [], "select_route": "parsed"}
     diagnostics = []
     assert build_module._interpret_response(response, "response.json", diagnostics,
-        exit_code=0, adapter_dir=str(tmp_path)) == (str(output), "lane-a")
+        exit_code=0, adapter_dir=str(tmp_path)) == (str(output), "general")
     assert diagnostics == []
 
 
@@ -929,7 +890,7 @@ def test_maps_manifest_passes_sdk_import_path():
     parent = tempfile.mkdtemp(prefix="build-maps-")
     manifest_path, out_dir = write_project(parent, with_maps=True)
     with fixture_env(
-        MOJOBPF_FIXTURE_MOJO="mapmode", MOJOBPF_FIXTURE_LLC="mapshape",
+        MOJOBPF_FIXTURE_LLC="mapshape",
         MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
     ):
         result = build_fixture(
@@ -968,84 +929,23 @@ def test_declared_map_missing_from_object_rejected():
     assert result.success is False
     assert [item.code for item in result.diagnostics] == ["MBPF216"]
     assert result.diagnostics[0].stage == "build.backend"
-    assert "manifest.maps" in result.diagnostics[0].explanation
+    assert "the manifest" in result.diagnostics[0].explanation
     assert result.artifacts == ()
 
 
 def test_undeclared_map_in_object_rejected():
     parent = tempfile.mkdtemp(prefix="build-extramap-")
     manifest_path, out_dir = write_project(parent)
-    with fixture_env(MOJOBPF_FIXTURE_LLC="mapshape"):
+    with fixture_env(
+        MOJOBPF_FIXTURE_LLC="mapshape",
+        MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
+    ):
         result = build_fixture(manifest_path, out_dir, parent)
     assert result.success is False
     assert [item.code for item in result.diagnostics] == ["MBPF216"]
     assert result.diagnostics[0].stage == "build.backend"
-    assert "manifest.maps" in result.diagnostics[0].explanation
+    assert "the manifest" in result.diagnostics[0].explanation
     assert result.artifacts == ()
-
-
-def _map_outcome(ir_text, entries):
-    import types
-
-    from mojobpf.manifest import MapEntry
-
-    parent = tempfile.mkdtemp(prefix="build-mapentry-")
-    adapted = os.path.join(parent, "adapted.ll")
-    with open(adapted, "w", encoding="utf-8") as handle:
-        handle.write(ir_text)
-    manifest = types.SimpleNamespace(
-        maps=[
-            MapEntry(
-                name=name,
-                map_type=map_type,
-                key_type="u32",
-                value_type="u64",
-                max_entries=count,
-            )
-            for name, map_type, count in entries
-        ]
-    )
-    return build_module._map_entries_outcome(
-        manifest, os.path.join(parent, "missing.o"), adapted, "lane-a"
-    )
-
-
-def test_map_entries_classifier_with_maps_refused():
-    # A mapless helper-call shape carrying maps is itself a
-    # disagreement: the classifier arm reconciles instead of
-    # returning clean without reading either side.
-    diags = _map_outcome(
-        "define i64 @x() { ret i64 0 }\n",
-        (("mojobpf_map0", "array", 1),),
-    )
-    assert [item.code for item in diags] == ["MBPF216"], diags
-    assert "emits none" in diags[0].explanation, diags[0]
-
-
-def test_map_entries_non_event_pair_refused():
-    # Map pairs belong to the event/reserve arm: a non-event
-    # shape reconciles exactly one map, so a second declared
-    # map fails closed instead of passing unchecked.
-    diags = _map_outcome(
-        "call i64 inttoptr (i64 1 to ptr)(i64 0)\n"
-        "call i64 inttoptr (i64 2 to ptr)(i64 0)\n",
-        (("mojobpf_map0", "array", 1),
-         ("mojobpf_map1", "ringbuf", 4096)),
-    )
-    assert [item.code for item in diags] == ["MBPF216"], diags
-    assert "exactly one map" in diags[0].explanation, diags[0]
-
-
-def test_map_entries_non_event_empty_maps_refused():
-    # A map-shape program with no declared maps fails closed
-    # with MBPF216, never an IndexError on maps[0].
-    diags = _map_outcome(
-        "call i64 inttoptr (i64 1 to ptr)(i64 0)\n"
-        "call i64 inttoptr (i64 2 to ptr)(i64 0)\n",
-        (),
-    )
-    assert [item.code for item in diags] == ["MBPF216"], diags
-    assert "exactly one map" in diags[0].explanation, diags[0]
 
 
 def test_discover_imports_follows_transitively():
@@ -1691,11 +1591,11 @@ def test_verify_gate_rejects_wrong_license():
     assert result.artifacts == ()
 
 
-def test_map_mode_passes_frameless_gate():
+def test_a_program_with_a_map_takes_three_steps():
     parent = tempfile.mkdtemp(prefix="build-mapgate-")
     manifest_path, out_dir = write_project(parent, with_maps=True)
     with fixture_env(
-        MOJOBPF_FIXTURE_MOJO="mapmode", MOJOBPF_FIXTURE_LLC="mapshape",
+        MOJOBPF_FIXTURE_LLC="mapshape",
         MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
     ):
         result = build_fixture(manifest_path, out_dir, parent)
@@ -1705,53 +1605,7 @@ def test_map_mode_passes_frameless_gate():
         "build.frontend",
         "build.adapter",
         "build.backend",
-        "build.backend",
     ]
-    mir_argv = result.commands[3].argv
-    assert "-stop-after=prologepilog" in mir_argv
-
-
-def test_map_mode_framed_object_rejected():
-    parent = tempfile.mkdtemp(prefix="build-framed-")
-    manifest_path, out_dir = write_project(parent, with_maps=True)
-    with fixture_env(
-        MOJOBPF_FIXTURE_MOJO="mapmode",
-        MOJOBPF_FIXTURE_LLC="mapshape",
-        MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
-        MOJOBPF_FIXTURE_MIR="framed",
-    ):
-        result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF107"]
-    assert "outside the lowering's key/value cells" in result.diagnostics[0].explanation
-    assert result.artifacts == ()
-
-
-def test_map_mode_mir_dump_failure_rejected():
-    parent = tempfile.mkdtemp(prefix="build-mirfail-")
-    manifest_path, out_dir = write_project(parent, with_maps=True)
-    with fixture_env(
-        MOJOBPF_FIXTURE_MOJO="mapmode",
-        MOJOBPF_FIXTURE_LLC="mapshape",
-        MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
-        MOJOBPF_FIXTURE_MIR="crash",
-    ):
-        result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF107"]
-    assert "MIR frame dump" in result.diagnostics[0].explanation
-    assert result.artifacts == ()
-
-
-def test_map_mode_shape_drift_rejected():
-    parent = tempfile.mkdtemp(prefix="build-shapedrift-")
-    manifest_path, out_dir = write_project(parent, with_maps=True)
-    with fixture_env(MOJOBPF_FIXTURE_MOJO="mapmode"):
-        result = build_fixture(manifest_path, out_dir, parent)
-    assert result.success is False
-    assert [item.code for item in result.diagnostics] == ["MBPF107"]
-    assert "add-immediate set" in result.diagnostics[0].explanation
-    assert result.artifacts == ()
 
 
 def test_flood_output_is_captured_bounded():
@@ -2541,6 +2395,8 @@ def write_ir_mojo_local(
         "        print(" + repr(error) + ", file=sys.stderr)\n"
         "    if " + repr(program_exit) + ":\n"
         "        sys.exit(" + repr(program_exit) + ")\n"
+        "    entry = os.path.basename(sys.argv[sys.argv.index('-o') + 1])\n"
+        "    body = body.replace('@xdp_entry(', '@' + entry[:-7] + '(')\n"
         "else:\n"
         "    body = " + repr(body if probe is None else probe) + "\n"
         "out = sys.argv[sys.argv.index('-o') + 1]\n"
@@ -2928,30 +2784,6 @@ def test_adapter_and_driver_contracts_agree():
         SUPPORTED_PROFILE_IDS
     )
     assert tuple(service.SUPPORTED_DIAGNOSTIC_MODES) == ("text",)
-
-
-def test_local_counter_delta_is_scalar_not_an_address():
-    # Disassembly of the bundled counter. The loaded scalar flows r0 -> r1
-    # -> the value slot. The negative control moves the same immediate to a
-    # stack-address register: an add-immediate multiset cannot distinguish it.
-    import struct
-    insns = [
-        (0xb4, 6, 0, 0), (0x63, 0x6a, -4, 0), (0xbf, 0xa2, 0, 0), (7, 2, 0, -4),
-        (0x18, 1, 0, 0), (0, 0, 0, 0), (0x85, 0, 0, 1), (0x15, 0, 12, 0),
-        (0x79, 1, 0, 0), (0x63, 0x6a, -4, 0), (7, 1, 0, 2), (0x7b, 0x1a, -16, 0),
-        (0xbf, 0xa2, 0, 0), (7, 2, 0, -4), (0xbf, 0xa3, 0, 0), (7, 3, 0, -16),
-        (0x18, 1, 0, 0), (0, 0, 0, 0), (0xb7, 4, 0, 0), (0x85, 0, 0, 2),
-        (0xb4, 0, 0, 2), (0x95, 0, 0, 0),
-    ]
-    def checked(changes):
-        return build_module._local_counter_delta(b"".join(
-            struct.pack("<BBhi", *changes.get(i, row)) for i, row in enumerate(insns)))
-    assert checked({}) == 2
-    assert checked({10: (7, 1, 0, 7)}) == 7
-    for changed in ({10: (7, 2, 0, 2)}, {13: (7, 2, 0, 2), 10: (7, 1, 0, -4)},
-                    {7: (0x15, 0, 8, 0)}, {8: (0x79, 1, 8, 0)}, {11: (0x7b, 0x1a, -8, 0)},
-                    {19: (0x85, 0, 0, 1)}, {10: (7, 1, 0, -2)}):
-        assert checked(changed) is None
 
 
 def run_cli(argv, path=None):
@@ -3781,6 +3613,7 @@ def main(argv):
             handle.write(b"# tampered\\n")
     with open(out, "w", encoding="utf-8") as handle:
         handle.write("; fixture raw IR for %s\\n" % src)
+        handle.write("define i32 @%s(ptr %%0)\\n" % os.path.basename(out)[:-7])
         handle.write("; src-sha256:%s\\n" % digest)
         handle.write(
             "; modular-home:%s\\n"
@@ -4772,7 +4605,7 @@ def test_snapshot_build_commands_name_origins():
     root = os.path.dirname(manifest_path)
     origin = os.path.join(root, "src", "main.mojo")
     with fixture_env(
-        MOJOBPF_FIXTURE_MOJO="mapmode", MOJOBPF_FIXTURE_LLC="mapshape",
+        MOJOBPF_FIXTURE_LLC="mapshape",
         MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
     ):
         result = build_fixture(manifest_path, out_dir, parent)
@@ -5544,6 +5377,7 @@ def main(argv):
                     pass
     with open(out, "w", encoding="utf-8") as handle:
         handle.write("; fixture raw IR for %s\\n" % src)
+        handle.write("define i32 @%s(ptr %%0)\\n" % os.path.basename(out)[:-7])
         handle.write("; src-sha256:%s\\n" % digest)
         handle.write("; stdlib-sha256:%s\\n" % stdlib_hex)
         handle.write("; cfg-sha256:%s\\n" % cfg_hex)
@@ -7112,7 +6946,6 @@ def test_cli_buildable_examples_build_via_cli():
         out_dir = os.path.join(parent, "out-%s" % name)
         if name in CLI_MAP_EXAMPLES:
             env = fixture_env(
-                MOJOBPF_FIXTURE_MOJO="mapmode",
                 MOJOBPF_FIXTURE_LLC="mapshape",
                 MOJOBPF_FIXTURE_BTF=FIXTURE_MAP_BTF_HEX,
             )
@@ -7255,11 +7088,6 @@ def _gate_elf_image(named_contents):
     return bytes(header) + bytes(body) + bytes(table)
 
 
-_MAP_ADAPTED_TEXT = (
-    "inttoptr (i64 1 to ptr)\ninttoptr (i64 2 to ptr)\n"
-)
-
-
 def _gate_synthetic_manifest(parent, key_type="u32"):
     """Stage a one-map manifest; return its parsed form."""
     from mojobpf.manifest import parse_manifest
@@ -7287,11 +7115,9 @@ def _gate_outcome(parent, manifest, key_size):
                 (".maps", b"\x00" * 32),
             ])
         )
-    adapted = os.path.join(parent, "adapted.ll")
-    with open(adapted, "w", encoding="utf-8") as handle:
-        handle.write(_MAP_ADAPTED_TEXT)
-    return build_module._map_entries_outcome(
-        manifest, staged, adapted, "lane-a"
+    return source_maps.object_problem(
+        staged,
+        source_maps.manifest_maps(manifest, ["mojobpf_map0"]), "manifest",
     )
 
 
@@ -7300,7 +7126,7 @@ def test_map_gate_accepts_matching_key_size():
     try:
         manifest = _gate_synthetic_manifest(parent)
         outcome = _gate_outcome(parent, manifest, 4)
-        assert outcome == [], outcome
+        assert outcome is None, outcome
     finally:
         shutil.rmtree(parent, ignore_errors=True)
 
@@ -7313,19 +7139,14 @@ def test_map_gate_refuses_mismatched_key_size():
     try:
         manifest = _gate_synthetic_manifest(parent)
         outcome = _gate_outcome(parent, manifest, 8)
-        assert [item.code for item in outcome] == ["MBPF216"], (
-            outcome
-        )
-        assert "map key" in outcome[0].explanation, outcome[0]
+        assert outcome.code == "MBPF216", outcome
+        assert "key size" in outcome.explanation, outcome
     finally:
         shutil.rmtree(parent, ignore_errors=True)
 
 
 def test_map_gate_refuses_unreconciled_key_type():
-    # A key type with no reconciled BTF size fails closed at
-    # the gate itself, like an unknown value type (the
-    # manifest is mutated past the parser to reach the gate's
-    # own vocabulary check).
+    # The parser refuses this key type; the object check does too.
     import dataclasses
 
     parent = tempfile.mkdtemp(prefix="mojobpf-keygate-")
@@ -7339,10 +7160,8 @@ def test_map_gate_refuses_unreconciled_key_type():
             ),
         )
         outcome = _gate_outcome(parent, manifest, 4)
-        assert [item.code for item in outcome] == ["MBPF216"], (
-            outcome
-        )
-        assert "key" in outcome[0].explanation, outcome[0]
+        assert outcome.code == "MBPF216", outcome
+        assert "key size" in outcome.explanation, outcome
     finally:
         shutil.rmtree(parent, ignore_errors=True)
 

@@ -518,9 +518,8 @@ def test_converted_callers_use_capped_helpers():
         (inputs.parse_mojo_imports, "read_capped", "MOJO_LIMIT"),
         (inputs._read_once, "read_capped", "limit"),
         (build._same_file_bytes, "read_capped", "MOJO_LIMIT"),
-        (build._spill_gate_outcome, "read_capped", "IR_LIMIT"),
-        (build._spill_gate_outcome, "read_capped", "OBJECT_LIMIT"),
-        (build._map_entries_outcome, "read_capped", "IR_LIMIT"),
+        (build._frontend_rules_outcome, "read_capped", "IR_LIMIT"),
+        (build._loop_linux_6_6_refuses, "read_capped", "OBJECT_LIMIT"),
         (build._run_adapter, "read_capped", "JSON_LIMIT"),
         (execution._verify_dependency_record, "read_capped", "DIST_LIMIT"),
         (execution._verify_dependency_record, "hash_file_capped", "DIST_LIMIT"),
@@ -550,19 +549,19 @@ def test_converted_callers_carry_no_bare_open():
     # capped helper.
     from mojobpf import build
 
-    for func in (build._spill_gate_outcome,):
+    for func in (
+        build._frontend_rules_outcome, build._loop_linux_6_6_refuses,
+    ):
         source = inspect.getsource(func)
         assert "open(" not in source, func.__qualname__
 
 
-def test_spill_gate_refuses_oversized_adapted_ir(tmp_path):
+def test_the_driver_refuses_oversized_frontend_output(tmp_path):
     from mojobpf import build
     from mojobpf.safeio import IR_LIMIT
 
-    huge = _sparse(str(tmp_path / "adapted.ll"), IR_LIMIT + 1)
-    diagnostic = build._spill_gate_outcome(
-        None, huge, "missing.o", 1, str(tmp_path), "x", []
-    )
-    assert diagnostic is not None
+    huge = _sparse(str(tmp_path / "main.raw.ll"), IR_LIMIT + 1)
+    text, diagnostic = build._frontend_rules_outcome(None, 0, huge)
+    assert text is None and diagnostic is not None
     assert "exceeds" in diagnostic.explanation, diagnostic
     assert "cap" in diagnostic.explanation, diagnostic

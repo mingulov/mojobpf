@@ -25,10 +25,8 @@
 # The encoder stores each field as one whole word through its
 # per-field view (seven stores covering bytes 0 through 31 with
 # no gaps and no overlap); byte-at-a-time stores would keep
-# sixteen derived bytes live across helper calls and spill, and
-# any backend spill can collide with the fixed key/value slots,
-# so the spill gate refuses spilling objects. For the same
-# reason the emitter reads the PID/TID word twice (once for the
+# sixteen derived bytes live across helper calls and use more
+# stack. For the same reason the emitter reads the PID/TID word twice (once for the
 # filter, once late for the record): the record's identity
 # fields then span no helper call at all.
 #
