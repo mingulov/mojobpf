@@ -1434,8 +1434,8 @@ private:
         // Mojo's loop over the arguments of max(a, b, c) leaves an address unset.
         return refuse("MBPF311", "a value is used before it is set",
                       isa<PHINode>(I) && U->getType()->isPointerTy()
-                          ? "set every variable on every path before its first use; max() and "
-                            "min() build only with two numbers, so write max(max(a, b), c)"
+                          ? "set every variable on every path before its first use; if this line "
+                            "calls max() or min() with three numbers, write max(max(a, b), c)"
                           : "set every variable on every path before its first use", &I);
     }
     switch (I.getOpcode()) {
@@ -1872,7 +1872,8 @@ private:
 
   // A place at a constant distance from a parameter of the function that is not
   // inlined is checked against what each call passes. An access behind a
-  // condition is left out: another argument can say how large the variable is.
+  // condition has to fit one call: another argument can say how large the
+  // variable is.
   Error checkAccess(const MemoryUse &Use, const Value *P) {
     SmallPtrSet<const Value *, 8> Path;
     std::set<PointerUse> Seen;
@@ -1881,13 +1882,20 @@ private:
     APInt Offset(64, 0);
     auto *A = dyn_cast<Argument>(P->stripAndAccumulateConstantOffsets(
         M.getDataLayout(), Offset, /*AllowNonInbounds=*/true));
-    if (!A || !PostDominatorTree(*Sub).dominates(Use.At.getParent(), &Sub->getEntryBlock()))
-      return Error::success();
-    for (const CallInst *Call : callsOfSub())
-      if (auto E = checkMemory(Use, Call->getArgOperand(A->getArgNo()), Call->getParent(),
-                               ConstantRange(Offset), Path, Seen))
-        return E;
-    return Error::success();
+    if (!A) return Error::success();
+    const bool Always =
+        PostDominatorTree(*Sub).dominates(Use.At.getParent(), &Sub->getEntryBlock());
+    Error Problem = Error::success();
+    for (const CallInst *Call : callsOfSub()) {
+      Path.clear();
+      Seen.clear();
+      Error E = checkMemory(Use, Call->getArgOperand(A->getArgNo()), Call->getParent(),
+                            ConstantRange(Offset), Path, Seen);
+      consumeError(std::move(Problem));
+      if (bool(E) == Always) return E;
+      Problem = std::move(E);
+    }
+    return Problem;
   }
 
   // The use begins at P + Offset. P has its value where the block In runs.
@@ -2340,6 +2348,7 @@ private:
   }
 
   static Value *divide(IRBuilder<> &B, bool Rest, Value *X, Value *Y) {
+    if (auto *N = dyn_cast<ConstantInt>(Y); N && N->isZero()) return Rest ? X : Y;
     if (auto *N = dyn_cast<ConstantInt>(Y); N && N->getValue().isPowerOf2())
       return Rest ? B.CreateAnd(X, N->getValue() - 1)
                   : B.CreateLShr(X, N->getValue().logBase2());

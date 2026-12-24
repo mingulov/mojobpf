@@ -84,8 +84,9 @@ The rules are:
 8. The program and its helpers stay inside a slot, an event record or a
    reserved record, and helpers inside local variables
    (`compiler/tests/test_manifest_maps.py::test_access_past_a_slot`).
-   A function that is not inlined gets no slot, and stays inside a variable
-   of the entry where its position is a constant
+   A function that is not inlined gets no slot. Where its position is a
+   constant it stays inside the variable of every call, and behind a
+   condition inside the variable of at least one call
    (`compiler/tests/test_general_lowering.py::test_such_a_function_stays_inside_the_variable_it_gets`).
 9. On every path a reserved record is checked for null, used through one
    pointer, and submitted or discarded once
@@ -117,7 +118,7 @@ does stand in its way. After the last optimization the lowering therefore
   template. `llc` would drop the mask in `n % 10 & 15`, which changes nothing,
   but Linux up to 6.18 knows nothing about the result without it
   (`compiler/tests/test_general_lowering.py::test_limit_after_a_division_stays`).
-  The template is there while loops are unrolled, too
+  The result is hidden while loops are unrolled, too
   (`compiler/tests/test_general_lowering.py::test_limit_after_a_division_stays_in_a_short_loop`);
 - passes a variable offset into a local variable, also one chosen from two
   constants, through such a template. `llc` would add it with `|=`
