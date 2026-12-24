@@ -2,25 +2,15 @@
 """In-kernel proof for the minimal CO-RE vertical slice: one relocated
 field read plus one existence check, proven on five kernel layouts.
 
-Builds ``tests/core/core_read.mojo`` through the genuine pipeline
-(``mojo build --emit llvm`` -> the Lane-A adapter, or the parsed
-lowering under ``MOJOBPF_GUEST_ROUTE=parsed`` ->
-``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux
-guest and proves the same object bytes load and behave correctly on
-that lane's kernel BTF. Run once per lane directly::
+Builds ``tests/core/core_read.mojo`` with ``mojobpf build`` under the
+CO-RE profile, then boots one disposable Linux guest and proves the same
+object bytes load and behave correctly on that lane's kernel BTF. Run once per lane directly::
 
     MOJOBPF_VNG_RELEASE=v6.12 python3 tests/kernel/test_core_layouts.py
     MOJOBPF_VNG_RELEASE=v6.6 python3 tests/kernel/test_core_layouts.py
     MOJOBPF_VNG_RELEASE=v7.0.14 python3 tests/kernel/test_core_layouts.py
     MOJOBPF_VNG_RELEASE=v7.2 python3 tests/kernel/test_core_layouts.py
     MOJOBPF_VNG_RELEASE=v7.4 python3 tests/kernel/test_core_layouts.py
-
-Route-equivalence runs rebuild the probe parsed::
-
-    MOJOBPF_GUEST_ROUTE=parsed MOJOBPF_VNG_RELEASE=v6.12 \\
-        python3 tests/kernel/test_core_layouts.py
-    MOJOBPF_GUEST_ROUTE=parsed MOJOBPF_VNG_RELEASE=v6.6 \\
-        python3 tests/kernel/test_core_layouts.py
 
 The direct runs share nothing but the committed source; the
 five-lane identical-bytes board is assembled from their digests.
@@ -45,10 +35,9 @@ ipi_mask) are proven at the BTF-reflection layer: the
 guest oracle reports per-member presence flags that must
 match the recorded fixture exactly.
 
-Loader negatives are post-adapter textual mutations of the
-pinned-good adapted IR, asserting the loader's explicit
-diagnostics; the adapter never emits them (adapter refusal is
-pinned host-side by ``tests/core/test_core_audit.py``):
+Loader negatives are textual mutations of the lowered program that
+``mojobpf build`` keeps, asserting the loader's explicit diagnostics;
+the build never emits them:
 
 * field mutant: local member ``pid`` renamed to ``pid_nope``
   (present locally, missing on target) -> kernel verifier names
@@ -58,7 +47,8 @@ pinned host-side by ``tests/core/test_core_audit.py``):
 * type mutant: ``task_struct`` renamed to ``task_struct_nope`` ->
   kernel verifier names the missing type.
 
-Requires a working Mojo compiler, LLVM ``llc``, and ``vng``
+Requires a working Mojo compiler, ``mojobpf-lower``, LLVM ``llc``, and
+``vng``
 (virtme-ng) with a cached guest image on PATH (default release
 v6.12; MOJOBPF_VNG_RELEASE selects the matrix lane). Missing
 tools fail loudly as environment failures, never as passes.
@@ -90,33 +80,16 @@ sys.path.insert(
 )
 import lane_lock  # noqa: E402
 import guest_proc  # noqa: E402
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 CORE_SOURCE = os.path.join(REPO_ROOT, "tests", "core", "core_read.mojo")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 READER = os.path.join(REPO_ROOT, "tests", "core", "btfext_reader.py")
-SDK_DIR = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 LAYOUTS_DIR = os.path.join(REPO_ROOT, "tests", "core", "layouts")
 
 # Guest release under test. The VM matrix selects the lane through
 # MOJOBPF_VNG_RELEASE; standalone runs keep the default release.
 VNG_RELEASE = os.environ.get("MOJOBPF_VNG_RELEASE", "v6.12")
 VNG_TIMEOUT = 900
-
-# Guest object route. The matrix default keeps Lane-A (the
-# committed kernel-behavior pins); MOJOBPF_GUEST_ROUTE=parsed
-# builds the probe through the parsed lowering for
-# route-equivalence runs while the C-free mutant shapes stay
-# fixed. Anything else fails loudly: a new route must earn its
-# own builder.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
-# Lowering model contract, pinned with
-# adapter_service.py LOWER_MODEL_ID; a skew fails
-# loudly at spec parse, never as a silent mismatch.
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 
 # Lane-agnostic prefill markers (u32, little-endian in the map value).
 # Low 16 bits are distinct per lane so every observed word is unique.
@@ -302,112 +275,32 @@ def expected_retval(lane, facts):
     return (marker & 0xFFFF) | (exists << 16)
 
 
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
-        )
-    return found
-
-
-def _parsed_spec(workdir, name):
-    """Write the core lowering spec the C++ tool consumes."""
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": "linux-bpfel-v3-core",
-        "entry": "xdp_entry",
-        "program_type": "xdp",
-        "section": "xdp",
-        "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "map": {
-            "symbol": "mojobpf_map0",
-            "type": 2,
-            "key_bits": 32,
-            "value_bits": 32768,
-            "max_entries": 1,
-            "flags": 0,
-        },
-    }
-    path = os.path.join(workdir, "%s.spec.json" % name)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
-    return path
-
-
 @guest_proc.consumes_source
-def build_object(source, workdir, name, route=None):
-    route = GUEST_ROUTE if route is None else route
-    if route not in ("lane-a", "parsed"):
-        raise EnvironmentFailure(
-            "unknown guest route %r: lane-a or parsed" % (route,)
-        )
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-         "-I", SDK_DIR, "-o", raw_path, source]
+def build_object(source, workdir, name):
+    """Build as a user does; keep the lowered program for the mutants."""
+    object_path = driver.build(
+        source, workdir, name,
+        driver.manifest(
+            source, ("array", 1, "bytes4096"), profile="linux-bpfel-v3-core"
+        ),
+        keep_ir=True,
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    if route == "lane-a":
-        proc = run_step(
-            [sys.executable, ADAPTER, "--input", raw_path,
-             "--output", adapted_path]
-        )
-    else:
-        spec_path = _parsed_spec(workdir, name)
-        report_path = os.path.join(workdir, name + ".report.json")
-        proc = run_step(
-            [_resolve_lower(), "--mode", "lower", "--input", raw_path,
-             "--spec", spec_path, "--report", report_path,
-             "--output", adapted_path, "--emit", "llvm"]
-        )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        ["llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-         adapted_path, "-o", object_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "llc failed for %s (exit %d):\n%s\n%s"
-            % (adapted_path, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return {"raw": raw_path, "adapted": adapted_path, "object": object_path}
+    return {
+        "lowered": os.path.join(workdir, name + ".bpf.ll"),
+        "object": object_path,
+    }
 
 
-def build_mutant(adapted_path, workdir, tag, replacements):
-    """Post-adapter textual mutation; asserts exact replacement counts."""
-    with guest_proc.open_consumed(adapted_path, "r", encoding="utf-8") as handle:
+def build_mutant(lowered_path, workdir, tag, replacements):
+    """Textual mutation of the lowered program; asserts exact replacement counts."""
+    with guest_proc.open_consumed(lowered_path, "r", encoding="utf-8") as handle:
         text = handle.read()
     for old, new, count in replacements:
         found = text.count(old)
         if found != count:
             raise AssertionError(
                 "mutant %s: expected %d of %r, found %d "
-                "(adapted IR drifted)" % (tag, count, old, found)
+                "(lowered program drifted)" % (tag, count, old, found)
             )
         text = text.replace(old, new)
     mutant_ll = os.path.join(workdir, "mutant_%s.bpf.ll" % tag)
@@ -598,7 +491,7 @@ def guest_run():
     for tool in ("mojo", "llc", "vng"):
         if shutil.which(tool) is None:
             raise EnvironmentFailure("%s not found on PATH" % tool)
-    for path in (CORE_SOURCE, ADAPTER, READER):
+    for path in (CORE_SOURCE, READER):
         if not os.path.isfile(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
     facts = load_lane_facts()
@@ -615,7 +508,7 @@ def guest_run():
     mutant_paths = {}
     for tag, replacements, _ in MUTANTS:
         mutant_paths[tag] = build_mutant(
-            built["adapted"], stage, tag, replacements
+            built["lowered"], stage, tag, replacements
         )
     patterns = {tag: pinned for tag, _, pinned in MUTANTS}
     script = GUEST_SCRIPT.format(

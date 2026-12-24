@@ -51,21 +51,27 @@ def beside(source, name="mojobpf.toml"):
 
 
 def manifest(source, *maps, kind="xdp", profile="linux-bpfel-v3"):
-    """Write a manifest; ``maps`` are pairs of map type and entries."""
+    """Write a manifest.
+
+    ``maps`` are pairs of map type and entries; a third element names another
+    value type than ``u64``. A CO-RE profile sets ``core``.
+    """
     entry, section = KINDS[kind]
     lines = [
         "schema_version = 1",
         "[project]", 'name = "program"',
-        "[target]", 'profile = "%s"' % profile, "core = false",
+        "[target]", 'profile = "%s"' % profile,
+        "core = %s" % ("true" if profile.endswith("-core") else "false"),
         "[artifact]", 'name = "program"',
         'source_license = "%s"' % LICENSE, 'kernel_license = "%s"' % LICENSE,
         "[[programs]]", 'source = "%s"' % os.path.basename(source),
         'entry = "%s"' % entry, 'program_type = "%s"' % kind,
         'section = "%s"' % section,
     ]
-    for index, (map_type, entries) in enumerate(maps):
+    for index, (map_type, entries, *other) in enumerate(maps):
         key, value = (
-            ("none", "none") if map_type == "ringbuf" else ("u32", "u64")
+            ("none", "none") if map_type == "ringbuf"
+            else ("u32", other[0] if other else "u64")
         )
         lines += [
             "[[maps]]", 'name = "mojobpf_map%d"' % index,

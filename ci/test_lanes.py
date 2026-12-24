@@ -94,7 +94,6 @@ OWNERS = {
         'tests/compile/test_route_dispatch.py',
         'tests/compile/test_struct_maps.py',
         'tests/compile/test_subset_rejection.py',
-        'tests/core/test_core_audit.py',
         'tests/core/test_core_build.py',
         'tests/core/test_core_object.py',
         'tests/differential/test_packets.py',

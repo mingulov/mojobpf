@@ -1520,6 +1520,25 @@ def test_a_relocated_read_needs_a_map_value(tmp_path, pointer):
   ret i32 %pid""", declarations=FIELDS), "MBPF314", "map value")
 
 
+@pytest.mark.parametrize("call", [
+    f"%v = call i64 @{READ_PID}(ptr %p)",
+    f"%v = call i32 @{READ_PID}(i64 %h)",
+    f"%v = call i32 @{READ_PID}(ptr %p, ptr %p)",
+    f"%v = call i32 @{HAS_SCX}(i32 0)",
+])
+def test_a_relocation_call_with_wrong_operands(tmp_path, call):
+    name = READ_PID if READ_PID in call else HAS_SCX
+    types = call.split("(", 1)[1].rstrip(")")
+    types = ", ".join(t.split()[0] for t in types.split(", "))
+    declared = call.split()[3]
+    refused(tmp_path, module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  {call}
+  ret i32 0""", declarations=DECLARATIONS + f"declare {declared} @{name}({types})\n"),
+        "MBPF313", "wrong operands")
+
+
 # --- random calculations -----------------------------------------------------
 
 def signed(value, bits):
