@@ -44,6 +44,7 @@ from mojobpf.toolchain import (  # noqa: E402
     ToolchainConfig,
     admit_tools,
     frontend_dialect_problem,
+    has_unfamiliar_attributes,
     probe_toolchain,
 )
 
@@ -2427,6 +2428,45 @@ def test_program_output_in_the_qualified_dialect():
     noinline = attrs.replace("#0 = { ", "#1 = { noinline ", 1)
     assert _dialect_problem(attrs=attrs + "\n" + noinline) is None
     assert _dialect_problem(attrs="attributes #0 = { nounwind }") is None
+
+
+def _program(group, attrs):
+    return "\n".join(
+        [
+            "declare i64 @llvm.smax.i64(i64, i64) #7",
+            'define dso_local i32 @"odd#9name"(ptr noundef %%0) %s {' % group,
+            "  ret i32 2",
+            "}",
+            attrs,
+            "attributes #7 = { nocallback nofree nosync nounwind }",
+        ]
+    )
+
+
+def test_attributes_of_an_ordinary_program():
+    attrs = _host_contract_lines()[2]
+    noinline = attrs.replace("#0 = { ", "#1 = { noinline ", 1)
+    both = attrs + "\n" + noinline
+    # The attributes of LLVM's own functions say nothing about Mojo.
+    assert not has_unfamiliar_attributes(_program("#0", attrs))
+    called = "define i64 @called(i64 %0) #1 {\n  ret i64 %0\n}\n"
+    assert not has_unfamiliar_attributes(called + _program("#0", both))
+    assert not has_unfamiliar_attributes(_program('section "a#7" #0', attrs))
+
+
+def test_attributes_that_the_contract_does_not_know():
+    attrs = _host_contract_lines()[2]
+    for change in (
+        "attributes #0 = { nounwind }",
+        attrs.replace(" }", ' "frame-pointer"="all" }'),
+        attrs.replace("#0 = { ", "#0 = { nounwind ", 1),
+    ):
+        assert has_unfamiliar_attributes(_program("#0", change)), change
+    # Mojo does not mark every function by itself.
+    noinline = attrs.replace("#0 = { ", "#0 = { noinline ", 1)
+    assert has_unfamiliar_attributes(_program("#0", noinline))
+    # A group that no line describes.
+    assert has_unfamiliar_attributes(_program("#3", attrs))
 
 
 def test_program_output_in_another_dialect():

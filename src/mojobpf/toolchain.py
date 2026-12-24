@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -134,8 +135,9 @@ LOCKFILE_NOT_CHECKED = "not_checked"
 # Qualified frontend LLVM dialect: the exact LLVM header lines the
 # qualified mojo emits for the frozen frontend target, plus the flags
 # reproducing them. A build compares the output of its own program with
-# them; `mojobpf doctor`, and a build whose compile failed, compile a
-# fixed probe source instead. A frontend whose LLVM drifted is refused
+# them. `mojobpf doctor` and `mojobpf check` compile a fixed probe source
+# instead, and so does a build whose compile failed or whose functions
+# have unfamiliar attributes. A frontend whose LLVM drifted is refused
 # with MBPF102. This deliberately duplicates the adapter's
 # HOST_* pins and the driver's FRONTEND_TARGET_FLAGS (toolchain.py
 # cannot import either layer);
@@ -330,8 +332,9 @@ def frontend_dialect_problem(
 
     Every layout and triple line must be the qualified one, and every
     attribute group that names a CPU must name the qualified CPU and
-    features. A group may hold other attributes besides: the lowering
-    judges those. A header line that is missing is its business too.
+    features. :func:`has_unfamiliar_attributes` finds the groups that
+    differ in another way. A header line that is missing is left to the
+    lowering.
     """
     target = PRODUCER_CONTRACT["attrs"].partition("{ ")[2].rpartition(" }")[0]
     for line in text.splitlines():
@@ -348,6 +351,30 @@ def frontend_dialect_problem(
                 key, line, mojo_version, llc_version, lockfile_path
             )
     return None
+
+
+def has_unfamiliar_attributes(text: str) -> bool:
+    """Whether a function of the program has attributes beyond the contract.
+
+    Mojo gives each function the qualified group, with ``noinline`` in
+    front when the program asks for it, which it does not do for all of
+    them. Anything else comes either from the program or from a Mojo
+    that drifted; only the fixed probe can tell. Functions that are only
+    declared, such as LLVM's own, do not count.
+    """
+    qualified = PRODUCER_CONTRACT["attrs"].partition("{ ")[2]
+    plain, noinline, used = set(), set(), set()
+    for line in text.splitlines():
+        if line.startswith("attributes #"):
+            name, _, body = line[len("attributes "):].partition(" = { ")
+            if body == qualified:
+                plain.add(name)
+            elif body == "noinline " + qualified:
+                noinline.add(name)
+        elif line.startswith("define "):
+            used.update(re.findall(r"#\d+", re.sub(r'"[^"]*"', "", line)))
+    familiar = used <= plain | noinline and used & plain
+    return bool(used and not familiar)
 
 
 def check_frontend_dialect(
@@ -1432,4 +1459,3 @@ def admit_tools(
     if failed:
         return {}, tuple(diagnostics)
     return by_name, tuple(diagnostics)
-
