@@ -121,7 +121,7 @@ PROGRAMS = {
 # These build, and the verifier must refuse them for this reason.
 REFUSED = {
     "refused_endless_loop": "infinite loop detected",
-    "refused_narrow_index": "max value is outside of the allowed memory range",
+    "refused_narrow_index": "invalid access to map value",
     "refused_null_check": "invalid mem access 'map_value_or_null'",
     "refused_past_guard": "invalid access to packet, off=34 size=1",
     "refused_signed_index": "register with unbounded min value",

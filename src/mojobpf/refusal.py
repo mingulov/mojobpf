@@ -66,7 +66,9 @@ REASONS = (
         r"invalid access to map value",
         "the program reads or writes outside the value of a map.",
         "keep the index or offset inside the size of the map's value: "
-        "compare it with a constant just before the access.",
+        "compare it with a constant just before the access. Compare the same "
+        "number that you use: after a conversion to a smaller type, such as "
+        "UInt8(n), the kernel does not connect the check with the access.",
     ),
     Reason(
         r"invalid access to memory",
