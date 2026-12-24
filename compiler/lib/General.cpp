@@ -838,7 +838,9 @@ private:
 // program may break.
 class NumberLimits {
 public:
-  explicit NumberLimits(Function &F) : Dominators(F) {}
+  // Frame is the context of an XDP program, if F has it.
+  explicit NumberLimits(Function &F, const Argument *Frame = nullptr)
+      : Dominators(F), Frame(Frame) {}
 
   ConstantRange of(const Value *V, const BasicBlock *At, unsigned Depth = 0) const {
     const unsigned Width = V->getType()->getIntegerBitWidth();
@@ -851,9 +853,30 @@ public:
     return I ? Limits.intersectWith(computed(*I, At, Depth + 1)) : Limits;
   }
 
+  // The length of a packet: it does not end before its start.
+  bool isPacketLength(const Value *V) const {
+    const Value *End, *Start;
+    return match(V, PatternMatch::m_Sub(PatternMatch::m_Value(End), PatternMatch::m_Value(Start))) &&
+           isFrameField(End, 4) && isFrameField(Start, 0);
+  }
+
 private:
   DominatorTree Dominators;
+  const Argument *Frame;
   mutable unsigned Steps = 100000;
+
+  // Whether V is a field of struct xdp_md, widened: data is at 0, data_end at 4.
+  bool isFrameField(const Value *V, uint64_t Offset) const {
+    const Value *Address;
+    if (!Frame || !match(V, PatternMatch::m_ZExt(PatternMatch::m_Load(
+                                PatternMatch::m_Value(Address)))) ||
+        !cast<User>(V)->getOperand(0)->getType()->isIntegerTy(32))
+      return false;
+    APInt At(64, 0);
+    Address = Address->stripAndAccumulateConstantOffsets(
+        Frame->getParent()->getDataLayout(), At, /*AllowNonInbounds=*/true);
+    return Address == Frame && At == Offset;
+  }
 
   // What the tests on the only way to At say about V.
   ConstantRange tested(const Value *V, const BasicBlock *At) const {
@@ -924,8 +947,10 @@ private:
     const ConstantRange Any = ConstantRange::getFull(Width);
     auto Part = [&](unsigned N) { return of(I.getOperand(N), At, Depth); };
     switch (I.getOpcode()) {
-    case Instruction::Add: case Instruction::Sub: case Instruction::Mul:
-    case Instruction::And:
+    case Instruction::Sub:
+      if (isPacketLength(&I)) return ConstantRange(APInt(Width, 0), APInt::getOneBitSet(Width, 32));
+      [[fallthrough]];
+    case Instruction::Add: case Instruction::Mul: case Instruction::And: case Instruction::Xor:
       return Part(0).binaryOp(cast<BinaryOperator>(I).getOpcode(), Part(1));
     // Only with a constant that LLVM and BPF treat in the same way.
     case Instruction::Shl: case Instruction::LShr: case Instruction::AShr:
@@ -1703,7 +1728,7 @@ private:
   // past a local variable, into its neighbors. Refuse that here, and the same
   // for the program's own access to a slot or a reserved record.
   Error checkMemoryBounds() {
-    const NumberLimits InEntry(*Entry);
+    const NumberLimits InEntry(*Entry, xdpFrame());
     std::optional<NumberLimits> InSub;
     if (Sub) InSub.emplace(*Sub);
     if (auto E = checkHelperMemory(InEntry, InSub ? *InSub : InEntry)) return E;
@@ -2166,6 +2191,7 @@ public:
     expandSignedMinMax(F);
     compareUnsigned(F);
     addressWhereUsed(F);
+    checkWhereUsed(F);
     hideDivisions(F);
     hideStackOffsets(F);
     putLoopHeadsFirst(F);
@@ -2305,13 +2331,30 @@ private:
     return AttributeList::get(C, Keep(All.getFnAttrs()), Keep(All.getRetAttrs()), Parameters);
   }
 
+  const Argument *xdpFrame() const {
+    return Spec.ProgramType == "xdp" ? Entry->getArg(0) : nullptr;
+  }
+
   // BPF v3 divides only unsigned numbers. Where a number can be negative,
   // divide its size and give the result the sign. The smallest number has no
   // positive counterpart, but as an unsigned number it is its own size.
   void divideUnsigned(Function &F) {
-    const NumberLimits Limits(F);
+    const NumberLimits Limits(F, &F == Entry ? xdpFrame() : nullptr);
     SmallVector<WeakTrackingVH, 8> Replaced;
     for (Instruction &I : make_early_inc_range(instructions(F))) {
+      // Mojo rounds a quotient down with "x >> 63" or "x < 0", which often is 0.
+      Value *Tested;
+      CmpPredicate Less;
+      const bool Asks = match(&I, PatternMatch::m_ICmp(Less, PatternMatch::m_Value(Tested),
+                                                       PatternMatch::m_Zero())) &&
+                        Less == CmpInst::ICMP_SLT && Tested->getType()->isIntegerTy();
+      if (Asks ? Limits.of(Tested, I.getParent()).isAllNonNegative()
+               : I.isShift() && Limits.of(&I, I.getParent()) == ConstantRange(
+                                    APInt(I.getType()->getIntegerBitWidth(), 0))) {
+        I.replaceAllUsesWith(Constant::getNullValue(I.getType()));
+        Replaced.push_back(&I);
+        continue;
+      }
       const bool Rest = I.getOpcode() == Instruction::SRem;
       if (!Rest && I.getOpcode() != Instruction::SDiv) continue;
       IRBuilder<> B(&I);
@@ -2428,10 +2471,11 @@ private:
 
   // Mojo's Int is signed, so "if i < 16" is a signed comparison. The kernel then
   // learns only the upper bound, and after a division it knows no lower one. If
-  // LLVM knows that no side is negative, the unsigned comparison has the same
+  // it is known that no side is negative, the unsigned comparison has the same
   // result and gives the kernel both bounds. This has to follow
   // expandSignedMinMax: max(a, 0) is not negative, but a can be.
   void compareUnsigned(Function &F) {
+    const NumberLimits Limits(F, &F == Entry ? xdpFrame() : nullptr);
     for (Instruction &I : instructions(F)) {
       auto *C = dyn_cast<ICmpInst>(&I);
       if (!C || !C->isSigned()) continue;
@@ -2445,7 +2489,9 @@ private:
         if (Fits.isSingleElement() || Fits.inverse().isSingleElement()) continue;
       }
       const SimplifyQuery Here(M.getDataLayout(), C);
-      if (isKnownNonNegative(C->getOperand(0), Here) && isKnownNonNegative(C->getOperand(1), Here))
+      if (all_of(C->operands(), [&](const Value *V) {
+            return Limits.isPacketLength(V) || isKnownNonNegative(V, Here);
+          }))
         C->setPredicate(C->getUnsignedPredicate());
     }
   }
@@ -2559,6 +2605,32 @@ private:
       }
       if (G->use_empty()) G->eraseFromParent();
     }
+  }
+
+  // Mojo also computes a check as early as it can. If the number moves to the
+  // stack before the branch, the kernel may not connect it with the check. So
+  // compare numbers with constants right before the branch that asks.
+  void checkWhereUsed(Function &F) {
+    SmallVector<WeakTrackingVH, 8> Early;
+    for (BasicBlock &Block : F) {
+      auto *Branch = dyn_cast<BranchInst>(Block.getTerminator());
+      if (!Branch || !Branch->isConditional()) continue;
+      SmallVector<Use *, 4> Work{&Branch->getOperandUse(0)};
+      while (!Work.empty()) {
+        Use &U = *Work.pop_back_val();
+        auto *I = dyn_cast<Instruction>(U);
+        if (!I || I->getParent() == &Block) continue;
+        const bool Joins = isa<SelectInst>(I) || I->isBitwiseLogicOp();
+        if (!Joins && !(isa<ICmpInst>(I) && isa<ConstantInt>(I->getOperand(1)))) continue;
+        Instruction *Copy = I->clone();
+        Copy->insertBefore(cast<Instruction>(U.getUser())->getIterator());
+        U.set(Copy);
+        Early.push_back(I);
+        if (Joins)
+          for (Use &Part : Copy->operands()) Work.push_back(&Part);
+      }
+    }
+    RecursivelyDeleteTriviallyDeadInstructionsPermissive(Early);
   }
 
   // The offset of V from the variable that all of V's sources point into.

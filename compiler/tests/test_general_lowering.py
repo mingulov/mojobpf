@@ -1594,6 +1594,40 @@ in:
                 quotient * 1000003 + rest) & M64, (a, b)
 
 
+@pytest.mark.parametrize("program_type,section,known", [
+    ("xdp", "xdp", True), ("socket", "socket", False),
+])
+def test_the_length_of_a_packet_is_not_negative(
+        tmp_path, program_type, section, known):
+    # Mojo's "length // 40", "length % 16" and "length < 16": the kernel has
+    # to see that no lower limit is missing. In other programs these two
+    # fields of the context are ordinary numbers.
+    text = module(BOUNDS + """\
+  %length = sub i64 %end, %data
+  %q = sdiv i64 %length, 40
+  %back = mul i64 %q, 40
+  %even = icmp eq i64 %back, %length
+  %signs = xor i64 %length, 40
+  %sign = ashr i64 %signs, 63
+  %less = select i1 %even, i64 0, i64 %sign
+  %floor = add i64 %q, %less
+  %last = srem i64 %length, 16
+  %under = icmp slt i64 %length, 0
+  %more = select i1 %under, i64 16, i64 0
+  %rest = add i64 %last, %more
+  %sum = add i64 %floor, %rest
+  %short = icmp slt i64 %length, 16
+  %v = select i1 %short, i64 %length, i64 %sum
+""" + STORE)
+    result, _, output = lower(
+        tmp_path, text, spec(program_type=program_type, section=section))
+    assert result.returncode == 0, result.stderr
+    lowered = output.read_text()
+    assert ("ashr" in lowered or "icmp slt" in lowered) is not known, lowered
+    assert ("udiv i64 %length, 40" in lowered) is known, lowered
+    assert ("and i64 %length, 15" in lowered) is known, lowered
+
+
 @pytest.mark.parametrize("operation,result", [
     ("sdiv i64 5, 0", 0), ("srem i64 5, 0", 5), ("srem i64 -5, 0", -5),
     ("sdiv i64 -7, 2", -3), ("srem i64 -7, 2", -1),
@@ -2258,6 +2292,33 @@ out:
     before, after = output.read_text().split("br i1 %c", 1)
     assert "i64 %x\n" not in before
     assert after.count("i64 %x\n") == 2
+
+
+def test_an_index_is_checked_next_to_the_branch(tmp_path):
+    # Between an early check and its branch the index may move to the stack
+    # and back. Some kernels then do not connect it with the check.
+    accepted(tmp_path, module(f"""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %m = add i64 %n, -60
+  %low = icmp sge i64 %m, 0
+  %high = icmp slt i64 %m, 16
+  %inside = and i1 %low, %high
+  %other = icmp eq i64 %n, 7
+  br i1 %other, label %seven, label %test
+seven:
+  %d = call i64 @{DELETE}(i64 1)
+  br label %test
+test:
+  br i1 %inside, label %in, label %out
+in:
+  %u = call i64 @{UPDATE}(i64 %m, i64 1, i64 0)
+  ret i32 2
+out:
+  ret i32 1"""))
+    lowered = (tmp_path / "out.ll").read_text()
+    block = lowered[lowered.index("\ntest:"):lowered.index("\nin:")]
+    assert block.count("icmp") >= 1 and " %n, 7" not in block, lowered
+    assert lowered.count("icmp") == block.count("icmp") + 1, lowered
 
 
 @pytest.mark.parametrize("base,moves", [
