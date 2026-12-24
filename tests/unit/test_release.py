@@ -249,16 +249,16 @@ def test_compare_requires_the_same_files_and_bytes(release, tmp_path, capsys):
     assert release.main(['compare', empty, empty]) == 1
 
 
-def test_only_a_pushed_tag_can_attest_or_draft():
+def test_only_a_pushed_tag_can_attest_or_publish():
     head, jobs = WORKFLOW.read_text(encoding='utf-8').split('\njobs:\n')
     assert re.search(r'^  push:\n    tags: \["v\*\.\*\.\*"\]\n  workflow_dispatch:$', head, re.M)
     parts = re.split(r'^  ([\w-]+):\n', jobs, flags=re.M)
     jobs = dict(zip(parts[1::2], parts[2::2]))
     writes = {name: re.findall(r'^      ([\w-]+): write$', job, re.M) for name, job in jobs.items()}
-    assert writes == {'check': [], 'build': [], 'attest': ['id-token', 'attestations'], 'draft': ['contents']}
-    for name in ('attest', 'draft'):
+    assert writes == {'check': [], 'build': [], 'attest': ['id-token', 'attestations'], 'publish': ['contents']}
+    for name in ('attest', 'publish'):
         assert "\n    if: github.event_name == 'push'\n" in '\n' + jobs[name], name
         # No repository code runs next to these tokens.
         assert 'actions/checkout@' not in jobs[name] and './' not in jobs[name], name
     assert 'needs: check\n' in jobs['build'] and 'needs: build\n' in jobs['attest']
-    assert 'needs: [check, attest]\n' in jobs['draft'] and '--draft' in jobs['draft']
+    assert 'needs: [check, attest]\n' in jobs['publish'] and '--verify-tag' in jobs['publish']
