@@ -19,13 +19,8 @@ entry = "trace_entry"
 program_type = "tracepoint"
 section = "tracepoint/syscalls/sys_enter_getpid"
 
-# The event shape: entry 0 holds the monitored TID as a
-# zero-extended u64, entry 1 the per-run attempt sequence, entry 2
-# the successful-output count, entry 3 the failed-output count.
-# Userspace initializes all four before attaching (filter TID,
-# then zeros); the kernel program reads entry 0, unconditionally
-# advances entry 1 per attempted output, and advances exactly one
-# of entries 2/3 per attempt from the output status.
+# Entry 0: thread ID to watch. 1: next sequence number. 2: records sent.
+# 3: outputs that failed.
 [[maps]]
 name = "mojobpf_map0"
 map_type = "array"
@@ -33,9 +28,7 @@ key_type = "u32"
 value_type = "u64"
 max_entries = 4
 
-# The healthy ring: 128 KiB holds the full deterministic workload
-# without loss. Ring-buffer maps carry no key/value vocabulary;
-# max_entries is the size of the ring in bytes.
+# The ring size in bytes. 128 KiB.
 [[maps]]
 name = "mojobpf_map1"
 map_type = "ringbuf"

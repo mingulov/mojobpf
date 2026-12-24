@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Mutation of the packet counter: entry 1 accumulates one per
-# invocation instead of the frame length (same action, different
-# byte sum). Exists for behavior-change proofs: any frame longer
-# than one byte observes the wrong sum. The unused length folds
-# away, so the object carries one more constant increment than the
-# qualified shape and the build driver refuses to publish it; the
-# raw pipeline still builds it for the in-guest proof.
+# packet_counter.mojo, but entry 1 counts one per packet instead of the
+# packet length. The tests use it to check that they see a wrong sum.
 
 from mojobpf.helpers import bpf_map_lookup, bpf_map_update
 from mojobpf.maps import BPF_ANY, MapHandle, key_slot, key_slot1, value_slot

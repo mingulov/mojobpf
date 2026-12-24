@@ -19,10 +19,7 @@ entry = "uprobe_entry"
 program_type = "uprobe"
 section = "uprobe"
 
-# The filter shape: entry 0 holds the expected probed-call
-# argument as a u64, entry 1 holds the match counter. Userspace
-# initializes both before attaching; the kernel program only ever
-# reads entry 0 and increments entry 1.
+# Entry 0: the argument value to look for. Entry 1: matching calls.
 [[maps]]
 name = "mojobpf_map0"
 map_type = "array"

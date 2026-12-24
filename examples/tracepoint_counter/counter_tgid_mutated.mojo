@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# TID/TGID confusion mutant of the tracepoint counter.
-#
-# Identical to counter.mojo except the filter compares the
-# thread-group ID (the high 32 bits of the helper-14 word) instead
-# of the thread ID (the low 32 bits). The shape is unchanged — the
-# audit admits it under the same tracepoint count vector and the
-# object carries the same add-immediate multiset — but the behavior
-# differs: a worker thread's TGID never equals its filter TID, so
-# the counter stays at zero where the base program counts exactly.
-# Exists for behavior-change proofs: a suite that cannot tell this
-# object from the base one is not observing the kernel.
-#
-# The context pointer is accepted but unused, as in the base
-# program. See counter.mojo for the TID discipline this mutant
-# deliberately violates.
+# counter.mojo, but it compares the process ID with the filter, not the
+# thread ID. So it does not count the calls of a worker thread.
 
 from std.ffi import external_call
 

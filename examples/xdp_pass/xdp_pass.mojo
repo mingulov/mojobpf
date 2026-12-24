@@ -1,16 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# XDP packet classifier written in Mojo.
+# Drop a packet if bit 0 of byte 14 is set, without the SDK.
 #
-# Behavior: drop the packet (return 1, XDP_DROP) when the frame holds at
-# least 15 bytes and bit 0 of byte 14 is set; pass it (return 2, XDP_PASS)
-# otherwise. Short frames take the pass path through the explicit bounds
-# check. The context argument is the kernel XDP metadata (data and data_end
-# packet offsets as two little-endian u32 words); the program reads both
-# words and one packet byte, then returns the action code.
-#
-# The module uses no main function, printing, heap allocation, Python
-# interop, exceptions, or runtime init. It exposes exactly one C-ABI entry
-# point returning a 32-bit action code for a context pointer.
+# Returns XDP_DROP (1) or XDP_PASS (2); a packet of fewer than 15 bytes
+# passes. Shows what the SDK does for you: read `data` and `data_end` from
+# the context, check the length and make a packet pointer.
 
 from std.sys import inlined_assembly
 
@@ -28,12 +21,8 @@ def xdp_entry(ctx: MutPointer[XdpMd, MutAnyOrigin]) abi("C") -> Int32:
     var data_end = words[unsafe_offset=1]
     if UInt64(data) + 15 > UInt64(data_end):
         return Int32(2)
-    # Reinterpret the loaded data address as a byte pointer. The empty
-    # assembly template with tied constraints (=r,0) is a pure register
-    # reinterpretation: it emits no instructions of its own, writes its
-    # output from the tied input, and keeps the verifier-visible
-    # packet-pointer arithmetic (base plus constant offset) intact for the
-    # bounds-checked load below.
+    # An empty assembly template only gives the number a pointer type, so
+    # the kernel sees the same packet pointer that was checked.
     var pkt = inlined_assembly[
         "", MutPointer[UInt8, MutAnyOrigin], constraints="=r,0", has_side_effect=False
     ](Int(data))

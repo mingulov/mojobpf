@@ -1,105 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Array, per-CPU array, hash, LRU hash, and per-CPU hash map definitions.
+# Maps: array, per-CPU array, hash, LRU hash and per-CPU hash.
 #
-# The supported maps hold u32 keys and u64 values, declared in the
-# standard loader-compatible form with map BTF: arrays, per-CPU
-# arrays, hash maps, LRU hash maps, and per-CPU hash maps with the
-# manifest-declared entry counts.
-# The map address is loaded from the map metadata section by
-# `MapHandle.load` (arrays), `PercpuHandle.load` (per-CPU
-# arrays, which additionally tags the program as per-CPU so the
-# pipeline emits the per-CPU map description),
-# `HashHandle.load` (hash maps, which tags the program as hash
-# so the pipeline emits the hash map description),
-# `LruHandle.load` (LRU hash maps, which tags the program as LRU
-# so the pipeline emits the LRU map description), or
-# `PercpuHashHandle.load` (per-CPU hash maps, which tags the
-# program as per-CPU hash so the pipeline emits the per-CPU-hash
-# map description). Key and value
-# slots are memory on the stack. Every call of `key_slot`, `key_slot1`,
-# `key_slot2` and `key_slot3` gives a new key, which holds 0, 1, 2 or
-# 3, and every call of `value_slot` a new value, which holds 0 until
-# the program writes it. Keep a slot in a variable to use it again.
+# Declare a map once, with `comptime`, and use it by that name:
 #
-# Mutation semantics (array and per-CPU array):
+#     comptime flows = HashMap["flows", Flow, Stats, 4096]
 #
-# * Lookup takes a key slot holding a valid key and returns a
-#   nullable result: branch on `is_null` before converting with
-#   `unsafe_value_ptr`. The kernel rejects any use that skips the
-#   check, even though an in-range lookup never misses.
-# * Update takes key and value slots plus flags. `BPF_ANY` (0) and
-#   `BPF_EXIST` replace the value. Every entry exists already, so
-#   the kernel answers `BPF_NOEXIST` with `-EEXIST`.
-# * The delete spelling lives in `helpers.mojo`. Both map kinds
-#   preallocate their entries, so deletion always fails in the
-#   kernel (`-EINVAL`). There is no from-program iteration
-#   spelling: programs walk entries with open-coded lookup
-#   sequences, and userspace walks live maps with the `bpf()`
-#   get-next-key command. Out-of-range access from userspace fails
-#   in the kernel instead of misdecoding.
+# The manifest needs no `[[maps]]` table. A program may use up to 64 maps.
+# Keys and values are integers of 8 to 64 bits, or structs of them without
+# padding (the kernel compares keys byte by byte). Arrays have `UInt32`
+# keys.
 #
-# Mutation semantics (hash maps):
+# * `lookup` returns a `MapValue`: test it, then read or change the stored
+#   value through `[]`. The kernel refuses a program that reads a result
+#   without the test.
+# * `update` and `delete` return 0 or a negative kernel error code. `delete`
+#   always fails on an array. A full LRU hash map drops an old entry where a
+#   full hash map refuses a new one.
+# * Changing a value through `[]` is not atomic. When several CPUs change
+#   one entry, use `value.add(n)` or `atomic_add`, or a per-CPU map.
 #
-# * Lookup takes a key slot and returns a nullable result with
-#   the same null-check discipline. Absent keys miss (null);
-#   present keys hit. A program that skips the check is rejected
-#   by the kernel verifier.
-# * Update takes key and value slots plus flags. `BPF_ANY`
-#   (0) creates the entry when the key is absent and replaces the
-#   value when it is present; `BPF_NOEXIST` and `BPF_EXIST` do only
-#   one of the two.
-# * A program's key slots cover exactly keys 0 through N-1 for
-#   an N-entry map, as with the preallocated kinds; userspace
-#   may additionally use any other u32 key up to the entry
-#   budget, and iteration order over those keys is unspecified.
-# * Delete removes the entry and reports success (`0`); deleting
-#   an absent key fails. There is no from-program iteration
-#   spelling: userspace walks live maps with the `bpf()`
-#   get-next-key command.
-#
-# Mutation semantics (LRU hash maps):
-#
-# * Lookup, update, and delete follow the hash discipline above:
-#   absent keys miss, `BPF_ANY` creates-or-replaces, delete
-#   removes and reports success. The one difference is the full
-#   map: where a hash update fails, an LRU update evicts the
-#   least-recently-used entry and inserts the new key.
-#
-# Mutation semantics (per-CPU hash maps):
-#
-# * Lookup, update, and delete follow the hash discipline above:
-#   absent keys miss, `BPF_ANY` creates-or-replaces, delete
-#   removes and reports success. Values are per-CPU: each CPU
-#   reads and writes its own slot, and userspace reads every
-#   CPU's slot.
-#
-# Maps declared in the source (`Map` and the names built on it):
-#
-# * One `comptime` declaration gives a map its name, kind, key and
-#   value types and entry count. Any number up to 64 may be used
-#   in one program, and the manifest needs no `[[maps]]` table.
-# * There are no slots: pass keys and values as they are. They are
-#   integers of at most 64 bits, or structs whose fields are such
-#   integers, fixed arrays of them (`FixedArray[UInt8, 16]`) and
-#   further structs. A struct may not have padding, the unused bytes
-#   that align a wide field after a narrow one: the kernel compares
-#   keys byte by byte.
-# * `lookup` returns a `MapValue`: test it, then read or change the
-#   stored value through `[]`. The kernel refuses to load a program
-#   that leaves the test out.
-# * `update` takes any of the three flags below. `update` and
-#   `delete` return 0 or a negative kernel error code; `delete`
-#   always fails on array maps.
-# * Changing a value through `[]` is not atomic: on an array or
-#   hash map that several CPUs change at once, counts can be lost.
-#   `value.add(n)` is atomic, and so is `atomic_add(value[].field,
-#   n)` for one field of a struct; both take integers of 32 and 64
-#   bits. Per-CPU maps have no such race.
-# * A program uses either these maps or the handles below, not both.
-#
-# Vocabulary outside this module (other map types, key/value widths,
-# helpers) is refused by the build driver and
-# the IR audit with named diagnostics; nothing silently falls back.
+# The handles (`MapHandle` and the others) and the slot functions are the
+# 1.0 interface, for maps declared in the manifest, with `UInt32` keys and
+# `UInt64` values. A program uses either the handles or maps declared in
+# the source, not both.
 
 from std.atomic import Atomic, Ordering
 from std.builtin.int import index as _to_int
@@ -429,7 +352,7 @@ comptime PercpuHashMap[
 
 @fieldwise_init
 struct MapHandle(ImplicitlyCopyable):
-    """Address of the single map, loaded from its metadata section."""
+    """The array map of the manifest. Pass `.load().addr` to the helpers."""
 
     var addr: Int64
 
@@ -447,18 +370,7 @@ struct MapHandle(ImplicitlyCopyable):
 
 @fieldwise_init
 struct PercpuHandle(ImplicitlyCopyable):
-    """Address of the single per-CPU map, loaded from its metadata section.
-
-    The map-address load is the same audited shape as
-    `MapHandle.load`; the additional kind tag marks the program as
-    per-CPU so the pipeline emits the per-CPU map description. The
-    tag ties the loaded address to its result through an empty
-    template, so the backend emits nothing for it; its value is
-    always the map address, and it is the value helper calls take
-    as their map operand. Every per-CPU handle load tags exactly
-    once; mixing tagged and untagged loads in one program is
-    refused.
-    """
+    """The per-CPU array map of the manifest. Pass `.load().addr` to the helpers."""
 
     var addr: Int64
 
@@ -482,18 +394,7 @@ struct PercpuHandle(ImplicitlyCopyable):
 
 @fieldwise_init
 struct HashHandle(ImplicitlyCopyable):
-    """Address of the single hash map, loaded from its metadata section.
-
-    The map-address load is the same audited shape as
-    `MapHandle.load`; the additional kind tag marks the program as
-    hash so the pipeline emits the hash map description. The tag
-    ties the loaded address to its result through an empty
-    template, so the backend emits nothing for it; its value is
-    always the map address, and it is the value helper calls take
-    as their map operand. Every hash handle load tags exactly
-    once; mixing tagged and untagged loads, or hash tags with
-    per-CPU tags, in one program is refused.
-    """
+    """The hash map of the manifest. Pass `.load().addr` to the helpers."""
 
     var addr: Int64
 
@@ -517,20 +418,7 @@ struct HashHandle(ImplicitlyCopyable):
 
 @fieldwise_init
 struct LruHandle(ImplicitlyCopyable):
-    """Address of the single LRU hash map, loaded from its metadata section.
-
-    The map-address load is the same audited shape as
-    `MapHandle.load`; the additional kind tag marks the program as
-    LRU so the pipeline emits the LRU map description. The tag
-    ties the loaded address to its result through an empty
-    template with a memory clobber, so the backend emits nothing
-    for it while the audit tells it apart from the per-CPU tag
-    (no side effect) and the hash tag (no clobber); its value is
-    always the map address, and it is the value helper calls take
-    as their map operand. Every LRU handle load tags exactly
-    once; mixing tagged and untagged loads, or LRU tags with
-    per-CPU or hash tags, in one program is refused.
-    """
+    """The LRU hash map of the manifest. Pass `.load().addr` to the helpers."""
 
     var addr: Int64
 
@@ -554,22 +442,7 @@ struct LruHandle(ImplicitlyCopyable):
 
 @fieldwise_init
 struct PercpuHashHandle(ImplicitlyCopyable):
-    """Address of the single per-CPU hash map, loaded from its metadata section.
-
-    The map-address load is the same audited shape as
-    `MapHandle.load`; the additional kind tag marks the program as
-    per-CPU hash so the pipeline emits the per-CPU-hash map
-    description. The tag ties the loaded address to its result
-    through an empty template with a memory clobber but no side
-    effect, so the backend emits nothing for it while the audit
-    tells it apart from the per-CPU tag (no clobber), the hash
-    tag (side effect, no clobber), and the LRU tag (side
-    effect); its value is always the map address, and it is the
-    value helper calls take as their map operand. Every
-    per-CPU-hash handle load tags exactly once; mixing tagged
-    and untagged loads, or per-CPU-hash tags with per-CPU,
-    hash, or LRU tags, in one program is refused.
-    """
+    """The per-CPU hash map of the manifest. Pass `.load().addr` to the helpers."""
 
     var addr: Int64
 
@@ -593,7 +466,11 @@ struct PercpuHashHandle(ImplicitlyCopyable):
 
 @inline(.always)
 def key_slot() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Make a new key slot that holds key 0."""
+    """Make a new key on the stack that holds 0.
+
+    Every call gives another key. Keep the result in a variable to use it
+    again.
+    """
     return inlined_assembly[
         "r0 = r10\nr0 += -4\n*(u32 *)(r0 + 0) = r1",
         MutPointer[UInt32, MutAnyOrigin],
@@ -604,11 +481,7 @@ def key_slot() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def key_slot1() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Make a new key slot that holds key 1.
-
-    The identical audited stack template as `key_slot`, holding the
-    second entry of a multi-entry map.
-    """
+    """Make a new key on the stack that holds 1."""
     return inlined_assembly[
         "r0 = r10\nr0 += -4\n*(u32 *)(r0 + 0) = r1",
         MutPointer[UInt32, MutAnyOrigin],
@@ -619,11 +492,7 @@ def key_slot1() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def key_slot2() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Make a new key slot that holds key 2.
-
-    The identical audited stack template as `key_slot`, holding the
-    third entry of a multi-entry map.
-    """
+    """Make a new key on the stack that holds 2."""
     return inlined_assembly[
         "r0 = r10\nr0 += -4\n*(u32 *)(r0 + 0) = r1",
         MutPointer[UInt32, MutAnyOrigin],
@@ -634,11 +503,7 @@ def key_slot2() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def key_slot3() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Make a new key slot that holds key 3.
-
-    The identical audited stack template as `key_slot`, holding the
-    fourth entry of a multi-entry map.
-    """
+    """Make a new key on the stack that holds 3."""
     return inlined_assembly[
         "r0 = r10\nr0 += -4\n*(u32 *)(r0 + 0) = r1",
         MutPointer[UInt32, MutAnyOrigin],

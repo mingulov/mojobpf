@@ -1,60 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Fixed-record ring-buffer event emitter written in Mojo.
+# Send one event through a ring buffer for each getpid call of one thread.
 #
-# Behavior: on every syscalls:sys_enter_getpid event, read the
-# current thread's PID/TID word with helper 14 and compare its
-# low 32 bits (the TID) against the filter in entry 0 of the
-# four-entry array map, returning 0 on a lookup miss or a filter
-# mismatch without emitting anything. On a match, take the next
-# per-run sequence number from entry 1 (incremented once per
-# attempted output, including failed ones, so gaps mean failed
-# outputs), read the CPU number (helper 8) and the monotonic
-# clock (helper 5), read the PID/TID word a second time for the
-# record's identity fields, stamp the 32-byte record (version,
-# size, TGID, TID, CPU, sequence, monotonic time) with one word
-# store per field, and emit it through the ring-buffer map with
-# the copy-output helper 130. A zero status increments the
-# successful-output count in entry 2; any nonzero status
-# increments the failed-output count in entry 3. With entry 0
-# holding a monitored TID and entries 1-3 starting at 0, the
-# producer side reconciles attempted = successful + failed, and
-# the drained records reconcile received = successful.
-#
-# TID discipline: helper 14 returns TGID in the high 32 bits and
-# TID in the low 32 bits. Only the low 32 bits select here; the
-# record carries both halves in their own fields. Both sides
-# observe the initial PID namespace, where the helper result and
-# gettid() agree.
-#
-# The PID/TID word is read twice on purpose: the filter read dies
-# at the comparison, and the record read happens after every
-# other helper call, so the record's identity fields span no
-# helper call and keep no derived bytes live across one. Word
-# stores plus this ordering keep the program frameless: at most
-# three words (sequence, CPU, clock) are live across any call.
-# A byte-at-a-time encoder spills, and any backend spill can
-# collide with the fixed key/value slots, so the spill gate
-# refuses spilling objects.
-#
-# The context pointer is accepted (the kernel passes it) but
-# unused: this program reads no tracepoint context payload fields,
-# whose layout is a separate unimplemented capability. The audit
-# refuses any use of the entry parameter.
-#
-# Ring size: this emitter uses the large (healthy) ring
-# (RINGBUF_SIZE_LARGE); emitter_small.mojo is the same program
-# against the small (saturation) ring. The size rides the
-# ring-buffer size tag so the adapter emits it without reading
-# the manifest; the manifest must declare the same size.
-#
-# This program is admitted under the event count vector (one
-# filter read through key 0, one filter PID/TID call, one
-# sequence pair through key 1, one CPU call, one clock call, one
-# record PID/TID call, one output call, one success pair through
-# key 2 on the zero-status branch, one failure pair through
-# key 3 on the nonzero branch). The filter value and the filter
-# result meet at the comparison; the sequence, CPU, and clock
-# necessarily meet after their producing calls.
+# Entry 0 of the array map holds the thread ID to watch, entry 1 the next
+# sequence number, entry 2 the records sent and entry 3 the failed outputs.
+# Returns 0. Shows a record filled on the stack and copied into the ring
+# with `bpf_ringbuf_output`. The ring here is RINGBUF_SIZE_LARGE, 128 KiB.
 
 from mojobpf.events import (
     EVENT_RECORD_SIZE,

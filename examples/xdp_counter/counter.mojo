@@ -1,28 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# XDP invocation counter written in Mojo.
+# Count packets and pass them all.
 #
-# Behavior: add one to entry 0 of the single-entry array map on every
-# invocation and return XDP_PASS (2). On a lookup miss, return
-# XDP_PASS without touching the map (an in-range array lookup never
-# misses; the check satisfies the kernel verifier). With the value
-# initialized to N by userspace, K sequential invocations observe
-# exactly N + K: the counter half of the packet workload, proven at
-# corpus scale with per-invocation map reads.
-#
-# This program counts invocations unconditionally: its action is a
-# constant PASS and it never inspects packet bytes. It stays as
-# subset documentation for the single-entry map shape (one
-# reinterpretation, one read-modify-write pair, no cross-call
-# packet values). The packet workload whole — content action plus
-# both counters in one program — is the packet_counter example. The
-# context pointer is accepted (the kernel passes it) but unused by
-# this counter.
-#
-# Pointer discipline mirrors the canonical round trip: the lookup
-# result is an unchecked integer (0 means null). The null check
-# below dominates the only dereference. Each helper call takes
-# freshly loaded inputs: no value is kept live across a helper call,
-# because a call clobbers the argument registers.
+# Adds one to entry 0 of the array map and returns XDP_PASS (2). Shows the
+# 1.0 map handles: look up, test the result, update.
 
 from mojobpf.helpers import bpf_map_lookup, bpf_map_update
 from mojobpf.maps import BPF_ANY, MapHandle, key_slot, value_slot

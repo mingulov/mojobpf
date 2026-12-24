@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Mutated XDP decision: drops when bit 0 of byte 14 is CLEAR, and the
-# subprogram call is gone (the inverted test is inline in the
-# entrypoint, so this mutant is a plain call-free classifier).
-#
-# This file exists so behavior tests can prove two things at once:
-# that the suites detect a source change (the drop and pass fixtures
-# swap their expected actions, so the unmutated expectations fail
-# against the rebuilt mutant and pass again once the mutation is
-# reverted), and that the base program's board genuinely depends on
-# the call shape (removing the call changes the observed behavior).
-# It builds under the base profile: no subprogram, no capability
-# beyond the classifier subset.
+# decision.mojo with the test inverted (drops when the bit is clear) and
+# written in the entry, without the function call.
 
 from mojobpf.packet import (
     XDP_DROP,
