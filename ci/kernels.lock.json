@@ -50,7 +50,7 @@
       "version": "1.41"
     }
   },
-  "generated_by": "tools/lock_refresh.py (reviewed; vng guest boots observed on fp43, lane debs carried over byte-identical; x86 lanes converted to KVM with the named v6.12-tcg fallback, debs/hashes unchanged; v7.2 + v7.4-rc1 KVM lanes pinned from observed cache debs 2026-11-08; v7.4-rc1 lane re-pinned to rc4 debs from observed cache 2026-11-24 per owner B+C direction)",
+  "generated_by": "tools/lock_refresh.py (reviewed; vng guest boots observed on fp43, lane debs carried over byte-identical; x86 lanes converted to KVM with the named v6.12-tcg fallback, debs/hashes unchanged; v7.2 + v7.4-rc1 KVM lanes pinned from observed cache debs 2026-11-08; v7.4-rc1 lane re-pinned to rc4 debs from observed cache 2026-11-24 per owner B+C direction; v7.4 release debs replace rc4 on 2026-12-24, hashes from the published CHECKSUMS)",
   "lanes": [
     {
       "accelerator": "kvm",
@@ -138,23 +138,23 @@
     },
     {
       "accelerator": "kvm",
-      "id": "v7.4-rc4-kvm",
+      "id": "v7.4-kvm",
       "kernel_debs": [
         {
-          "file": "linux-image-unsigned-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb",
-          "sha256": "26354ac0758c8b642f7218db02ba5dd9a37c5ee219c4e0a9797071d5e9e6b5a9"
+          "file": "linux-image-unsigned-7.4.0-070400-generic_7.4.0-070400.202612202132_amd64.deb",
+          "sha256": "a1a2830f406fec766c0bd1dc5c90926b35a8b2cd4b3b695df97513d6b8313c0e"
         },
         {
-          "file": "linux-modules-7.4.0-070400rc4-generic_7.4.0-070400rc4.202611230029_amd64.deb",
-          "sha256": "23275a0e00909a35ac11f95f5418e8e8cdff46fcf7f96a7255c88af7c4fb34ed"
+          "file": "linux-modules-7.4.0-070400-generic_7.4.0-070400.202612202132_amd64.deb",
+          "sha256": "1812f0cf1f50c5dc07be712b5910b21df1011cf3661de03302be5b91e85d68ab"
         }
       ],
-      "kernel_release": "7.4.0-070400rc4-generic",
-      "release": "v7.4-rc4",
+      "kernel_release": "7.4.0-070400-generic",
+      "release": "v7.4",
       "vng_argv_prefix": [
         "vng",
         "--run",
-        "v7.4-rc4"
+        "v7.4"
       ]
     },
     {

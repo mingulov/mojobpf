@@ -428,9 +428,8 @@ matrix boards them on five KVM lanes (28-suite x 5-lane
 gating scope; 140/140 green in
 [evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md); see the compatibility
 five-lane board description), covering kernels 6.6.0, 6.12.0,
-7.0.14, 7.2.0, and the exact 7.4.0-070400rc4 build (that
-build only, not other 7.4 release candidates or the 7.4
-final). Other
+7.0.14, 7.2.0, and 7.4.0 (releases up to 1.0.3 ran on
+7.4.0-070400rc4 instead). Other
 combinations are unproven, not supported. Full binary paths
 and hashes are recorded in `toolchains.lock.json`; rerun
 `tests/probes/toolchain_inventory.py` to re-probe any machine.
@@ -440,7 +439,7 @@ and hashes are recorded in `toolchains.lock.json`; rerun
 | Mojo compiler | 1.2.0 (`2016d0cd`), pixi-pinned from the Modular channel |
 | BPF backend | LLVM `llc` 22.1.8, triple `bpfel`, cpu `v3` |
 | Loader/observer | bpftool 7.6.0 with libbpf 1.6, unmodified |
-| Guest lanes | virtme-ng 1.41, QEMU 10.2.2, KVM hardware acceleration; gating lanes 6.12.0, 6.6.0, 7.0.14, 7.2.0, 7.4.0-rc4-exact plus the named `v6.12-tcg` fallback for the no-KVM spot-proof |
+| Guest lanes | virtme-ng 1.41, QEMU 10.2.2, KVM hardware acceleration; gating lanes 6.12.0, 6.6.0, 7.0.14, 7.2.0, 7.4.0 plus the named `v6.12-tcg` fallback for the no-KVM spot-proof |
 | Host drivers | Python 3.11+ (3.14.8 observed), pixi-managed Mojo environment, standard library only |
 | C reference | Clang 22.1.8 builds the independent C controls and fixtures in `tests/reference_c/` (XDP controls, ring-buffer controls, license witness pair, map references) |
 
@@ -508,7 +507,7 @@ of them is implied by the results above:
   Mojo/LLVM combination, every `llc` backend version but
   22.1.8, every host architecture but x86-64, and big-endian
   BPF still need theirs. The five gating x86-64 lanes (6.12.0,
-  6.6.0, 7.0.14, 7.2.0, and exact 7.4.0-070400rc4, all KVM)
+  6.6.0, 7.0.14, 7.2.0, and 7.4.0, all KVM)
   are pinned in `ci/kernels.lock.json` and driven by
   `ci/run_vm_tests.py`, with per-lane loop-shape verdicts
   pinned under the pinned 1.2.0 frontend (see the

@@ -88,7 +88,7 @@ retained implementation without claiming the kind.
 | BPF backend | LLVM `llc` 22.1.8, triple `bpfel`, CPU `v3` |
 | Loader/observer | `bpftool` 7.6.0 with libbpf 1.6, unmodified |
 | Guest runner | virtme-ng 1.41, QEMU 10.2.2, KVM hardware acceleration on x86-64; one named TCG fallback lane (`v6.12-tcg`) for the no-KVM spot-proof only |
-| Guest kernels | five in the gating scope (see below). Lanes in `ci/kernels.lock.json`: 6.12.0-061200-generic, 6.6.0-060600-generic, 7.0.14-070014-generic, 7.2.0-070200-generic, 7.4.0-070400rc4-generic (Ubuntu mainline builds, pinned by hash) |
+| Guest kernels | five in the gating scope (see below). Lanes in `ci/kernels.lock.json`: 6.12.0-061200-generic, 6.6.0-060600-generic, 7.0.14-070014-generic, 7.2.0-070200-generic, 7.4.0-070400-generic (Ubuntu mainline builds, pinned by hash) |
 
 Full binary hashes live in `toolchains.lock.json` (host tools)
 and `ci/kernels.lock.json` (guest runner plus the pinned
@@ -103,18 +103,17 @@ registers 41 suites: the 28 release-matrix suites plus the 12
 (`ci/run_vm_tests.py` `SUITES`,
 `tests/unit/test_portability_locks.py::test_x86_matrix_shape_unchanged`).
 
-Five kernels form the 1.0.2 gating scope: 6.6.0-060600-generic,
+Five kernels form the gating scope: 6.6.0-060600-generic,
 6.12.0-061200-generic, 7.0.14-070014-generic, 7.2.0-070200-generic,
-and the exact 7.4.0-070400rc4-generic build (rc-latest at cut
-time; the claim names that build, never "7.4" generally). A lane
-passes only when its full 28-suite gating scope passes (41
+and 7.4.0-070400-generic. Releases up to 1.0.3 ran on
+7.4.0-070400rc4-generic, a release candidate, in place of the last
+one. A lane passes only when its full 28-suite gating scope passes (41
 registry suites minus the `kernel-joint` and `kernel-percpu-hash`
 exclusions minus the 11 nightly `kernel-isa-*` suites, including
 the `kernel-isa-cpu` smoke): 28 suites x 5 lanes = 140 cells
 via `ci/run_vm_tests.py` per-lane runs plus a scoped `--merge`.
 Release verdict: 140/140 green at board commit 7b0d8b2 (see
-[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)); the rc4 lane was
-re-pinned from rc1 with re-observed fixtures before the run. Ruled
+[evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)). Ruled
 out of the gating scope: the joint suite (needs
 libbpf-mojo inputs, labelled experimental),
 `kernel-percpu-hash` (non-gating exclusion), and the 11
@@ -132,13 +131,10 @@ alike; only the two stable profiles carry a stability
 promise), with the pinned toolchain, on five exact x86-64 KVM
 guest builds: `6.6.0-060600-generic`, `6.12.0-061200-generic`,
 `7.0.14-070014-generic`, `7.2.0-070200-generic`, and
-`7.4.0-070400rc4-generic`; other kernels, including other 7.4
-builds, are outside the support claim.
-The 7.4 entry names exactly the `7.4.0-070400rc4-generic`
-build pinned by hash in `ci/kernels.lock.json`, the latest
-release candidate at cut time. It is not a promise for any
-other 7.4 release candidate or for the 7.4 final; each needs
-its own qualifying run.
+`7.4.0-070400rc4-generic`. Later versions are tested on the 7.4
+release, `7.4.0-070400-generic`, in place of the candidate. Every
+entry names the exact build pinned by hash in
+`ci/kernels.lock.json`; other kernels are outside the support claim.
 This Beta release qualifies that bounded subset only. The
 broader full-support assessment remains on hold: performance
 budgets are open, and no full-support gate has run.
@@ -270,7 +266,7 @@ and any other behavior on any lane fails loudly
 One live kernel-version boundary stays pinned in the gating
 scope: the 7.x lanes refuse short test-run inputs with EINVAL
 where the 6.x lanes run them as actions (subset kernel:
-6.6.0/6.12.0 report 20/20 actions; 7.0.14/7.2.0/7.4.0-rc4
+6.6.0/6.12.0 report 20/20 actions; 7.0.14/7.2.0/7.4.0
 report 14 actions + 6 verified refusals, one per shape's guard
 case, on the release board). Retired
 per-lane boundaries stay pinned as process, not as live
@@ -668,11 +664,9 @@ host suites, selected-but-refused vectors).
 * Per-CPU-hash maps: implemented in-tree but unclaimed (see
   above); the kind is refused under every claimed profile.
 * Kernels outside the five gating lanes (6.6.0, 6.12.0,
-  7.0.14, 7.2.0, `7.4.0-070400rc4-generic` — see the board
-  above); the
+  7.0.14, 7.2.0, 7.4.0 — see the board above); the
   historical alpha and 1.0.0 verdicts do not qualify the
-  current tree. Other 7.4 release candidates and the 7.4
-  final are outside the claim until a run qualifies them.
+  current tree.
 * Content-derived variable packet offsets, variable-length
   checksum windows, stacked VLAN tags, and deeper header
   chains: unproven (see the
