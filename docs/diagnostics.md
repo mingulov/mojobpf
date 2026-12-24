@@ -148,7 +148,7 @@ addresses.
 | MBPF212 | build.adapter | error | Malformed adapter response (fail closed) | Response path |
 | MBPF213 | build.setup | error | Program entry is not a supported root | Manifest path and entry |
 | MBPF214 | manifest.parse | error | Map name is not a supported map | Manifest path and map |
-| MBPF215 | manifest.parse | error | Manifest declares more maps than the pair form admits | Manifest path |
+| MBPF215 | manifest.parse | error | The manifest lists more maps than a source without map declarations can have. Leave maps that the source declares out of the manifest: delete their `[[maps]]` tables | Manifest path |
 | MBPF216 | build.backend | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or names one it never uses | Built object path, or manifest path and map |
 | MBPF217 | build.setup | error | Program entry disagrees with its section/program-type pair | Manifest path and entry |
 | MBPF218 | build.setup | warning | Packaged adapter ran without lockfile pins (not release-qualifying) | Lockfile path |

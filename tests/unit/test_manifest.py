@@ -1112,6 +1112,21 @@ def test_parse_rejects_three_maps():
     expect_code(text, "MBPF215")
 
 
+def test_too_many_maps_say_what_to_delete():
+    text = ROUTE_MANIFEST + RINGBUF_COMPANION + (
+        "[[maps]]\n"
+        'name = "hits"\n'
+        'map_type = "array"\n'
+        'key_type = "u32"\n'
+        'value_type = "u64"\n'
+        "max_entries = 1\n"
+    )
+    found = expect_code(text, "MBPF215")
+    assert "lists 3 maps" in found.explanation
+    assert "'hits'" in found.explanation
+    assert "leave them out of the manifest: delete these" in found.remedy
+
+
 def test_parse_accepts_event_pair():
     manifest_path, _tmpdir = write_project(
         ROUTE_MANIFEST + RINGBUF_COMPANION

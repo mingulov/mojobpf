@@ -1077,12 +1077,15 @@ def test_gate_215_extra_maps():
     )
     assert diagnostic.stage == "manifest.parse", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF215 (manifest.parse/error): manifest declares 2 maps; '
-            'the pair must be one state map plus its ring-buffer '
-            'companion (map_type ringbuf); location: '
-            '<tmp>/mojobpf.toml: maps; remedy: declare at most one map, '
-            'or the event pair of a state map plus its ring-buffer '
-            'companion; wider shapes need a reviewed route'
+            "MBPF215 (manifest.parse/error): the manifest lists 2 maps "
+            "('mojobpf_map0', 'mojobpf_map1'); without map declarations "
+            "in the Mojo source it can list one map, or one map and one "
+            "with map_type ringbuf; location: <tmp>/mojobpf.toml: maps; "
+            "remedy: declare the maps in the Mojo source, such as "
+            '`comptime hits = ArrayMap["hits", UInt64, 256]`, and leave '
+            "them out of the manifest: delete these [[maps]] tables. For "
+            "a source that uses MapHandle or a similar handle, keep only "
+            "the table of the map that it uses"
         ), root)
     manifest = manifest_neighbor(
         GATE_MANIFEST + GATE_MAP, sources=("main.mojo",)
