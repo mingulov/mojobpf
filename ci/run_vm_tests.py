@@ -195,8 +195,7 @@ LANE_SUITE_EXCLUSIONS = {
 }
 
 # Suites outside the gating scope: the two suites every lane
-# excludes above, plus the per-instruction ISA suites, which are
-# not in the release scope (SUITES in ci/release_attestation.py).
+# excludes above, plus the per-instruction ISA suites.
 # Everything else in SUITES gates, so a new suite gates by default.
 NON_GATING_SUITES = frozenset(
     (
