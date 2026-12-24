@@ -30,9 +30,9 @@ SOURCES = [
 ]
 
 
-def lower(tmp_path, source, request, *, emit='llvm', permissive=False):
+def lower(tmp_path, source, request, *, emit='llvm', permissive=False, indent=None):
     request_path = tmp_path / 'spec.json'
-    request_path.write_text(json.dumps(request))
+    request_path.write_text(json.dumps(request, indent=indent))
     output = tmp_path / ('lowered.bc' if emit == 'bitcode' else 'lowered.ll')
     report_path = tmp_path / 'lower.report.json'
     argv = [lower_tool(), '--mode', 'lower', '--input', source,
@@ -316,6 +316,33 @@ def test_lower_write_failures_never_claim_success(tmp_path,owner,failure):
     if owner == 'output':
         payload = json.loads(report.read_text())
         assert payload['ok'] is False and payload['diagnostics'][0]['code'] == 'MBPF106'
+
+
+def test_unwritable_output_reports_the_write_stage_and_the_full_proof(tmp_path):
+    # The proof is complete before the output is opened, so the report
+    # keeps it and names the failed step.
+    source = tmp_path / 'source.ll'
+    source.write_text(module(MAP_BODY, DECLS))
+    (tmp_path / 'lowered.ll').mkdir()
+    result, report, output = lower(tmp_path, source, spec(True))
+    refusal(result, report, 'MBPF106')
+    assert [row['stage'] for row in report['diagnostics']] == ['adapter.write']
+    assert report['diagnostics'][0]['location'] == str(output)
+    assert 'output_digest' not in report
+    assert 'source_audit' in report['target_facts']
+    assert len(report['proof_obligations']) == 11 and report['transformations']
+
+
+def test_spec_digest_covers_the_specification_file_as_written(tmp_path):
+    source = tmp_path / 'source.ll'
+    source.write_text(module(MAP_BODY, DECLS))
+    digests = []
+    for indent in (None, 2):
+        result, report, output = lower(tmp_path, source, spec(True), indent=indent)
+        lower_success(result, report, output)
+        assert report['spec_digest'] == digest(tmp_path / 'spec.json')
+        digests.append(report['spec_digest'])
+    assert digests[0] != digests[1], 'equal content in two formats must differ'
 
 
 @pytest.mark.parametrize('bitcode',[False,True])
