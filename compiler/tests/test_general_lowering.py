@@ -9,6 +9,7 @@ and has a BPF object; they do not pin instruction sequences.
 """
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -858,7 +859,9 @@ def test_a_struct_that_is_needed_later_keeps_its_place(
 
 def test_what_a_struct_or_an_atomic_add_gets_is_frozen(tmp_path):
     # Each field by itself: in the struct, in one it is copied from, and in a
-    # function that is not inlined.
+    # function that is not inlined. The text is the only witness: all values
+    # of an accepted program are defined, so a missing freeze changes nothing
+    # that can be observed until another rule of the lowering fails too.
     text = module(BOUNDS + f"""\
   %k = alloca {{ i32, i32 }}
   %s = alloca {{ i64, i64 }}
@@ -1114,8 +1117,8 @@ found:
   br label %b""",
 ], ids=["value", "key", "amount"])
 def test_a_divisor_that_unrolling_makes_zero(tmp_path, sink):
-    # Without a guard for the divisor, LLVM removes a freeze of the result and
-    # then makes the result undefined.
+    # Shows that the divisor has its guard. The next test shows what happens
+    # to the result without one.
     body = f"""\
   br label %a
 a:
@@ -1137,6 +1140,43 @@ done:
         assert results(tmp_path, module(body)) == (2, {})
     else:
         assert results(tmp_path, module(body)) == (2, {1: 1})
+
+
+def test_an_undefined_result_is_written_as_zero(tmp_path):
+    # The same loop after the checks, without the guard. LLVM removes the
+    # freeze and makes the first result undefined. The backend would drop its
+    # store, and the kernel would read old stack bytes.
+    source, bindings = tmp_path / "in.ll", tmp_path / "none.json"
+    bindings.write_text("{}")
+    source.write_text("""\
+target datalayout = "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+target triple = "bpfel-unknown-none"
+define i32 @entry(ptr %ctx) {
+start:
+  %cell = alloca i64, align 8
+  br label %a
+a:
+  %i = phi i64 [ 0, %start ], [ %next, %a ]
+  %x = phi i64 [ 0, %start ], [ 8, %a ]
+  %v = urem i64 1, %x
+  %f = freeze i64 %v
+  store i64 %f, ptr %cell, align 8
+  %r = call i64 inttoptr (i64 3 to ptr)(ptr %ctx, ptr %cell)
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 2
+  br i1 %more, label %a, label %done
+done:
+  ret i32 2
+}
+""")
+    driver = os.environ.get("MOJOBPF_AUDIT_DRIVER") or (
+        lower_tool().with_name("mojobpf-audit-driver")
+    )
+    lowered = checked([driver, "--analysis", "optimized", "--input", source,
+                       "--bindings", bindings]).stdout
+    stores = [line.split(",")[0].strip() for line in lowered.splitlines()
+              if line.lstrip().startswith("store ")]
+    assert stores == ["store i64 0", "store i64 1"], lowered
 
 
 def test_a_block_that_shifts_before_its_count_is_defined(tmp_path):
