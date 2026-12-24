@@ -118,13 +118,24 @@ def build(tmp_path, source, *, entry="program", profile="linux-bpfel-v3",
     ))
 
 
-def built(tmp_path, source, **options):
+def execute(path, section):
+    """Run over a few packets. The interpreter faults when the program uses
+    a register or stack byte that it never set."""
+    machine = Machine(path, section=section)
+    for packet in packets(40):
+        machine.run(packet, None if section == "xdp" else bytes(192))
+
+
+def built(tmp_path, source, *, runs=True, **options):
     result = build(tmp_path, source, **options)
     assert result.success, [
         (d.code, d.explanation, d.location) for d in result.diagnostics
     ]
     assert [d for d in result.diagnostics if d.severity == "error"] == []
-    return tmp_path / "out" / "general.bpf.o"
+    path = tmp_path / "out" / "general.bpf.o"
+    if runs:
+        execute(path, options.get("section", "xdp"))
+    return path
 
 
 def facts(path):
