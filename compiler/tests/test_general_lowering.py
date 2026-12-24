@@ -12,6 +12,10 @@ import json
 import os
 from pathlib import Path
 import re
+
+
+import random
+import struct
 import sys
 
 import pytest
@@ -927,6 +931,173 @@ def test_atomic_add_to_a_local_variable(tmp_path):
   ret i32 2"""), "MBPF322", "local variable", line="atomicrmw")
 
 
+# --- random calculations -----------------------------------------------------
+
+def signed(value, bits):
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+# What each operation gives for numbers of n bits, before the result is cut
+# to n bits. A shift uses the low bits of its count, x / 0 is 0 and x % 0 is x.
+BINARY = {
+    "add": lambda a, b, n: a + b,
+    "sub": lambda a, b, n: a - b,
+    "mul": lambda a, b, n: a * b,
+    "udiv": lambda a, b, n: a // b if b else 0,
+    "urem": lambda a, b, n: a % b if b else a,
+    "and": lambda a, b, n: a & b,
+    "or": lambda a, b, n: a | b,
+    "xor": lambda a, b, n: a ^ b,
+    "shl": lambda a, b, n: a << b % n,
+    "lshr": lambda a, b, n: a >> b % n,
+    "ashr": lambda a, b, n: signed(a, n) >> b % n,
+}
+COMPARISONS = {
+    "eq": lambda a, b: a == b, "ne": lambda a, b: a != b,
+    "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
+    "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b,
+}
+FUNCTIONS = {
+    "umin": lambda a, b, n: min(a, b),
+    "umax": lambda a, b, n: max(a, b),
+    "smin": lambda a, b, n: min(signed(a, n), signed(b, n)),
+    "smax": lambda a, b, n: max(signed(a, n), signed(b, n)),
+    "uadd.sat": lambda a, b, n: min(a + b, (1 << n) - 1),
+    "usub.sat": lambda a, b, n: max(a - b, 0),
+    "fshl": lambda a, b, n: (a << n | a) << b % n >> n,
+    "fshr": lambda a, b, n: (a << n | a) >> b % n,
+    "abs": lambda a, b, n: abs(signed(a, n)),
+    "ctlz": lambda a, b, n: n - a.bit_length(),
+    "cttz": lambda a, b, n: (a & -a).bit_length() - 1 if a else n,
+    "ctpop": lambda a, b, n: a.bit_count(),
+    "bswap": lambda a, b, n: int.from_bytes(a.to_bytes(n // 8, "little")),
+    "bitreverse": lambda a, b, n: int(f"{a:0{n}b}"[::-1], 2),
+}
+ONE_OPERAND = ("ctpop", "bswap", "bitreverse")
+WITH_FLAG = ("abs", "ctlz", "cttz")
+
+
+def random_calculation(rng, length):
+    """IR that computes %v from the numbers %a and %b, and the same in Python.
+
+    The second result maps a and b to the expected %v.
+    """
+    lines, steps = [], []
+    names = {8: [], 16: [], 32: [], 64: ["%a", "%b"]}
+
+    def operand(n):
+        """A name or a constant, and how to find its value."""
+        if names[n] and rng.random() < 0.8:
+            name = rng.choice(names[n][-6:])
+            return name, lambda known: known[name]
+        number = rng.choice((0, 1, 7, -1, 1 << n - 1, rng.getrandbits(n)))
+        number &= (1 << n) - 1
+        return str(number), lambda known: number
+
+    def emit(n, text, value):
+        name = f"%x{len(lines)}"
+        lines.append(f"  {name} = {text}")
+        steps.append((name, lambda known: value(known) & (1 << n) - 1))
+        names[n].append(name)
+
+    def cast(n, source, m):
+        name, x = source, lambda known: known[source]
+        kind = "trunc" if m > n else rng.choice(("zext", "sext"))
+        emit(n, f"{kind} i{m} {name} to i{n}",
+             (lambda known: signed(x(known), m)) if kind == "sext" else x)
+
+    for n in (8, 16, 32):
+        cast(n, rng.choice(("%a", "%b")), 64)
+    while len(lines) < length:
+        n = rng.choice((8, 16, 32, 64))
+        (a, x), (b, y) = operand(n), operand(n)
+        form = rng.choice(("binary", "binary", "function", "compare", "cast"))
+        if form == "binary":
+            name = rng.choice(list(BINARY))
+            # A constant count of the width or more is refused.
+            if "sh" in name and not b.startswith("%"):
+                b, y = "3", lambda known: 3
+            emit(n, f"{name} i{n} {a}, {b}",
+                 lambda known, f=BINARY[name], x=x, y=y, n=n:
+                 f(x(known), y(known), n))
+        elif form == "function":
+            name = rng.choice(list(FUNCTIONS))
+            if name == "bswap" and n == 8:
+                continue
+            arguments = f"i{n} {a}" + (
+                "" if name in ONE_OPERAND else ", i1 false"
+                if name in WITH_FLAG else f", i{n} {a}, i{n} {b}"
+                if name in ("fshl", "fshr") else f", i{n} {b}")
+            emit(n, f"call i{n} @llvm.{name}.i{n}({arguments})",
+                 lambda known, f=FUNCTIONS[name], x=x, y=y, n=n:
+                 f(x(known), y(known), n))
+        elif form == "compare":
+            name = rng.choice(list(COMPARISONS))
+            sign = "" if name in ("eq", "ne") else rng.choice("su")
+            test = f"%c{len(lines)}"
+            lines.append(f"  {test} = icmp {sign}{name} i{n} {a}, {b}")
+            steps.append((test, lambda known, f=COMPARISONS[name], x=x, y=y,
+                          n=n, sign=sign: f(*(
+                              signed(z(known), n) if sign == "s" else z(known)
+                              for z in (x, y)))))
+            (c, p), (d, q) = operand(n), operand(n)
+            emit(n, f"select i1 {test}, i{n} {c}, i{n} {d}",
+                 lambda known, test=test, p=p, q=q:
+                 p(known) if known[test] else q(known))
+        else:
+            m = rng.choice([m for m in names if m != n])
+            cast(n, rng.choice(names[m]), m)
+    # Every number that was computed counts in the result.
+    total, everything = "0", [(x, n) for n in names for x in names[n]]
+    for i, (name, n) in enumerate(everything):
+        if n < 64:
+            lines.append(f"  %w{i} = zext i{n} {name} to i64")
+        lines += [f"  %p{i} = mul i64 {total}, 31",
+                  f"  %t{i} = add i64 %p{i}, {name if n == 64 else f'%w{i}'}"]
+        total = f"%t{i}"
+    lines.append(f"  %v = add i64 {total}, 0")
+
+    def expected(a, b):
+        known, digest = {"%a": a, "%b": b}, 0
+        for name, value in steps:
+            known[name] = value(known)
+        for name, _ in everything:
+            digest = digest * 31 + known[name]
+        return digest & (1 << 64) - 1
+
+    return "\n".join(lines), expected
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_random_calculations(tmp_path, seed):
+    rng = random.Random(seed)
+    text, expected = random_calculation(rng, 60)
+    _, built = accepted(tmp_path, module(BOUNDS + """\
+  %limit = add i64 %data, 16
+  %short = icmp ugt i64 %limit, %end
+  br i1 %short, label %out, label %in
+out:
+  ret i32 1
+in:
+  %p = call ptr asm "", "=r,0"(i64 %data)
+  %a = load i64, ptr %p, align 1
+  %q = getelementptr i8, ptr %p, i64 8
+  %b = load i64, ptr %q, align 1
+""" + text + STORE))
+    machine = Machine(built)
+    limits = [0, 1, *(1 << n - 1 for n in (8, 16, 32, 64))]
+    limits += [x - 1 for x in limits[2:]] + [(1 << 64) - 1]
+    for _ in range(40):
+        a, b = (
+            rng.choice((rng.choice(limits), rng.getrandbits(64)))
+            for _ in "ab"
+        )
+        assert machine.run(struct.pack("<QQ", a, b)) == 2
+        assert machine.read_map("m")[1] == expected(a, b), (
+            f"a = {a:#x}, b = {b:#x}\n{text}"
+        )
+
+
 # --- instructions, data and stack -------------------------------------------
 
 @pytest.mark.parametrize("body,code,word", [
@@ -950,13 +1121,13 @@ def test_atomic_add_to_a_local_variable(tmp_path):
     ("  %d = alloca i64, i64 %n\n  store i64 1, ptr %d\n"
      "  %e = getelementptr i64, ptr %d, i64 %n\n  %v = load i64, ptr %e",
      "MBPF310", "compile time"),
-    ("  %v = call i64 @llvm.cttz.i64(i64 %n, i1 false)",
-     "MBPF304", "llvm.cttz"),
+    ("  %v = call i64 @llvm.sshl.sat.i64(i64 %n, i64 1)",
+     "MBPF304", "llvm.sshl.sat"),
     ("  call void @llvm.trap()\n  %v = add i64 1, 1", "MBPF304",
      "llvm.trap"),
 ], ids=["atomic-sub", "atomic-16", "atomic-unaligned", "atomic-volatile",
         "volatile", "undef", "shift", "remainder", "constant", "wide",
-        "float", "variable-array", "cttz", "trap"])
+        "float", "variable-array", "intrinsic", "trap"])
 def test_instructions(tmp_path, body, code, word):
     refused(tmp_path, module(
         f"  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"
@@ -975,7 +1146,7 @@ INTRINSICS = [
     "umin.iN(iN %x, iN 3)", "umax.iN(iN %x, iN 3)",
     "smin.iN(iN %x, iN 3)", "smax.iN(iN %x, iN 3)",
     "abs.iN(iN %x, i1 false)", "bswap.iN(iN %x)", "bitreverse.iN(iN %x)",
-    "ctpop.iN(iN %x)", "ctlz.iN(iN %x, i1 false)",
+    "ctpop.iN(iN %x)", "ctlz.iN(iN %x, i1 false)", "cttz.iN(iN %x, i1 false)",
     "fshl.iN(iN %x, iN %x, iN 3)", "fshr.iN(iN %x, iN %x, iN 3)",
     "uadd.sat.iN(iN %x, iN 3)", "usub.sat.iN(iN %x, iN 3)",
 ]

@@ -1017,7 +1017,8 @@ private:
       return Error::success();
     case Instruction::SDiv: case Instruction::SRem:
       return refuse("MBPF321", "signed division has no BPF v3 instruction",
-                    "divide unsigned values, or shift right to divide by a power of two", &I);
+                    "divide unsigned values; for a power of two, write 'x >> 3' for 'x // 8' and "
+                    "'x & 7' for 'x % 8'", &I);
     case Instruction::Load:
       return cast<LoadInst>(I).isSimple() ? Error::success() : refuseOrdering(I);
     case Instruction::Store:
@@ -1073,8 +1074,8 @@ private:
     switch (I.getIntrinsicID()) {
     case Intrinsic::umin: case Intrinsic::umax: case Intrinsic::smin: case Intrinsic::smax:
     case Intrinsic::abs: case Intrinsic::bswap: case Intrinsic::bitreverse:
-    case Intrinsic::ctpop: case Intrinsic::ctlz: case Intrinsic::fshl: case Intrinsic::fshr:
-    case Intrinsic::uadd_sat: case Intrinsic::usub_sat:
+    case Intrinsic::ctpop: case Intrinsic::ctlz: case Intrinsic::cttz: case Intrinsic::fshl:
+    case Intrinsic::fshr: case Intrinsic::uadd_sat: case Intrinsic::usub_sat:
     case Intrinsic::assume: case Intrinsic::lifetime_start: case Intrinsic::lifetime_end:
     case Intrinsic::experimental_noalias_scope_decl:
       return Error::success();
@@ -1304,6 +1305,7 @@ public:
     showDivisions(F);
     if (HasLocals) removeDeadStores(F);
     zeroUndefined(F);
+    expandTrailingZeros(F);
     expandSignedMinMax(F);
     compareUnsigned(F);
     addressWhereUsed(F);
@@ -1384,7 +1386,7 @@ private:
     if (I.getOpcode() == Instruction::UDiv || I.getOpcode() == Instruction::URem)
       return defineDivision(I);
     if (auto *N = dyn_cast<IntrinsicInst>(&I);
-        N && (N->getIntrinsicID() == Intrinsic::ctlz || N->getIntrinsicID() == Intrinsic::abs))
+        N && is_contained({Intrinsic::ctlz, Intrinsic::cttz, Intrinsic::abs}, N->getIntrinsicID()))
       N->setArgOperand(1, ConstantInt::getFalse(M.getContext()));
     IRBuilder<> B(&I);
     // The two sides of a memcpy may not overlap. A memmove may need more
@@ -1485,6 +1487,21 @@ private:
     for (Instruction &I : instructions(F))
       for (Use &U : I.operands())
         if (isa<UndefValue>(U)) U.set(Constant::getNullValue(U->getType()));
+  }
+
+  // For 32 and 64 bits, llc counts trailing zeros with a table, which would be
+  // global data. Count the ones of a mask of these zeros instead. This has to
+  // follow the optimizations, which can make the intrinsic again.
+  void expandTrailingZeros(Function &F) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *Call = dyn_cast<IntrinsicInst>(&I);
+      if (!Call || Call->getIntrinsicID() != Intrinsic::cttz) continue;
+      IRBuilder<> B(Call);
+      Value *X = Call->getArgOperand(0), *One = ConstantInt::get(X->getType(), 1);
+      Value *Mask = B.CreateAnd(B.CreateNot(X), B.CreateSub(X, One));
+      Call->replaceAllUsesWith(B.CreateUnaryIntrinsic(Intrinsic::ctpop, Mask));
+      Call->eraseFromParent();
+    }
   }
 
   // Work around a fault of LLVM 22.1.8: sinkMinMax() in BPFCheckAndAdjustIR.cpp,
