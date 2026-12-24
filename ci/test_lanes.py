@@ -50,6 +50,7 @@ OWNERS = {
         'tests/unit/test_leakage_guard.py',
         'tests/unit/test_manifest.py',
         'tests/unit/test_matrix_runner.py',
+        'tests/unit/test_projects.py',
         'tests/unit/test_refusal.py',
         'tests/unit/test_safeio.py',
         'tests/unit/test_schema_conformance.py',

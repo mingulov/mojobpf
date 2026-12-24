@@ -9,7 +9,8 @@ results in ``tests/harness/projects.py``.
 
 Mojo, LLVM, bpftool and ``mojobpf-lower`` are separate tools of the user.
 They come from PATH (``mojobpf-lower`` also from MOJOBPF_LOWER) and must
-lie outside the checkout; a lowerer inside it is copied out.
+lie outside the checkout; a lowerer inside it is copied out. A MODULAR_HOME
+in the environment is passed on and must belong to that Mojo.
 
 Runnable directly. The cases without a guest also run under pytest.
 """
@@ -84,7 +85,8 @@ def _user_environment(root):
     if "MODULAR_HOME" in os.environ:
         env["MODULAR_HOME"] = os.environ["MODULAR_HOME"]
     for tool in ("mojo", "llc", "bpftool"):
-        if shutil.which(tool, path=env["PATH"]) is None:
+        found = shutil.which(tool, path=env["PATH"])
+        if found is None or _in_checkout(found):
             raise EnvironmentFailure(
                 "%s not found on PATH outside the checkout" % tool
             )
@@ -130,19 +132,6 @@ def _install_and_build():
     return run
 
 
-GUEST_SCRIPT = """#!/bin/bash
-set -u
-export PYTHONDONTWRITEBYTECODE=1
-cd "{stage}"
-for i in 1 2 3 4 5 6; do echo "padding-$i: virtme-exec-drops-leading-bytes-0123456789abcdef"; done
-{prologue}
-echo "guest-kernel: $(uname -r)"
-sha256sum {staged}
-/usr/bin/python3 projects_guest.py "$BPFTOOL" 2>&1
-echo "=== end guest_installed ==="
-"""
-
-
 def _run_guest(argv, stage, timeout):
     try:
         return guest_proc.run_owned(argv, stage, timeout)
@@ -168,30 +157,12 @@ def guest_run():
             files,
         )
     projects.stage_tools(stage)
-    try:
-        pins = tool_admission.stage_tool_pins(run["env"])
-    except tool_admission.ToolMissingError as exc:
-        raise EnvironmentFailure(str(exc))
-    with open(os.path.join(stage, SCRIPT), "w") as handle:
-        handle.write(GUEST_SCRIPT.format(
-            stage=stage, staged=" ".join(STAGED),
-            prologue=tool_admission.render_prologue(pins) + "\n"
-            + tool_admission.render_guest_mount(),
-        ))
-    os.chmod(stage, 0o755)
+    projects.write_script(stage, SCRIPT, STAGED, run["env"])
     guest_proc.stage_consumed_for_guest(
         guest_proc.active_recorder(), stage, STAGED
     )
-    code, output = _run_guest(
-        ["vng", "--run", VNG_RELEASE, *guest_proc.vng_accelerator_argv(),
-         "--exec", "bash --norc %s" % os.path.join(stage, SCRIPT)],
-        stage, VNG_TIMEOUT,
-    )
-    if "=== end guest_installed ===" not in output:
-        raise guest_proc.GuestMissing(
-            "guest exit %d, no end (stage %s):\n%s"
-            % (code, stage, output[-4000:])
-        )
+    output = projects.boot(stage, SCRIPT, VNG_RELEASE, lambda argv:
+                           _run_guest(argv, stage, VNG_TIMEOUT))
     return {"stage": stage, "output": output,
             "seen": projects.observations(output)}
 

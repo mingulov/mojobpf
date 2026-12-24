@@ -16,6 +16,7 @@ import subprocess
 import tomllib
 
 import guest_proc
+import tool_admission
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -87,24 +88,14 @@ def _compile(argv):
 
 
 def _file_offset(path, symbol):
-    """Find a function's offset in a program that is not a PIE."""
-    names = subprocess.run(
-        ["nm", path], stdout=subprocess.PIPE, text=True, check=True
+    """Find where a function starts in the file of a program."""
+    text = subprocess.run(
+        ["objdump", "-dF", "--disassemble=" + symbol, path],
+        stdout=subprocess.PIPE, text=True, check=True,
     ).stdout
-    address = int(re.search(
-        r"^([0-9a-f]+) T %s$" % symbol, names, re.MULTILINE
+    return int(re.search(
+        r"<%s> \(File Offset: (0x[0-9a-f]+)\):" % symbol, text
     ).group(1), 16)
-    with open(path, "rb") as handle:
-        data = handle.read()
-    table, = struct.unpack_from("<Q", data, 32)
-    size, number = struct.unpack_from("<HH", data, 54)
-    for at in range(table, table + size * number, size):
-        kind, _, offset, start, _, length = struct.unpack_from(
-            "<IIQQQQ", data, at
-        )
-        if kind == 1 and start <= address < start + length:
-            return address - start + offset
-    raise AssertionError("no segment holds %s" % symbol)
 
 
 def stage_tools(stage):
@@ -128,13 +119,72 @@ def stage_tools(stage):
         }}, handle)
 
 
+GUEST_SCRIPT = """#!/bin/bash
+set -u
+export PYTHONDONTWRITEBYTECODE=1
+cd "{stage}"
+for i in 1 2 3 4 5 6; do echo "padding-$i: virtme-exec-drops-leading-bytes-0123456789abcdef"; done
+{prologue}
+echo "=== begin {script} ==="
+echo "guest-kernel: $(uname -r)"
+"$BPFTOOL" version | head -2
+sha256sum {staged}
+{commands}
+/usr/bin/python3 projects_guest.py "$BPFTOOL" 2>&1
+echo "=== end {script} ==="
+"""
+
+
+def write_script(stage, script, staged, env, commands=""):
+    """Write the guest script; the projects run after ``commands``."""
+    try:
+        pins = tool_admission.stage_tool_pins(env)
+    except tool_admission.ToolMissingError as exc:
+        raise guest_proc.GuestMissing(str(exc))
+    with open(os.path.join(stage, script), "w") as handle:
+        handle.write(GUEST_SCRIPT.format(
+            stage=stage, script=script, staged=" ".join(staged),
+            commands=commands,
+            prologue=tool_admission.render_prologue(pins) + "\n"
+            + tool_admission.render_guest_mount(),
+        ))
+    os.chmod(stage, 0o755)
+
+
+def boot(stage, script, release, run):
+    """Run the script in a guest with ``run(argv)``; return its output.
+
+    The guest must reach the end of the script and exit with 0.
+    """
+    code, output = run([
+        "vng", "--run", release, *guest_proc.vng_accelerator_argv(),
+        "--exec", "bash --norc %s" % os.path.join(stage, script),
+    ])
+    problem = "guest exit %d (stage %s):\n%s" % (code, stage, output[-4000:])
+    verdict = guest_proc.classify_guest_exit(
+        code, output, progress_banner="=== begin %s ===" % script
+    )
+    assert verdict != "proof", problem
+    if verdict == "env" or "=== end %s ===" % script not in output:
+        raise guest_proc.GuestMissing(problem)
+    return output
+
+
 def observations(output):
-    """Return what the guest reported, by project."""
-    seen = {}
-    for line in re.findall(r"^PROJECT (\{.*\})\s*$", output, re.MULTILINE):
-        record = json.loads(line)
-        seen[record.pop("name")] = record
-    return seen
+    """Return what the guest reported, by project, each exactly once."""
+    try:
+        records = [json.loads(line) for line in re.findall(
+            r"^PROJECT (.*)$", output, re.MULTILINE
+        )]
+        names = [record.pop("name") for record in records]
+    except (ValueError, KeyError) as exc:
+        names = ["unreadable: %r" % exc]
+    if sorted(names) != sorted(NAMES):
+        raise guest_proc.GuestMissing(
+            "want one result for each of %s, got %s:\n%s"
+            % (", ".join(NAMES), names, output[-4000:])
+        )
+    return dict(zip(names, records))
 
 
 def _same(name, seen, want):
@@ -162,10 +212,10 @@ def _records(seen):
     assert len(set(roles.values())) == 4, roles
     # Attempted, submitted, refused.
     _same("reserve", seen["counters"], [CALLS, CALLS, 0])
-    drain = {line.split()[0]: line.split()[1:] for line in seen["drain"]}
-    assert drain["DRAINED"][0] == str(CALLS), drain
-    assert drain["DISCARDED"] == ["0"], drain
-    assert drain["RING"] == ["0"] + [str(CALLS * 40)] * 2, drain
+    drain = {line.split(" ")[0]: line.split()[1:] for line in seen["drain"]}
+    assert drain.get("DRAINED", [])[:1] == [str(CALLS)], drain
+    assert drain.get("DISCARDED") == ["0"], drain
+    assert drain.get("RING") == ["0"] + [str(CALLS * 40)] * 2, drain
     data = bytes.fromhex(seen["frames"])
     assert len(data) == CALLS * 36, len(data)
     before = 0
