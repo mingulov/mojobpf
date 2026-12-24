@@ -286,13 +286,54 @@ object path, or the offending section.
 ### Load and verifier (MBPF5xx)
 
 All at stage `verify.load`, severity `error`. Locations name the
-object path. The codes classify at a stable level; the raw
-loader/verifier log stays in the result document and evidence.
+object path.
 
 | Code | Meaning |
 | ---- | ------- |
-| MBPF501 | Loader failed to load the object (not a verifier rejection) |
-| MBPF502 | Kernel verifier rejected the program |
+| MBPF501 | `bpftool` could not load the object; the kernel verifier did not refuse it |
+| MBPF502 | The kernel verifier refused the program. The message has its words and what to change |
+
+When the verifier refuses a program, the output of
+`mojobpf verify --kernel` starts with the reason:
+
+```text
+The kernel refused the program: R0 invalid mem access 'map_value_or_null'
+  this usually means: a map lookup can find nothing, and the program uses the result without a check.
+  what to change: check the result of this same lookup first: `if hit:` before `hit[]`. After bpf_map_lookup, return when `found.is_null()`.
+  where: instruction 7 of program refused_null_check: r1 = *(u64 *)(r0 +0)
+```
+
+* The first line has the words of the kernel. They are the authority.
+  The advice below them covers the common reasons: a missing null check,
+  packet or map access without a limit, a loop that is too long or does not
+  end, a ring buffer record that is not released, and memory that is read
+  before it is written. For other words the output says that there is no
+  explanation, and shows the last lines of the check.
+* `where` counts instructions as `llvm-objdump -d` does. A function that is
+  not inlined is named, and its instructions count on behind the program.
+  A line `source` follows only if the object has line information. Objects
+  from `mojobpf build` have none.
+* The log of the load stands at the end, each line behind `  | `. A log of
+  more than 4000 characters goes to a file in the temporary directory
+  instead, and the output shows its path. From a log of more than 1100 lines
+  the guest delivers the first 100 and the last 1000.
+
+With `--json` or `--output`, the object `load` of the result has these
+fields:
+
+| Field | Value |
+| ----- | ----- |
+| `attempted`, `exit` | Whether `bpftool` ran, and its exit code |
+| `log_excerpt` | The last 4000 characters of the log |
+| `log_path` | The file with a longer log, else null. New in 1.1.0 |
+| `refusal` | Null, or what the log of a refusal says. New in 1.1.0 |
+
+`refusal` has `words`, `meaning`, `remedy`, `program`, `function`,
+`instruction`, `instruction_text`, `source`, `taken_at` (the instruction that
+took what is not released), `kernel_advice` (the suggestion that Linux 7.4
+prints) and the list `last_lines`. A field is null when the log does not tell
+it. Scripts should decide by the exit code, `status` and `classification`,
+not by these texts.
 
 `mojobpf verify --kernel` has no code for problems with the machine.
 Its message says what to do, and none of these counts as a pass.

@@ -102,7 +102,7 @@ exit 0 does not mean ready: pass --strict to gate on this report
 mojobpf 1.0.3 (sdk 1.9) at <work>/.venv/lib/python3.12/site-packages/mojobpf
 platform: linux/x86_64
 tool mojo: present Mojo 1.2.0 (2016d0cd) at <source>/quickstart/.pixi/envs/default/bin/mojo
-tool llc: present LLVM (http://llvm.org/): at <source>/quickstart/.pixi/envs/default/bin/llc
+tool llc: present LLVM version 22.1.8 at <source>/quickstart/.pixi/envs/default/bin/llc
 tool bpftool: present bpftool v7.6.0 at /usr/local/bin/bpftool
 tool python: present 3.12.3 at /usr/bin/python3.12
 tool mojobpf-lower: present LLVM version 22.1.8 at <source>/build/lower/mojobpf-lower (sha256 43c5a806074f723ea2975a82b4ded8c4e15e5c76c7ed9f420d16fdad6c2ea238)
@@ -112,7 +112,8 @@ kernel tests: no runner on PATH (compile-only work is unaffected)
 ```
 
 Plain `doctor` is informational; its exit code does not establish
-readiness. Every tool should read `present`. A missing kernel-test
+readiness. Every tool should read `present`. A line that starts with
+`note: a build will fail` says what to install or set. A missing kernel-test
 runner is fine through step 6. The candidate list names every admitted
 profile with its tier; see [compatibility](compatibility.md).
 
@@ -339,16 +340,17 @@ durations vary.
   with `MBPF104` as well.
 * A source without an SPDX header fails with `MBPF707`: add
   the header line (see step 4).
-* `MBPF103` at `tool:opt` can occur even after `doctor --strict`
-  passes. The adapter looks for `opt` in the directory reported
-  by `llvm-config --bindir`. For a nonstandard installation, set
-  `MOJOBPF_OPT` to the absolute path of the matching LLVM 22.1.8
-  `opt` executable.
+* `MBPF103` at `tool:opt`: a build runs the `opt` in the directory
+  that `llvm-config --bindir` prints. For a nonstandard installation,
+  set `MOJOBPF_OPT` to the absolute path of the matching LLVM 22.1.8
+  `opt` executable. `mojobpf doctor --strict` finds this before a build.
 * `mojobpf build` without a lowering binary fails with
   `MBPF219`: build `mojobpf-lower` and export `MOJOBPF_LOWER`
   (see step 1).
 * `mojobpf verify --kernel` says what to install or change when vng,
   QEMU or a readable kernel image is missing (exit 2). A guest that did
   not start, or that lacks BTF or `bpftool`, exits 3. Neither is a
-  pass. Loader and verifier failures both exit 5, classified separately
-  (`MBPF501` loader, `MBPF502` verifier).
+  pass. When the kernel refuses the program, the output starts with the
+  kernel's reason and what to change (exit 5, `MBPF502`). When `bpftool`
+  cannot load the object for another reason, the output ends with its log
+  (exit 5, `MBPF501`). See [load and verifier](diagnostics.md#load-and-verifier-mbpf5xx).

@@ -32,3 +32,20 @@ have installed, the kernel of your machine, and KVM if you may open
 `/dev/kvm`. The result says that no pin was enforced. To keep the old
 behaviour, for example in a script that reads only the exit code, add
 `--kernels-lock ci/kernels.lock.json`.
+
+## Upgrading: lock files and `doctor`
+
+`mojobpf doctor` and the new `mojobpf lock` record the version of `llc`. A
+lock file made for an earlier release has `LLVM (http://llvm.org/):` in its
+place and keeps working. A lock file made with 1.1.0 does not work with an
+earlier release.
+
+`mojobpf doctor --strict` now also fails when `mojobpf-lower` or `opt` is
+missing or broken, because a build needs both.
+
+## The kernel's reason comes first
+
+When the kernel verifier refuses an object, `mojobpf verify --kernel` now
+starts with the reason in the verifier's words, then says what it usually
+means, what to change and which instruction it is about. See
+[load and verifier](diagnostics.md#load-and-verifier-mbpf5xx).

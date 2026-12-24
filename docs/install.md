@@ -170,8 +170,8 @@ compare the paths and versions with `mojobpf doctor` and
 [Lockfile for your machine](#lockfile-for-your-machine) below.
 Resolve missing or broken tools (`MBPF103`) first. A missing guest
 runner is fine. The strict check gates Mojo, `llc` and `bpftool`. From
-1.1.0 it also checks that `mojobpf-lower` is there. No lock pins
-`mojobpf-lower` and `opt`, so check these two yourself. Both must report
+1.1.0 it also fails when `mojobpf-lower` or `opt` is missing or broken. No
+lock pins these two, so check their version yourself. Both must report
 LLVM 22.1.8:
 
 ```bash
@@ -397,6 +397,8 @@ This command is new in 1.1.0. With 1.0.2 or 1.0.3, use the script in the
 
 It creates `toolchains.local.lock.json` with the version and hash of
 `mojo`, `llc` and `bpftool`, plus the hashes of the installed adapter.
+A lock from an earlier release has `LLVM (http://llvm.org/):` as the version
+of `llc`. It still works.
 Reuse the file for later builds. After you upgrade a tool on purpose,
 run `mojobpf lock --force`. A local lock does not extend the release's
 support claim. Maintainers refreshing the reviewed pins use the
@@ -411,8 +413,8 @@ mojobpf doctor --strict --lockfile "$lock"
 
 Return to the [counter build](#build-the-bundled-counter) or use
 `--lockfile "$lock"` in your own project. Plain `doctor` is
-informational: it can exit 0 with missing tools. The strict check
-only gates tools and their pins. Use `mojobpf check --manifest mojobpf.toml
+informational: it can exit 0 with missing tools, but says when a build
+will fail. The strict check only gates tools and their pins. Use `mojobpf check --manifest mojobpf.toml
 --lockfile "$lock"` to compile without keeping the outputs.
 
 ### Portable source build
