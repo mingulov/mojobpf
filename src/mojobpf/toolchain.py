@@ -759,25 +759,42 @@ def find_lowerer(
     override = child.get(LOWERER_ENV)
     path = override or shutil.which(LOWERER_NAME, path=child.get("PATH"))
     if _is_executable_file(path):
-        return _lowering_tool(LOWERER_NAME, path, child), None
-    if override:
-        status = TOOL_BROKEN
-        explanation = "%s names an unusable lowering binary: %r" % (
-            LOWERER_ENV, override,
+        tool = _lowering_tool(LOWERER_NAME, path, child)
+    else:
+        tool = ToolInfo(
+            name=LOWERER_NAME,
+            status=TOOL_BROKEN if override else TOOL_MISSING,
+        )
+    return tool, _lowering_tool_problem(
+        tool, LOWERER_ENV, override,
+        "%s is not on PATH" % LOWERER_NAME,
+        "build the lowering (compiler/CMakeLists.txt) and set %s"
+        % LOWERER_ENV,
+    )
+
+
+def _lowering_tool_problem(
+    tool: ToolInfo, variable: str, override: str | None, missing: str,
+    remedy: str,
+) -> Diagnostic | None:
+    """Say why a default build fails with this tool, if it does."""
+    if tool.status == TOOL_PRESENT:
+        if tool.version is not None:
+            return None
+        explanation = "%s did not run or did not report a version" % tool.path
+    elif override:
+        explanation = "%s names an unusable %s: %r" % (
+            variable, tool.name, override,
         )
     else:
-        status = TOOL_MISSING
-        explanation = "%s is not on PATH and %s is unset" % (
-            LOWERER_NAME, LOWERER_ENV,
-        )
-    return ToolInfo(name=LOWERER_NAME, status=status), Diagnostic(
+        explanation = "%s and %s is unset" % (missing, variable)
+    return Diagnostic(
         code="MBPF103",
         stage=STAGE_TOOLCHAIN_DISCOVERY,
         severity=SEVERITY_ERROR,
         explanation=explanation,
-        location="tool:%s" % LOWERER_NAME,
-        remedy="build the lowering (compiler/CMakeLists.txt) and set %s"
-        % LOWERER_ENV,
+        location="tool:%s" % tool.name,
+        remedy=remedy,
     )
 
 
@@ -815,27 +832,11 @@ def opt_problem(
     config = child.get("MOJOBPF_LLVM_CONFIG") or shutil.which(
         "llvm-config", path=child.get("PATH")
     )
-    if opt.status == TOOL_PRESENT:
-        if opt.version is not None:
-            return None
-        explanation = "%s did not run or did not report a version" % opt.path
-    elif child.get(OPT_ENV):
-        explanation = "%s names an unusable opt: %r" % (
-            OPT_ENV, child[OPT_ENV],
-        )
-    elif config:
-        explanation = (
-            "there is no opt in the directory that %s --bindir names" % config
-        )
-    else:
-        explanation = "llvm-config is not on PATH and %s is unset" % OPT_ENV
-    return Diagnostic(
-        code="MBPF103",
-        stage=STAGE_TOOLCHAIN_DISCOVERY,
-        severity=SEVERITY_ERROR,
-        explanation=explanation,
-        location="tool:%s" % OPT_NAME,
-        remedy="install LLVM so that its llvm-config is on PATH, or set %s "
+    return _lowering_tool_problem(
+        opt, OPT_ENV, child.get(OPT_ENV),
+        "%s --bindir names no directory with an opt" % config if config
+        else "llvm-config is not on PATH",
+        "install LLVM so that its llvm-config is on PATH, or set %s "
         "to the path of opt" % OPT_ENV,
     )
 
