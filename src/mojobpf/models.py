@@ -123,6 +123,10 @@ class BuildProvenance:
     ``"extension"`` (an explicit opt-in service, never
     default-qualified). ``tool_version``/``sdk_version`` stamp the
     mojobpf tool and Mojo SDK versions that ran the build.
+    ``lowerer_*`` and ``opt_*`` name the two tools the packaged
+    adapter runs, with the hash of the binary; no lockfile pins
+    them. They are empty for an extension adapter, whose tools the
+    driver does not know, and for a tool that was not found.
     """
 
     manifest_path: str
@@ -139,6 +143,12 @@ class BuildProvenance:
     tool_version: str
     sdk_version: str
     adapter_trust: str = "default"
+    lowerer_path: str = ""
+    lowerer_version: str = ""
+    lowerer_sha256: str = ""
+    opt_path: str = ""
+    opt_version: str = ""
+    opt_sha256: str = ""
 
 
 @dataclass(frozen=True)

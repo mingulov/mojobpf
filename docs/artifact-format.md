@@ -111,7 +111,8 @@ taken, in sorted order.
 
 `inputs` seals everything the build consumed: the source
 files with SHA-256, the SDK files with SHA-256, the adapter
-scripts with SHA-256, the compiler identities, the flag
+scripts with SHA-256, the compiler identities (`mojo`, `llc`,
+`mojobpf-lower` and `opt` with version and SHA-256), the flag
 sets, the manifest, and the tool/SDK versions. `commands`
 records every stage (`build.frontend`, `build.adapter`,
 `build.backend`) with argv, exit code, and status. If `llc` ran

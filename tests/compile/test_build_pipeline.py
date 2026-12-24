@@ -25,6 +25,7 @@ or under any ``test_``-style runner. Standard library only.
 
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -1255,6 +1256,68 @@ def test_cli_build_matches_pin():
         "cli object mismatch: observed %s expected %s"
         % (observed, expected)
     )
+
+
+def _tools_of_the_lowering():
+    """The mojobpf-lower and opt that the adapter resolves by itself."""
+    spec = importlib.util.spec_from_file_location("lower_tools", SERVICE)
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    return service._resolve_lower()[0], service._resolve_verifier()[0]
+
+
+def test_build_records_the_lowering_tools():
+    check_tools()
+    lowerer, opt = _tools_of_the_lowering()
+    manifest_path, out_dir = write_project(
+        CLASSIFIER_SOURCE, "xdp_entry", "tools_obj", False
+    )
+    result = build(manifest_path, out_dir)
+    assert result.success, result.diagnostics
+    recorded = result.provenance
+    for path, version, digest, expected in (
+        (recorded.lowerer_path, recorded.lowerer_version,
+         recorded.lowerer_sha256, lowerer),
+        (recorded.opt_path, recorded.opt_version,
+         recorded.opt_sha256, opt),
+    ):
+        assert os.path.samefile(path, expected)
+        assert version.startswith("LLVM version "), version
+        assert digest == sha256_file(expected)
+    with open(os.path.join(out_dir, "tools_obj.evidence.json")) as handle:
+        compiler = json.load(handle)["inputs"]["compiler"]
+    assert compiler[2:4] == [
+        "mojobpf-lower %s %s"
+        % (recorded.lowerer_version, recorded.lowerer_sha256),
+        "opt %s %s" % (recorded.opt_version, recorded.opt_sha256),
+    ]
+
+
+def test_lowering_tool_replaced_during_a_build_is_refused(monkeypatch):
+    check_tools()
+    manifest_path, out_dir = write_project(
+        CLASSIFIER_SOURCE, "xdp_entry", "swap_obj", False
+    )
+    lowerer = os.path.join(os.path.dirname(manifest_path), "lowerer")
+    shutil.copyfile(_tools_of_the_lowering()[0], lowerer)
+    os.chmod(lowerer, 0o755)
+    monkeypatch.setenv("MOJOBPF_LOWER", lowerer)
+    real = build_module._run_adapter
+
+    def swap(*args, **kwargs):
+        adapted = real(*args, **kwargs)
+        with open(lowerer, "ab") as handle:
+            handle.write(b"changed")
+        return adapted
+
+    monkeypatch.setattr(build_module, "_run_adapter", swap)
+    result = build(manifest_path, out_dir)
+    assert not result.success
+    assert result.diagnostics[-1].code == "MBPF106"
+    assert "mojobpf-lower changed while the build ran" in (
+        result.diagnostics[-1].explanation
+    )
+    assert not os.path.isdir(out_dir) or os.listdir(out_dir) == []
 
 
 def test_spaces_path_matches_pin():

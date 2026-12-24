@@ -133,7 +133,9 @@ from .toolchain import (
     GATED_TOOLS,
     TOOL_PRESENT,
     ToolchainConfig,
+    ToolInfo,
     find_lowerer,
+    find_opt,
     local_lock_document,
     probe_toolchain,
 )
@@ -431,6 +433,15 @@ def _package_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def _lowering_tool_fields(tool: ToolInfo) -> dict:
+    return {
+        "path": tool.path,
+        "sha256": tool.sha256,
+        "status": tool.status,
+        "version": tool.version,
+    }
+
+
 def _command_doctor(args) -> int:
     # Same spelling as check/build: pin locations stay
     # comparable across verbs for a relative --lockfile.
@@ -449,6 +460,7 @@ def _command_doctor(args) -> int:
     ]
     unqualified = args.lockfile is not None and not report.supported
     lowerer, lowerer_problem = find_lowerer()
+    opt = find_opt()
     not_ready = gated_bad or unqualified or lowerer_problem is not None
     if args.json:
         sys.stdout.write(
@@ -460,9 +472,8 @@ def _command_doctor(args) -> int:
                     "platform": host,
                     "discovery_only": not args.strict,
                     "toolchain": dataclasses.asdict(report),
-                    "lowerer": {
-                        "path": lowerer.path, "status": lowerer.status,
-                    },
+                    "lowerer": _lowering_tool_fields(lowerer),
+                    "opt": _lowering_tool_fields(opt),
                     "kernel_test_runner": guest_tool,
                     "kernel_test_capable": kernel_capable,
                 },
@@ -519,15 +530,22 @@ def _command_doctor(args) -> int:
             )
         else:
             sys.stdout.write("tool %s: %s\n" % (tool.name, tool.status))
-    sys.stdout.write(
-        "tool %s: %s%s\n"
-        % (
-            lowerer.name,
-            lowerer.status,
-            " at %s" % lowerer.path
-            if lowerer.status == TOOL_PRESENT else "",
+    for tool in (lowerer, opt):
+        if tool.status == TOOL_PRESENT:
+            sys.stdout.write(
+                "tool %s: present %s at %s (sha256 %s)\n"
+                % (
+                    tool.name, tool.version or "version unknown",
+                    tool.path, tool.sha256 or "unreadable",
+                )
+            )
+        else:
+            sys.stdout.write("tool %s: %s\n" % (tool.name, tool.status))
+    if opt.status != TOOL_PRESENT:
+        sys.stdout.write(
+            "note: a build needs opt: install LLVM so that llvm-config is "
+            "on PATH, or set MOJOBPF_OPT\n"
         )
-    )
     if not os.environ.get("MODULAR_HOME"):
         sys.stdout.write(
             "note: MODULAR_HOME is not set; if mojo cannot find its "
