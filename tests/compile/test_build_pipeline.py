@@ -998,16 +998,16 @@ def test_map_roundtrip_matches_pins():
             shutil.rmtree(result.work_dir, ignore_errors=True)
 
 
-def test_a_missing_null_check_is_for_the_verifier():
-    # The kernel refuses this program and names the instruction. The
-    # build does not repeat that check.
+def test_a_missing_null_check_is_a_warning():
+    # The kernel refuses this program. The build does not.
     check_tools()
     manifest_path, out_dir = write_project(
         UNCHECKED_SOURCE, "xdp_entry", "unchecked_obj", True
     )
     result = build(manifest_path, out_dir)
     assert result.success is True, result.diagnostics
-    assert result.diagnostics == ()
+    (warning,) = result.diagnostics
+    assert (warning.code, warning.severity) == ("MBPF340", "warning"), warning
 
 
 def test_cli_build_matches_pin():
