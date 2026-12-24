@@ -1368,6 +1368,15 @@ def test_limit_after_a_division_stays(tmp_path, operation, limit):
     assert machine.run(bytes(64)) == 2
 
 
+def test_input_that_fills_whole_pages(tmp_path):
+    # LLVM maps such a file into memory, where no zero byte follows it.
+    text = module(f"""
+  %v = call i64 @__mojobpf_ktime_get_ns_v1(){STORE}""") + "\n;"
+    text += "x" * (8 * 4096 - len(text) - 1) + "\n"
+    assert len(text.encode()) == 8 * 4096
+    accepted(tmp_path, text)
+
+
 def test_address_is_computed_after_the_check_of_its_index(tmp_path):
     # Mojo computes both addresses first. The kernel refuses to add a number
     # without bounds to an address, also if nothing uses the sum.
