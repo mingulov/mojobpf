@@ -2867,6 +2867,18 @@ def test_added_function_attributes_fail_as_environment():
     assert not _adapter_ran_local(result)
 
 
+def test_the_fixed_probe_gets_the_time_limit_of_the_build(monkeypatch):
+    """On a busy machine Mojo needs longer than the short limit that
+    discovery uses, and the build would go on without an answer."""
+    monkeypatch.setattr(toolchain_module, "CANARY_TIMEOUT", 0.001)
+    result, compiled = _dialect_build(
+        attrs='attributes #0 = { nounwind "frame-pointer"="all" }'
+    )
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert [item.code for item in errors] == ["MBPF102"], errors
+    assert compiled == ["main.mojo", "dialect_probe.mojo"]
+
+
 def test_attributes_of_the_program_itself_are_not_drift():
     sibling = load_module("mojo_ir_adapter_own_attrs", SIBLING)
     result, compiled = _dialect_build(
