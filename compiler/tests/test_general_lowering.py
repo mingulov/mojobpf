@@ -309,6 +309,43 @@ def test_arguments_of_a_void_function(tmp_path, argument, address):
         accepted(tmp_path, text, request)
 
 
+READER = """\
+define internal i64 @read(ptr %p) #1 {
+  %q = getelementptr i8, ptr %p, i64 12
+  %i = load i32, ptr %q
+  %z = zext i32 %i to i64
+  ret i64 %z
+}
+attributes #1 = { noinline }
+"""
+
+
+@pytest.mark.parametrize("first,second,number", [
+    ("%ctx", "%ctx", True), ("%ctx", "%next", False), ("%ctx", "%p", False),
+], ids=["context", "context-plus-four", "other-memory"])
+def test_context_fields_in_a_function_that_is_not_inlined(
+        tmp_path, first, second, number):
+    text = module(BOUNDS + f"""\
+  %next = getelementptr i8, ptr %ctx, i64 4
+  %p = call ptr asm "", "=r,0"(i64 %data)
+  %a = call i64 @read(ptr {first})
+  %b = call i64 @read(ptr {second})
+  %v = add i64 %a, %b""" + STORE, extra=READER)
+    request = spec(subprograms=True)
+    if number:
+        accepted(tmp_path, text, request)
+    else:
+        refused(tmp_path, text, "MBPF316", "context field", "every call",
+                line=f"@{UPDATE}", request=request)
+
+
+def test_the_packet_pointer_stays_an_address_in_such_a_function(tmp_path):
+    refused(tmp_path, module(
+        "  %v = call i64 @read(ptr %ctx)" + STORE,
+        extra=READER.replace("i64 12", "i64 4"),
+    ), "MBPF316", "kernel address", request=spec(subprograms=True))
+
+
 def test_context_copied_by_a_void_function(tmp_path):
     refused(tmp_path, module(f"""\
   %h = call i64 @{LOOKUP}(i64 1)

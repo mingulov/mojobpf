@@ -866,6 +866,46 @@ def test_void_function_may_store_a_number(tmp_path):
     ), profile="linux-bpfel-v3-subprog")
 
 
+CONTEXT_READERS = """
+@no_inline
+def count(p: MutPointer[UInt64, MutAnyOrigin], c: MutPointer[UInt8, MutAnyOrigin]):
+    p[] += packet_len(XdpCtx.from_ctx(c))
+
+
+@no_inline
+def length(c: MutPointer[UInt8, MutAnyOrigin]) -> UInt64:
+    return packet_len(XdpCtx.from_ctx(c))
+"""
+
+
+@pytest.mark.parametrize("body", [
+    "var h = hits.lookup(0)\nif h:\n    count(%s, ctx)\n" % SLOT,
+    "_ = hits.update(0, length(ctx))\n",
+    "var n = length(ctx)\n_ = hits.update(0, n)\n"
+    "_ = hits.update(1, length(ctx) + n)\n",
+], ids=["stored", "returned", "called-twice"])
+def test_function_that_is_not_inlined_reads_the_context(tmp_path, body):
+    built(
+        tmp_path,
+        program(HITS + "\n\n" + CONTEXT_READERS, body + "return 2\n"),
+        profile="linux-bpfel-v3-subprog",
+    )
+
+
+def test_context_field_of_a_parameter_that_is_not_always_ctx(tmp_path):
+    source = program(
+        HITS + "\n\n" + CONTEXT_READERS,
+        GUARD.format(need=20) + "var n = length(ctx) + length(data)\n"
+        "_ = hits.update(0, n)\nreturn 2\n",
+    )
+    check_refusal(
+        tmp_path, source, "MBPF316", "_ = hits.update(0, n)",
+        ("context field", "every call"),
+        "read the field in the entry and pass the number",
+        profile="linux-bpfel-v3-subprog",
+    )
+
+
 @pytest.mark.parametrize("statement", [
     "_ = hits.update(0, UInt64(f.data) - UInt64(UInt16(f.data)))",
     "_ = hits.update(0, UInt64(f.data) - UInt64(UInt8(f.data)))",
