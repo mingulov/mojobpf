@@ -187,7 +187,7 @@ SUITE_WEIGHTS = {
     "kernel-cleanup": 140,
     "kernel-packet": 105,
     "kernel-tracing-lifecycle": 105,
-    "kernel-corpus": 85,
+    "kernel-corpus": 120,
     "kernel-parse": 65,
     "packaging-installed": 35,
     "verifier-subset": 60,

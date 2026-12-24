@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "../bpf.h"
 
-MAP(results, ARRAY, 48, u32, u64);
+MAP(results, ARRAY, 56, u32, u64);
 
 static __attribute__((always_inline)) void note(u32 at, u64 result,
                                                 u64 *digest) {
@@ -33,6 +33,8 @@ static __attribute__((always_inline)) void note(u32 at, u64 result,
         note(first + 9, x >> last, &digest);                               \
         note(first + 10, SHIFT_RIGHT(S, x, last), &digest);                \
         note(first + 11, 1ull << n, &digest);                              \
+        note(first + 12, (S)(T)(x << n), &digest);                         \
+        note(first + 13, (S)(T)(x << 3), &digest);                         \
     }
 
 SEC("xdp")
@@ -42,8 +44,8 @@ int shift_counts(struct xdp_md *ctx) {
         return 1;
     u64 a = *(u64 *)data, b = *(u64 *)(data + 8), digest = 0;
     SHIFT(0, u64, s64);
-    SHIFT(12, u32, s32);
-    SHIFT(24, u16, s16);
-    SHIFT(36, u8, s8);
+    SHIFT(14, u32, s32);
+    SHIFT(28, u16, s16);
+    SHIFT(42, u8, s8);
     return digest ^ digest >> 32;
 }
