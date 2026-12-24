@@ -1048,8 +1048,9 @@ def admit_adapter(
                     explanation="packaged adapter does not match the "
                     "lockfile pin (%s)" % (exc.detail,),
                     location=adapter_path,
-                    remedy="reinstall the mojobpf package or re-pin the "
-                    "lockfile deliberately",
+                    remedy="after an upgrade, write your lock file again "
+                    "with mojobpf lock --force; otherwise reinstall the "
+                    "mojobpf package",
                 )
             )
         else:

@@ -113,6 +113,7 @@ from . import __version__ as TOOL_VERSION
 from .build import (
     ADAPTER_SIBLING_FILES,
     BuildRequest,
+    admit_adapter,
     build_project,
     default_adapter_path,
 )
@@ -465,6 +466,9 @@ def _command_doctor(args) -> int:
         problem for problem in (lowerer_problem, opt_problem(opt))
         if problem is not None
     ]
+    if args.lockfile is not None and report.supported:
+        # The lock file also pins the packaged adapter.
+        admit_adapter(default_adapter_path(), lockfile, build_problems)
     not_ready = gated_bad or unqualified or build_problems
     if args.json:
         sys.stdout.write(

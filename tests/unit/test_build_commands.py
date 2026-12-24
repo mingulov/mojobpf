@@ -1921,6 +1921,25 @@ def test_adapter_rejection_propagates_through_build():
     assert not os.path.exists(out_dir) or os.listdir(out_dir) == []
 
 
+def test_build_names_the_fix_for_an_old_lowerer():
+    parent = tempfile.mkdtemp(prefix="build-oldlower-")
+    manifest_path, out_dir = write_project(parent)
+    copied = os.path.join(parent, "adapter")
+    shutil.copytree(os.path.dirname(SERVICE), copied)
+    stub = os.path.join(parent, "old-lower")
+    write_executable(stub, "#!/bin/sh\n"
+                     "echo 'mojobpf-lower: invalid mode/options' >&2\n"
+                     "exit 2\n")
+    with fixture_env(MOJOBPF_LOWER=stub, MOJOBPF_OPT=write_opt_stub(parent)):
+        result = build_fixture(
+            manifest_path, out_dir, parent,
+            adapter=os.path.join(copied, os.path.basename(SERVICE)),
+        )
+    (diagnostic,) = result.diagnostics
+    assert "another version of MojoBPF" in diagnostic.explanation, diagnostic
+    assert "build mojobpf-lower again" in diagnostic.remedy, diagnostic
+
+
 def test_contradictory_adapter_success_rejected():
     parent = tempfile.mkdtemp(prefix="build-contra-")
     manifest_path, out_dir = write_project(parent)

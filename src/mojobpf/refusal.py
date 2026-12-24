@@ -180,6 +180,11 @@ _BEHIND_WORDS = re.compile(
 )
 _ADVICE = re.compile(r"^Suggestion:\n((?:  .*\n)+)", re.M)
 _INSTRUCTION = re.compile(r"(\d+): \([0-9a-f]{2}\) (.*)")
+# The kernel often writes these words on the line of the jump.
+_WORDS_BEHIND_JUMP = re.compile(
+    r"^(\d+: \([0-9a-f]{2}\) .*\S) (?=infinite loop detected at insn \d+$)",
+    re.M,
+)
 _SOURCE = re.compile(r"; (.*?)(?: @ (\S+:\d+))?$")
 # Lines that end the words when they are read from the last one upwards.
 _WALK = re.compile(r"\d+: |; |from \d+ to|mark_precise|\[\.\.\. ")
@@ -258,6 +263,7 @@ def _function_at(image: bytes, program: str, at: int) -> str | None:
 def _lines_of_the_check(text: str) -> list[str]:
     """The lines of the verifier up to and with its words."""
     text = _BEHIND_WORDS.split(text.partition(_END)[0])[0]
+    text = _WORDS_BEHIND_JUMP.sub(r"\1\n", text)
     return [_printable(line) for line in text.splitlines()]
 
 

@@ -64,11 +64,18 @@ def _write_adapter(parent):
     return adapter
 
 
+def _lowerer_script(version, interface=2):
+    return (
+        "#!/bin/sh\necho '%s'\necho '  MojoBPF lowering interface %d'\n"
+        % (version, interface)
+    )
+
+
 def _strict_bindir(parent):
     """Fixture tools plus the two that the packaged adapter runs."""
     bindir = write_tool_bindir(parent)
     write_executable(
-        os.path.join(bindir, LOWERER), "#!/bin/sh\necho lower 9.9\n"
+        os.path.join(bindir, LOWERER), _lowerer_script("lower 9.9")
     )
     write_executable(
         os.path.join(bindir, "opt"), "#!/bin/sh\necho opt 9.9\n"
@@ -582,6 +589,7 @@ LLVM_VERSION_SCRIPT = (
     "#!/bin/sh\n"
     "echo 'LLVM (http://llvm.org/):'\n"
     "echo '  LLVM version 22.1.8'\n"
+    "echo '  MojoBPF lowering interface 2'\n"
 )
 
 
@@ -705,6 +713,25 @@ def test_doctor_strict_fails_when_the_lowerer_does_not_run(monkeypatch):
     assert "note: a build will fail: " in out and "did not run" in out
 
 
+@pytest.mark.parametrize("script", [
+    "#!/bin/sh\necho 'LLVM version 22.1.8'\n",  # MojoBPF 1.0
+    _lowerer_script("LLVM version 22.1.8", interface=1),
+    _lowerer_script("LLVM version 22.1.8", interface=20),
+])
+def test_doctor_strict_fails_with_the_lowerer_of_another_version(
+    monkeypatch, script
+):
+    parent = tempfile.mkdtemp(prefix="agree-oldlower-")
+    bindir = _strict_bindir(parent)
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    write_executable(os.path.join(bindir, LOWERER), script)
+    code, out, err = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+    line, = _mbpf_lines(err, "MBPF103")
+    assert "belongs to another version of MojoBPF" in line, err
+    assert "build mojobpf-lower again" in line, err
+
+
 def test_doctor_says_that_a_build_fails_without_the_lowerer(monkeypatch):
     parent = tempfile.mkdtemp(prefix="agree-nolower-")
     bindir = _strict_bindir(parent)
@@ -727,7 +754,7 @@ def test_doctor_reports_the_lowerer_a_build_would_run(monkeypatch):
     )
     # The variable wins over PATH, and a bad value never falls back.
     chosen = os.path.join(parent, "chosen-lower")
-    write_executable(chosen, "#!/bin/sh\necho lower 8.8\n")
+    write_executable(chosen, _lowerer_script("lower 8.8"))
     monkeypatch.setenv("MOJOBPF_LOWER", chosen)
     code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_OK, out
@@ -849,6 +876,28 @@ def test_lock_pins_the_packaged_adapter():
         reviewed = json.load(handle)["adapter"]
     assert pinned["service_sha256"] == reviewed["service_sha256"]
     assert pinned["siblings"] == reviewed["siblings"]
+
+
+def test_doctor_strict_fails_with_the_lock_file_of_another_version(
+    monkeypatch
+):
+    parent = tempfile.mkdtemp(prefix="agree-oldlock-")
+    bindir = _strict_bindir(parent)
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    path = os.path.join(parent, "local.lock.json")
+    assert _lock(path, bindir)[0] == cli_module.EXIT_OK
+    command = ["doctor", "--strict", "--lockfile", path]
+    code, out, err = run_cli(command, path=bindir)
+    assert code == cli_module.EXIT_OK, (out, err)
+    with open(path, encoding="utf-8") as handle:
+        document = json.load(handle)
+    document["adapter"]["service_sha256"] = "0" * 64
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(document, handle)
+    code, out, err = run_cli(command, path=bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+    line, = _mbpf_lines(err, "MBPF102")
+    assert "mojobpf lock --force" in line, err
 
 
 def test_lock_never_replaces_a_lockfile_silently():

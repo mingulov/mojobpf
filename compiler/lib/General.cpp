@@ -10,7 +10,7 @@
 //   defineOperations   gives each operation on that list the result BPF gives,
 //                      for all operands, and drops all promises about values
 //   clearStack         gives every byte of every local variable the value zero,
-//                      each time its lifetime starts
+//                      once, at the start of its function
 //
 // Should the optimizations here still make a value undefined, a second line of
 // defense keeps the write of it, which would otherwise disappear and leave old
@@ -1111,7 +1111,9 @@ private:
               (isa<SelectInst>(I) && U.getOperandNo()))
             Same.insert(I);
           else if (isa<LoadInst>(I) || (isa<AtomicRMWInst>(I) && !U.getOperandNo()) ||
-                   (isa<StoreInst>(I) && U.getOperandNo() == 1))
+                   (isa<StoreInst>(I) && U.getOperandNo() == 1) ||
+                   (Copy && (is_contained(FieldCalls, Copy) ||
+                             any_of(HelperCalls, [&](auto &H) { return H.Call == Copy; }))))
             Used = I;
           else
             Asks = true;
@@ -1119,7 +1121,7 @@ private:
       if (Asks || !Used) continue;
       auto Warning = takeDiagnostics(refuse(
           "MBPF340", "the result of a lookup in map '" + Map + "' is used "
-          "without a check; the kernel refuses this, because the lookup may find nothing",
+          "without a check; the kernel may refuse this, because the lookup may find nothing",
           "check the result first: if hit: before hit[], or return when found.is_null()", Used));
       Found.push_back(std::move(Warning.front()));
     }
@@ -1143,6 +1145,9 @@ private:
                     "make programs.entry and the @export function agree", nullptr,
                     Exported.empty() ? nullptr : Exported.front());
     }
+    if (Spec.Entry == Spec.Section || Spec.Entry == "license")
+      return refuse("MBPF302", "the entry '" + Spec.Entry + "' has the name of a section of the "
+                    "object", "give the function another name", nullptr, Entry);
     for (Function *F : Exported)
       if (F != Entry && !F->hasFnAttribute(Attribute::NoInline))
         return refuse("MBPF302", "the source also exports '" + displayName(*F) + "'",
@@ -1206,8 +1211,9 @@ private:
       return refuse("MBPF336", "map '" + X.Name + "' is declared as " + Known->describe() +
                     " and as " + X.describe(), "keep one declaration for each map name", &At);
     }
-    if (M.getNamedValue(X.Name) || X.Name == "_license")
-      return refuse("MBPF336", "'" + X.Name + "' names a map and another symbol of the object",
+    if (M.getNamedValue(X.Name) || X.Name == "_license" || X.Name == "license" ||
+        X.Name == Spec.Section)
+      return refuse("MBPF336", "'" + X.Name + "' names a map and another part of the object",
                     "give the map another name", &At);
     if (Maps.size() == MaxMaps)
       return refuse("MBPF335", "the program uses more than 64 maps, the kernel's limit",
@@ -2524,11 +2530,13 @@ private:
     return Rest ? B.CreateURem(X, Y) : B.CreateUDiv(X, Y);
   }
 
-  // BPF uses the low bits of a shift count. Constant counts have been checked.
+  // BPF uses the low bits of a shift count. The constant counts of the program
+  // have been checked, but divideUnsigned can make new ones.
   void defineShift(Instruction &I) {
-    if (isa<ConstantInt>(I.getOperand(1))) return;
+    const unsigned Width = I.getType()->getIntegerBitWidth();
+    if (auto *N = dyn_cast<ConstantInt>(I.getOperand(1)); N && N->getValue().ult(Width)) return;
     IRBuilder<> B(&I);
-    I.setOperand(1, B.CreateAnd(I.getOperand(1), I.getType()->getIntegerBitWidth() - 1));
+    I.setOperand(1, B.CreateAnd(I.getOperand(1), Width - 1));
   }
 
   // BPF defines x / 0 as 0 and x % 0 as x.

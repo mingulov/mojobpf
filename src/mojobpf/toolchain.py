@@ -745,6 +745,10 @@ def _lowering_tool(name: str, path: str, env: dict[str, str]) -> ToolInfo:
     )
 
 
+# What mojobpf-lower --version says when it fits this package.
+LOWERER_INTERFACE = "MojoBPF lowering interface 2"
+
+
 def find_lowerer(
     env: Mapping[str, str] | None = None,
 ) -> tuple[ToolInfo, Diagnostic | None]:
@@ -760,6 +764,21 @@ def find_lowerer(
     path = override or shutil.which(LOWERER_NAME, path=child.get("PATH"))
     if _is_executable_file(path):
         tool = _lowering_tool(LOWERER_NAME, path, child)
+        said = _probe_output([tool.path, "--version"], child) or ""
+        if tool.version is not None and LOWERER_INTERFACE not in (
+            line.strip() for line in said.splitlines()
+        ):
+            return tool, Diagnostic(
+                code="MBPF103",
+                stage=STAGE_TOOLCHAIN_DISCOVERY,
+                severity=SEVERITY_ERROR,
+                explanation="%s belongs to another version of MojoBPF"
+                % tool.path,
+                location="tool:%s" % tool.name,
+                remedy="build mojobpf-lower again from the source of this "
+                "version (compiler/CMakeLists.txt) and set %s"
+                % LOWERER_ENV,
+            )
     else:
         tool = ToolInfo(
             name=LOWERER_NAME,

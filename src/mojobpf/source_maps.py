@@ -159,6 +159,16 @@ def object_problem(
     }
     if built == wanted:
         return None
+    left_out = sorted(set(wanted) - set(built))
+    if where == "source" and built == {
+        name: facts for name, facts in wanted.items() if name in built
+    }:
+        return _mismatch(
+            "only a function that nothing calls uses the map %s, so the "
+            "object does not have it" % ", ".join(map(repr, left_out)),
+            staged_obj,
+            "call the function or remove it",
+        )
     return _mismatch(
         "the built object describes the maps (type, key size, value "
         "size, entries) %r but the %s declares %r" % (built, where, wanted),

@@ -669,6 +669,14 @@ def test_a_record_in_each_round_of_a_loop(tmp_path):
     )
 
 
+def test_warning_for_an_unchecked_lookup_as_the_value_of_an_update(tmp_path):
+    body = (MAP + key("a", 1) + key("b", 2) + LOOKUP.format("%m")
+            + pointer("p", "f") + update("b", "p"))
+    result, report, _ = lower(tmp_path, program(body), BOTH)
+    assert result.returncode == 0, result.stderr
+    assert [item["code"] for item in report["warnings"]] == ["MBPF340"]
+
+
 @pytest.mark.parametrize("checked", [False, True])
 def test_warning_for_a_lookup_without_a_check(tmp_path, checked):
     body = MAP + key("a", 1) + LOOKUP.format("%m") + pointer("p", "f")

@@ -988,6 +988,27 @@ def test_every_way_to_build_shows_the_warning(tmp_path, capsys, monkeypatch):
     assert "MBPF340" in printed.err, printed
 
 
+def test_map_of_a_function_that_nothing_calls(tmp_path):
+    result = build(tmp_path, program(
+        """
+comptime hits = ArrayMap["hits", UInt64, 1]
+comptime gone = ArrayMap["gone", UInt64, 1]
+
+
+@export
+@no_inline
+def other(x: UInt32) abi("C") -> UInt32:
+    _ = gone.update(0, 1)
+    return x
+""", "_ = hits.update(0, 1)\nreturn 2\n"),
+        profile="linux-bpfel-v3-subprog")
+    (problem,) = result.diagnostics
+    assert problem.code == "MBPF216", problem
+    assert "'gone'" in problem.explanation, problem
+    assert "nothing calls" in problem.explanation, problem
+    assert "call the function or remove it" in problem.remedy, problem
+
+
 def test_no_inline_function_under_the_subprogram_profile(tmp_path):
     built(
         tmp_path,

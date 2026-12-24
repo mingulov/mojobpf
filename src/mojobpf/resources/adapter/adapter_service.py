@@ -504,6 +504,12 @@ def _run_lowering(lower, spec, input_ir, output_dir):
         reported = _reported_refusal(report_path)
         if reported is not None:
             return None, [], reported
+    if proc.returncode == 2 and "invalid mode/options" in (proc.stderr or ""):
+        return None, [], RouteRefused(
+            "mojobpf-lower belongs to another version of MojoBPF",
+            "build mojobpf-lower again from the source of this version "
+            "(compiler/CMakeLists.txt) and set MOJOBPF_LOWER",
+        )
     if proc.returncode != 0:
         return None, [], RouteRefused(
             "the lowering refused %s (exit %d): %s"
