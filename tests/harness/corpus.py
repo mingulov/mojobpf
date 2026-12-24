@@ -59,6 +59,9 @@ PROGRAMS = {
     "called_function": Program(
         40, {"slots": range(16)}, ranges=((1, 1),)
     ),
+    "checked_long_loop": Program(
+        {2, 3}, {"digits": range(16), "sums": (2, 3)}
+    ),
     "connections": Program({1, 2, 3, 4, 5, 6}),
     "division": Program({1, 2, 3, 4}, {"rests": range(7)}),
     "either_map": Program({1, 2, 3}, {"odd": range(8), "even": range(8)}),
