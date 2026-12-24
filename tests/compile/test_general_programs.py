@@ -1062,6 +1062,13 @@ REFUSED = {
         "MBPF321", "_ = hits.update(0, UInt64((length - 60) // 7))",
         ("signed division",), "unsigned",
     ),
+    "signed-remainder-in-a-loop": (
+        HITS,
+        "var length = packet_len(XdpCtx.from_ctx(ctx))\n"
+        "for i in range(8):\n    if i % 4 == 1:\n        length += 1\n"
+        "_ = hits.update(0, length)\nreturn 2\n",
+        "MBPF321", "if i % 4 == 1:", ("signed division",), "x & 7",
+    ),
     "large-stack-array": (
         "from std.collections import Array\n" + HITS,
         "var length = packet_len(XdpCtx.from_ctx(ctx))\n"
