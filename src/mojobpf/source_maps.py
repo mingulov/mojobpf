@@ -215,6 +215,7 @@ def manifest_maps(manifest, names: Iterable[str]) -> dict[str, SourceMap]:
     ``RingbufHandle`` and the like. A ring buffer has no key or value.
     """
     names = set(names)
+    # bytes4096 is the map value of the program with CO-RE relocations.
     sizes = {**INTEGER_SIZES, "none": 0, "bytes4096": 4096}
     return {
         entry.name: SourceMap(

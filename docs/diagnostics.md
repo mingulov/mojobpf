@@ -124,7 +124,6 @@ addresses.
 | MBPF104 | toolchain.match | error | Lockfile missing or unreadable | Lockfile path |
 | MBPF105 | toolchain.match | note | No lockfile: version validation skipped | None |
 | MBPF106 | build.frontend / build.backend / build.setup / build.adapter / build.inputs / build.publish / evidence.publish | error | Build or publication step failed (nonzero exit, tool crash, error marker, missing output, unreadable inputs, input seal/spec mismatch, manifest drift, publication failure) | Tool's first error line, else the expected output path, for frontend/backend tool failures; the failing path (manifest, source, SDK directory, adapter directory/request/response, staged object or evidence, publication inputs) elsewhere |
-| MBPF107 | build.backend | error | Built map object leaves the qualified shape (spill gate) | Built object path |
 
 ### Manifest and driver gates (MBPF2xx)
 
@@ -197,9 +196,9 @@ Before the driver has compiled the source it cannot tell for certain
 whether a map is declared there. `MBPF205` for the map types of the
 manifest is then reported after the frontend instead of before.
 
-Codes `MBPF213`, `MBPF214`, `MBPF215` and `MBPF217` belonged to the fixed
-entry names, map names and number of maps of releases up to 1.0.3. They are
-never given another meaning.
+Codes `MBPF107`, `MBPF213`, `MBPF214`, `MBPF215` and `MBPF217` belonged to
+the fixed program shapes, entry names, map names and number of maps of
+releases up to 1.0.3. They are never given another meaning.
 
 Codes `MBPF323`-`MBPF334` belonged to the validation records that
 releases up to 1.0.3 shipped as `mojobpf.validation`. The project's

@@ -17,7 +17,7 @@ For each stable ``MBPF`` code the suite proves three things:
 Trigger layers: manifest/toolchain/gate/license/evidence codes run
 against the library directly (no toolchain needed for those
 cases); audit ``MBPF3xx`` codes with a genuine Mojo spelling plus
-the build-step codes (``MBPF106``/``MBPF107``/``MBPF216``/``MBPF218``) run
+the build-step codes (``MBPF106``/``MBPF216``/``MBPF218``) run
 through the genuine driver; object codes (``MBPF4xx``) run against
 synthetic ELF images shared with the artifact-contract suite.
 Six audit codes have no Mojo spelling (the frontend cannot emit
@@ -1002,7 +1002,7 @@ def test_gate_212_malformed_adapter_response():
         {
             "schema_version": 1,
             "ok": True,
-            "outputs": {"adapted_ir": staged, "route": "lane-a"},
+            "outputs": {"adapted_ir": staged, "route": "general"},
             "diagnostics": [],
         },
         response_path,
@@ -1010,7 +1010,7 @@ def test_gate_212_malformed_adapter_response():
         exit_code=0,
         adapter_dir=root,
     )
-    assert good == (staged, "lane-a"), neighbor_diagnostics
+    assert good == (staged, "general"), neighbor_diagnostics
     assert neighbor_diagnostics == []
     print("PASS MBPF212 exact + neighbor interprets")
 
@@ -2514,7 +2514,7 @@ def test_license_709_gpl_only_helper():
 
 
 # ---------------------------------------------------------------------------
-# Build-step codes (MBPF106 frontend/backend, MBPF107, MBPF216, MBPF218).
+# Build-step codes (MBPF106 frontend/backend, MBPF216, MBPF218).
 # ---------------------------------------------------------------------------
 
 

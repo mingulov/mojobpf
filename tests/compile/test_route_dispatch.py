@@ -74,16 +74,16 @@ def test_response_with_unknown_route_rejected():
     assert [item.code for item in diagnostics] == ["MBPF212"]
 
 
-def test_response_lane_a_route_accepted():
-    root = tempfile.mkdtemp(prefix="route-lanea-")
+def test_response_general_route_accepted():
+    root = tempfile.mkdtemp(prefix="route-general-")
     staged = _staged_output(root)
     result, diagnostics = _interpret({
         "schema_version": 1,
         "ok": True,
-        "outputs": {"adapted_ir": staged, "route": "lane-a"},
+        "outputs": {"adapted_ir": staged, "route": "general"},
         "diagnostics": [],
     }, root)
-    assert result == (staged, "lane-a"), diagnostics
+    assert result == (staged, "general"), diagnostics
     assert diagnostics == []
 
 
@@ -102,10 +102,10 @@ def test_response_parsed_route_accepted():
 
 def test_transforms_for_mixed_routes_sorted():
     assert build_module._transforms_for_routes(
-        ("parsed", "lane-a", "parsed")
+        ("parsed", "general", "parsed")
     ) == (
         "mojo-frontend",
-        "ir-adapter(lane-a)",
+        "ir-adapter(general)",
         "ir-adapter(parsed)",
         "llc-backend",
     )

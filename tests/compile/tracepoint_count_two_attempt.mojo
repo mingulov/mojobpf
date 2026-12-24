@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Refused attempt: tracepoint counter adding two per match.
-#
-# The program is audit-clean under the tracepoint count vector,
-# but its object carries [-16, -4, -4, -4, 2] instead of the
-# qualified [-16, -4, -4, -4, 1], so the spill gate refuses to
-# publish it with MBPF107 after a successful backend step. Exists
-# so the build suite pins the gate on the tracepoint shape.
+# Tracepoint counter adding two per match, for the tests of the older
+# lowering.
 
 from std.ffi import external_call
 
