@@ -258,8 +258,8 @@ def _ran(name, side):
             "program %s: %s did not run: %s" % (name, who, record["error"])
         )
     if not record["loaded"]:
-        raise AssertionError("program %s: the kernel refused %s:\n%s" % (
-            name, who, record["log"]
+        raise AssertionError("program %s: the kernel refused %s: %s\n%s" % (
+            name, who, corpus.refusal(record["log"]), record["log"]
         ))
     return record
 

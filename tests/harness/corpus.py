@@ -21,6 +21,7 @@ out, so a cell missing on one side counts as zero there.
 
 import os
 import random
+import re
 import struct
 from dataclasses import dataclass, field
 
@@ -228,6 +229,24 @@ def _eviction_problem(name, shadow, title, side, maps):
                 _show(stored.get(key)),
             )
     return None
+
+
+def refusal(log):
+    """The verifier's own reason, out of the log of a refused load.
+
+    It stands behind the last instruction the verifier looked at and
+    before its statistics or, on newer kernels, its long explanation.
+    """
+    text = log.partition("BEGIN PROG LOAD LOG --")[2]
+    lines = re.split(r"(?m)^(?:processed \d+ insns|Verification failed)",
+                     text)[0].splitlines()
+    reason = []
+    for line in reversed(lines):
+        if re.match(r"\d+: |; |from \d+|mark_precise|\[\.\.\.\]", line):
+            break
+        if line.strip():
+            reason.insert(0, line.strip())
+    return "; ".join(reason) or "no reason in the log"
 
 
 def difference(name, ours, reference, inputs):

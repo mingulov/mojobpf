@@ -99,6 +99,20 @@ def test_idle_branches_are_reported():
     )
 
 
+@pytest.mark.parametrize("lines,reason", [
+    ("back-edge from insn 7 to 8\nprocessed 0 insns (limit 1000000)",
+     "back-edge from insn 7 to 8"),
+    ("12: (71) r1 = *(u8 *)(r1 +0)\ninvalid access to packet, off=0\n"
+     "R1 min value is outside\n\nVerification failed: Memory\n\nReason:\n"
+     "  long\nprocessed 13 insns",
+     "invalid access to packet, off=0; R1 min value is outside"),
+    ("", "no reason in the log"),
+], ids=["control-flow", "explained", "empty"])
+def test_a_refusal_is_reported_with_the_reason(lines, reason):
+    log = "libbpf: noise\nlibbpf: -- BEGIN PROG LOAD LOG --\n" + lines
+    assert corpus.refusal(log) == reason
+
+
 def test_every_directory_is_listed_and_every_reference_has_a_bug():
     listed = set(corpus.PROGRAMS) | set(corpus.REFUSED)
     found = {
