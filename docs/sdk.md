@@ -263,14 +263,24 @@ intended helper invocations.
   IDs are what the lowering proofs check.
 * `bpf_skb_load_bytes(ctx, offset, to, length) -> Int64`
   (helper 26) and `bpf_skb_store_bytes(ctx, offset, src,
-  length, flags) -> Int64` (helper 9). The packet buffer must
-  be an initialized key slot, `flags` must be 0, and callers
+  length, flags) -> Int64` (helper 9). The packet buffer is a
+  key slot or, in a program that declares its maps in the
+  source, any local variable. `flags` must be 0, and callers
   must branch on the status. The socket classifier reads its
   byte through the load wrapper and the TC store fixture
   writes through the store wrapper
   (`tests/ir/test_audit.py::test_skb_socket_load_validates`,
   `tests/ir/test_audit.py::test_skb_tc_store_validates`,
   `tests/elf/test_net_struct.py::test_net_program_layout`).
+  Position and length must surely stay inside the variable, and
+  the length must not be 0, which the kernel refuses. For 64
+  bytes write `max(min(length, 64), 1)` or `(length & 63) + 1`.
+  To go through
+  the parts of a variable, count them and multiply: `i * 16` for
+  `i in range(4)`
+  (`tests/compile/test_general_programs.py::test_part_of_a_local_array_as_helper_memory`,
+  `tests/compile/test_general_programs.py::test_helper_memory_past_a_local_array`,
+  `tests/compile/test_general_programs.py::test_the_parts_of_a_local_array`).
 * `BPF_FUNC_skb_load_bytes` (`26`),
   `BPF_FUNC_skb_store_bytes` (`9`): the helper IDs the skb
   wrappers lower to, pinned like the map helper IDs.

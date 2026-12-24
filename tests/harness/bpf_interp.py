@@ -42,7 +42,7 @@ CONTEXT, STACK, PACKET, VALUES, MAPS = (
     0x1000, 0x2000, 0x10000, 0x1000000, 0x7F000000
 )
 VALUE_STRIDE = 0x1000
-EINVAL, ENOENT, E2BIG, EEXIST = 22, 2, 7, 17
+EINVAL, ENOENT, E2BIG, EEXIST, EFAULT = 22, 2, 7, 17, 14
 PID_TGID = (77 << 32) | 78
 KTIME = 123456789
 
@@ -211,6 +211,8 @@ class Machine:
             return 0
         if number == 14:
             return PID_TGID
+        if number in (9, 26):
+            return self._packet_copy(number, r)
         if number not in (1, 2, 3):
             raise Fault("helper %d is not modelled" % number)
         if not MAPS <= self._set(r, 1) < MAPS + len(self.names):
@@ -222,6 +224,28 @@ class Machine:
             if number == 2:
                 self._forget(r[3], value_size)
         return result
+
+    def _packet_copy(self, number, r):
+        """skb_store_bytes (9) and skb_load_bytes (26)."""
+        if self._set(r, 1) != CONTEXT:
+            raise Fault("helper %d without the context in r1" % number)
+        offset, size = self._set(r, 2) & 0xFFFFFFFF, self._set(r, 4)
+        packet, memory = self.now.packet, self._set(r, 3)
+        if not 0 < size <= STACK_SIZE:
+            raise Fault("helper %d with a length of %d" % (number, size))
+        inside = offset + size <= len(packet)
+        if number == 26:
+            data = bytes(packet[offset:offset + size]) if inside else bytes(
+                size)
+            self._write(memory, data)
+            return 0 if inside else -EFAULT & U64
+        data = self._read(memory, size)
+        if self._set(r, 5) > 3:
+            return -EINVAL & U64
+        if not inside:
+            return -EFAULT & U64
+        packet[offset:offset + size] = data
+        return 0
 
     def _forget(self, address, size):
         memory, at = self._region(address, size)

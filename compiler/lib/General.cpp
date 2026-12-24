@@ -39,13 +39,16 @@
 #include "llvm/Analysis/Utils/Local.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/DebugInfo.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -67,6 +70,8 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/SimplifyIndVar.h"
 #include <map>
+#include <set>
+#include <tuple>
 
 using namespace llvm;
 namespace mojobpf {
@@ -221,15 +226,16 @@ Error refuseDeclaredType(StringRef Symbol, const Instruction *At) {
 
 // --- helpers without a map -----------------------------------------------
 
-// Parameters: 'p' pointer, 'i' 32-bit integer, 'l' 64-bit integer. Every
-// helper returns a 64-bit integer.
+// Parameters: 'p' pointer, 'i' 32-bit integer, 'l' 64-bit integer, 'r' and 'w'
+// pointer to memory that the helper reads or writes, with its length as the
+// next parameter. Every helper returns a 64-bit integer.
 struct HelperRow { StringLiteral Symbol; unsigned ID; StringLiteral Parameters; };
 constexpr HelperRow Helpers[] = {
     {"__mojobpf_ktime_get_ns_v1", 5, ""},
     {"__mojobpf_get_smp_processor_id_v1", 8, ""},
-    {"__mojobpf_skb_store_bytes_v1", 9, "pipil"},
+    {"__mojobpf_skb_store_bytes_v1", 9, "piril"},
     {"__mojobpf_get_pid_tgid_v1", 14, ""},
-    {"__mojobpf_skb_load_bytes_v1", 26, "pipi"},
+    {"__mojobpf_skb_load_bytes_v1", 26, "piwi"},
 };
 
 const HelperRow *findHelper(StringRef Symbol) {
@@ -244,7 +250,7 @@ bool matches(const CallInst &C, StringRef Parameters) {
   return all_of(zip(C.args(), Parameters), [](auto Pair) {
     Type *T = std::get<0>(Pair)->getType();
     char P = std::get<1>(Pair);
-    return P == 'p' ? T->isPointerTy() : T->isIntegerTy(P == 'i' ? 32 : 64);
+    return P == 'i' || P == 'l' ? T->isIntegerTy(P == 'i' ? 32 : 64) : T->isPointerTy();
   });
 }
 
@@ -780,6 +786,143 @@ private:
   }
 };
 
+// --- limits of numbers ---------------------------------------------------
+
+// Which numbers a value can be where the block At runs. This looks only at
+// how the value is computed and at the branches that lead to At. It uses the
+// results that BPF gives, for all operands, and none of LLVM's own analyses:
+// those believe promises, such as that a divisor is not zero, which the
+// program may break.
+class NumberLimits {
+public:
+  explicit NumberLimits(Function &F) : Dominators(F) {}
+
+  ConstantRange of(const Value *V, const BasicBlock *At, unsigned Depth = 0) const {
+    const unsigned Width = V->getType()->getIntegerBitWidth();
+    if (auto *C = dyn_cast<ConstantInt>(V)) return ConstantRange(C->getValue());
+    // What is not followed any further can be any number.
+    if (Depth == 12 || !Steps) return ConstantRange::getFull(Width);
+    --Steps;
+    const ConstantRange Limits = tested(V, At);
+    auto *I = dyn_cast<Instruction>(V);
+    return I ? Limits.intersectWith(computed(*I, At, Depth + 1)) : Limits;
+  }
+
+private:
+  DominatorTree Dominators;
+  mutable unsigned Steps = 100000;
+
+  // What the tests on the only way to At say about V.
+  ConstantRange tested(const Value *V, const BasicBlock *At) const {
+    ConstantRange Limits = ConstantRange::getFull(V->getType()->getIntegerBitWidth());
+    for (auto *Node = Dominators.getNode(At); Node && Node->getIDom(); Node = Node->getIDom()) {
+      const BasicBlock *From = Node->getIDom()->getBlock();
+      auto *Branch = dyn_cast<BranchInst>(From->getTerminator());
+      if (!Branch || !Branch->isConditional()) continue;
+      for (bool Taken : {true, false})
+        if (Dominators.dominates(BasicBlockEdge(From, Branch->getSuccessor(Taken ? 0 : 1)), At))
+          Limits = Limits.intersectWith(where(Branch->getCondition(), Taken, V));
+    }
+    return Limits;
+  }
+
+  // The numbers V can be if the condition has this outcome.
+  static ConstantRange where(const Value *Condition, bool Outcome, const Value *V,
+                             unsigned Depth = 0) {
+    const ConstantRange Any = ConstantRange::getFull(V->getType()->getIntegerBitWidth());
+    const Value *A, *B;
+    if (Depth == 6) return Any;
+    // Mojo writes "a != b" as "not (a == b)".
+    if (match(Condition, PatternMatch::m_Not(PatternMatch::m_Value(A))))
+      return where(A, !Outcome, V, Depth + 1);
+    // Both parts of "a and b" hold if it is true, and neither of "a or b" if
+    // it is false.
+    if (Outcome ? match(Condition, PatternMatch::m_LogicalAnd(PatternMatch::m_Value(A),
+                                                              PatternMatch::m_Value(B)))
+                : match(Condition, PatternMatch::m_LogicalOr(PatternMatch::m_Value(A),
+                                                             PatternMatch::m_Value(B))))
+      return where(A, Outcome, V, Depth + 1).intersectWith(where(B, Outcome, V, Depth + 1));
+    auto *Test = dyn_cast<ICmpInst>(Condition);
+    if (!Test) return Any;
+    CmpInst::Predicate Relation = Test->getPredicate();
+    auto *C = dyn_cast<ConstantInt>(Test->getOperand(1));
+    if (Test->getOperand(0) != V || !C) return Any;
+    if (!Outcome) Relation = CmpInst::getInversePredicate(Relation);
+    return ConstantRange::makeExactICmpRegion(Relation, C->getValue());
+  }
+
+  // A loop counter starts at a constant and grows by a constant. If the tests
+  // of each round keep that addition from overflowing, it never falls below
+  // its start. Signed and unsigned numbers overflow at different places.
+  std::optional<ConstantRange> counter(const PHINode &P) const {
+    if (P.getNumIncomingValues() != 2) return std::nullopt;
+    for (unsigned First : {0, 1}) {
+      auto *Start = dyn_cast<ConstantInt>(P.getIncomingValue(First));
+      const APInt *Step;
+      if (!Start || !match(P.getIncomingValue(1 - First), PatternMatch::m_Add(
+                        PatternMatch::m_Specific(&P), PatternMatch::m_APInt(Step))) ||
+          !Step->isStrictlyPositive())
+        continue;
+      const ConstantRange Round = tested(&P, P.getIncomingBlock(1 - First));
+      // If the loop ends before its second round, the limits wrap around and
+      // hold as well.
+      const APInt &Low = Start->getValue();
+      bool Over;
+      APInt Last = Round.getSignedMax().sadd_ov(*Step, Over);
+      if (!Over) return ConstantRange::getNonEmpty(Low, Last + 1);
+      Last = Round.getUnsignedMax().uadd_ov(*Step, Over);
+      if (!Over) return ConstantRange::getNonEmpty(Low, Last + 1);
+    }
+    return std::nullopt;
+  }
+
+  ConstantRange computed(const Instruction &I, const BasicBlock *At, unsigned Depth) const {
+    const unsigned Width = I.getType()->getIntegerBitWidth();
+    const ConstantRange Any = ConstantRange::getFull(Width);
+    auto Part = [&](unsigned N) { return of(I.getOperand(N), At, Depth); };
+    switch (I.getOpcode()) {
+    case Instruction::Add: case Instruction::Sub: case Instruction::Mul:
+    case Instruction::And:
+      return Part(0).binaryOp(cast<BinaryOperator>(I).getOpcode(), Part(1));
+    // Only with a constant that LLVM and BPF treat in the same way.
+    case Instruction::Shl: case Instruction::LShr: case Instruction::AShr:
+    case Instruction::UDiv: case Instruction::URem: {
+      auto *C = dyn_cast<ConstantInt>(I.getOperand(1));
+      if (!C || (I.isShift() ? C->getValue().uge(Width) : C->isZero())) return Any;
+      return Part(0).binaryOp(cast<BinaryOperator>(I).getOpcode(), Part(1));
+    }
+    case Instruction::ZExt: return Part(0).zeroExtend(Width);
+    case Instruction::Trunc: return Part(0).truncate(Width);
+    case Instruction::Select: {
+      auto Side = [&](unsigned N) {
+        return Part(N).intersectWith(where(I.getOperand(0), N == 1, I.getOperand(N)));
+      };
+      return Side(1).unionWith(Side(2));
+    }
+    case Instruction::PHI: {
+      if (auto Limits = counter(cast<PHINode>(I))) return *Limits;
+      // A value from the round before counts where that round ended.
+      ConstantRange All = ConstantRange::getEmpty(Width);
+      for (auto [Value, From] : zip(cast<PHINode>(I).incoming_values(), cast<PHINode>(I).blocks()))
+        All = All.unionWith(of(Value, From, Depth));
+      return All;
+    }
+    case Instruction::Call: {
+      auto *Choice = dyn_cast<MinMaxIntrinsic>(&I);
+      if (!Choice) return Any;
+      const ConstantRange A = Part(0), B = Part(1);
+      switch (Choice->getIntrinsicID()) {
+      case Intrinsic::umin: return A.umin(B);
+      case Intrinsic::umax: return A.umax(B);
+      case Intrinsic::smin: return A.smin(B);
+      default: return A.smax(B);
+      }
+    }
+    default: return Any;
+    }
+  }
+};
+
 // --- the program ---------------------------------------------------------
 
 class GeneralLowering {
@@ -796,6 +939,7 @@ public:
     if (auto E = checkModuleData()) return E;
     if (auto E = checkFrames()) return E;
     if (auto E = checkAddresses()) return E;
+    if (auto E = checkHelperMemory()) return E;
     StripDebugInfo(M);
     if (auto E = lower()) return E;
     json::Array Rows;
@@ -1231,6 +1375,127 @@ private:
                                         : Flow.mayBeAddress(U))
           return Refuse("used as data or a number by a helper", U, Call);
     return Error::success();
+  }
+
+  // The kernel knows where a packet and a map value end, but of the stack only
+  // which bytes the program has written. So it lets a helper read or write
+  // past a local variable, into its neighbors. Refuse that here.
+  Error checkHelperMemory() {
+    const NumberLimits Limits(*Entry);
+    for (auto [Call, ID] : HelperCalls) {
+      const StringRef Parameters = findHelper(Call->getCalledFunction()->getName())->Parameters;
+      for (const Use &U : Call->args()) {
+        const char Kind = Parameters[U.getOperandNo()];
+        if (Kind != 'r' && Kind != 'w') continue;
+        const Value *Length = Call->getArgOperand(U.getOperandNo() + 1);
+        const ConstantRange Bytes = Limits.of(Length, Call->getParent());
+        SmallPtrSet<const Value *, 8> Path;
+        std::set<PointerUse> Seen;
+        if (auto E = checkMemory({*Call, Bytes, Kind == 'r' ? "read" : "write", Limits}, U,
+                                 Call->getParent(), ConstantRange(APInt(64, 0)), Path, Seen))
+          return E;
+        if (Bytes.getUnsignedMin().isZero())
+          return refuse("MBPF314", Bytes.isSingleElement()
+                        ? "the length is 0, which the kernel refuses"
+                        : "the length can be 0, which the kernel refuses",
+                        Bytes.isSingleElement() ? "pass at least 1 byte" :
+                        lengthRemedy(Bytes.getUnsignedMax().getLimitedValue(MaxFrame)), Call);
+      }
+    }
+    return Error::success();
+  }
+
+  // Whether a local variable is part of the computation of V. No address is
+  // ever stored, so a load does not continue the search.
+  static bool comesFromVariable(const Value *V, SmallPtrSetImpl<const Value *> &Seen) {
+    if (isa<AllocaInst>(V)) return true;
+    auto *I = dyn_cast<Instruction>(V);
+    if (!I || isa<LoadInst, CmpInst>(I) || !Seen.insert(I).second) return false;
+    // Helpers and map operations return no address of a variable.
+    if (auto *C = dyn_cast<CallInst>(I); C && C->getCalledFunction() &&
+        C->getCalledFunction()->getName().starts_with("__mojobpf_"))
+      return false;
+    return any_of(I->operands(), [&](const Use &U) { return comesFromVariable(U, Seen); });
+  }
+
+  static std::string lengthRemedy(uint64_t Most) {
+    const std::string N = std::to_string(std::max<uint64_t>(Most, 1));
+    const std::string Mask = std::to_string(bit_floor(std::max<uint64_t>(Most, 1)) - 1);
+    return "limit the length first: max(min(length, " + N + "), 1), or (length & " + Mask +
+           ") + 1";
+  }
+
+  // One use of a number of bytes in memory: who does it, and how.
+  struct MemoryUse {
+    const CallInst &At;
+    ConstantRange Bytes;
+    StringRef Verb;
+    const NumberLimits &Limits;
+  };
+
+  // A pointer, the block that uses it, and the limits of an offset from it.
+  using PointerUse = std::tuple<const Value *, const BasicBlock *, uint64_t, uint64_t>;
+
+  // The use begins at P + Offset. P has its value where the block In runs.
+  Error checkMemory(const MemoryUse &Use, const Value *P, const BasicBlock *In,
+                    ConstantRange Offset, SmallPtrSetImpl<const Value *> &Path,
+                    std::set<PointerUse> &Seen) {
+    const DataLayout &DL = M.getDataLayout();
+    while (auto *G = dyn_cast<GetElementPtrInst>(P)) {
+      SmallMapVector<Value *, APInt, 4> Indices;
+      APInt Fixed(64, 0);
+      if (!G->collectOffset(DL, 64, Indices, Fixed)) break;
+      Offset = Offset.add(ConstantRange(Fixed));
+      for (auto &[Index, Scale] : Indices)
+        Offset = Offset.add(
+            Use.Limits.of(Index, In).sextOrTrunc(64).multiply(ConstantRange(Scale)));
+      P = G->getPointerOperand();
+    }
+    if (auto *A = dyn_cast<AllocaInst>(P)) {
+      const uint64_t Size = A->getAllocationSize(DL)->getFixedValue();
+      const uint64_t Most = Use.Bytes.getUnsignedMax().getZExtValue();
+      const APInt First = Offset.getUnsignedMin(), Last = Offset.getUnsignedMax();
+      const std::string Variable = ("a local variable of " + Twine(Size) + " bytes").str();
+      if (Last.ugt(Size))
+        return refuse("MBPF314", "the helper may " + Use.Verb + " outside " + Variable +
+                      ", because the position in it is not limited",
+                      "limit an index before its use, for example index & 3 for four elements; "
+                      "in a loop, count the elements with range(4) and multiply the counter",
+                      &Use.At);
+      if (Most <= Size - Last.getZExtValue()) return Error::success();
+      if (Most > MaxFrame && !Use.Bytes.isSingleElement())
+        return refuse("MBPF314", "the helper may " + Use.Verb + " past the end of " + Variable +
+                      ", because the length " + (Use.Bytes.getSignedMax().ule(MaxFrame)
+                      ? "can be negative" : "is not limited"),
+                      Last == Size ? "stay inside it" : lengthRemedy(Size - Last.getZExtValue()),
+                      &Use.At);
+      const bool Sure = Use.Bytes.isSingleElement() && First == Last;
+      return refuse("MBPF314", "the helper " + Twine(Sure ? "would " : "may ") + Use.Verb + " " +
+                    Twine(Most) + " bytes at byte " + Twine(First.getZExtValue()) +
+                    (First == Last ? "" : " to " + std::to_string(Last.getZExtValue())) +
+                    " of " + Variable, "stay inside the variable", &Use.At);
+    }
+    // One of two variables: each must do. A pointer that moves round by round
+    // comes back to itself and has no certain position.
+    if (isa<PHINode, SelectInst>(P) && !Path.contains(P)) {
+      if (!Seen.insert({P, In, Offset.getLower().getZExtValue(),
+                        Offset.getUpper().getZExtValue()}).second)
+        return Error::success(); // checked on another way to it
+      Path.insert(P);
+      auto *Choice = cast<Instruction>(P);
+      auto *Phi = dyn_cast<PHINode>(P);
+      for (const llvm::Use &U : drop_begin(Choice->operands(), Phi ? 0 : 1))
+        if (auto E = checkMemory(Use, U, Phi ? Phi->getIncomingBlock(U) : In, Offset, Path, Seen))
+          return E;
+      Path.erase(P);
+      return Error::success();
+    }
+    SmallPtrSet<const Value *, 16> Visited;
+    if (!comesFromVariable(P, Visited)) return Error::success();
+    return refuse("MBPF314", "the helper may " + Use.Verb + " outside a local variable, because its "
+                  "address is computed from a number or moves in a loop",
+                  "pass the variable itself or one of its elements, for example element i in a "
+                  "loop", &Use.At);
   }
 
   // --- lowering ----------------------------------------------------------

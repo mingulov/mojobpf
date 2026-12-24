@@ -428,6 +428,380 @@ def test_addresses_as_helper_arguments(tmp_path, arguments):
         request=spec(program_type="tc", section="classifier"))
 
 
+# --- memory that a helper reads or writes ---------------------------------
+
+LOAD_BYTES = "__mojobpf_skb_load_bytes_v1"
+CLASSIFIER = spec(program_type="tc", section="classifier")
+# %length is any number, %index one of 0 to 3, and %near any address of the
+# 16 bytes at %cell. %other lies beside it on the stack.
+MEMORY = """
+  %other = alloca [2 x i64]
+  %cell = alloca [2 x i64]
+  store i64 -1, ptr %other
+  store i64 7, ptr %cell
+  %mark = getelementptr i8, ptr %ctx, i64 8
+  %length = load i32, ptr %mark
+  %index = and i32 %length, 3
+  %wide = zext i32 %index to i64
+  %middle = getelementptr i8, ptr %cell, i64 12
+  %element = getelementptr [4 x i32], ptr %cell, i64 0, i64 %wide
+"""
+
+
+def copies(helper, pointer, length, before="", after=""):
+    """A program that passes local memory to a packet helper."""
+    flags = ", i64 0" if helper == STORE_BYTES else ""
+    return module(
+        MEMORY + before
+        + f"  %s = call i64 @{helper}(ptr %ctx, i32 0, ptr {pointer}, "
+        f"i32 {length}{flags})\n" + after
+        + "  %keep = load i64, ptr %other\n  %v = add i64 %s, %keep" + STORE,
+        declarations=DECLARATIONS
+        + f"declare i64 @{STORE_BYTES}(ptr, i32, ptr, i32, i64)\n"
+        f"declare i64 @{LOAD_BYTES}(ptr, i32, ptr, i32)\n",
+    )
+
+
+
+
+@pytest.mark.parametrize("helper", [STORE_BYTES, LOAD_BYTES])
+@pytest.mark.parametrize("pointer, length, before", [
+    ("%cell", "16", ""),
+    ("%middle", "4", ""),
+    ("%element", "4", ""),
+    ("%cell", "%n", "  %m = and i32 %length, 15\n"
+     "  %n = call i32 @llvm.umax.i32(i32 %m, i32 1)\n"),
+    ("%cell", "%n", "  %m = and i32 %length, 15\n  %n = add i32 %m, 1\n"),
+    ("%cell", "%n", "  %m = urem i32 %length, 16\n  %n = add i32 %m, 1\n"),
+    ("%cell", "%n", "  %m = call i32 @llvm.umin.i32(i32 %length, i32 16)\n"
+     "  %n = call i32 @llvm.umax.i32(i32 %m, i32 1)\n"),
+    ("%cell", "%n", "  %m = call i32 @llvm.smin.i32(i32 %length, i32 16)\n"
+     "  %n = call i32 @llvm.smax.i32(i32 %m, i32 1)\n"),
+    ("%cell", "%n", "  %m = lshr i32 %length, 28\n  %n = add i32 %m, 1\n"),
+    ("%cell", "%n", "  %b = load i8, ptr %cell\n  %c = and i8 %b, 15\n"
+     "  %m = zext i8 %c to i32\n  %n = add i32 %m, 1\n"),
+    ("%cell", "%n", "  %t = icmp ugt i32 %length, 15\n"
+     "  %m = select i1 %t, i32 15, i32 %length\n  %n = add i32 %m, 1\n"),
+    ("%element", "%n", "  %m = and i32 %length, 3\n  %n = add i32 %m, 1\n"),
+], ids=["whole", "middle", "element", "maximum", "and-plus-one", "remainder",
+        "umin", "smin", "shift", "byte", "select", "element-and-length"])
+def test_helper_memory_inside_a_variable(
+        tmp_path, helper, pointer, length, before):
+    text = copies(helper, pointer, length, before)
+    result, _, output = lower(tmp_path, text, CLASSIFIER)
+    assert result.returncode == 0, result.stderr
+    built = tmp_path / "out.o"
+    checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
+             output, "-o", built])
+    for mark in (0, 1, 2, 3, 5, 16, 0x10000007, 0xFFFFFFFF):
+        machine = Machine(built, section="classifier")
+        context = bytearray(192)
+        context[8:12] = mark.to_bytes(4, "little")
+        assert machine.run(bytes(range(64)), context) == 2
+        # The variable beside it still holds what the program wrote.
+        assert machine.read_map("m")[1] == (1 << 64) - 1
+
+
+@pytest.mark.parametrize("helper, verb", [
+    (STORE_BYTES, "read"), (LOAD_BYTES, "write"),
+])
+@pytest.mark.parametrize("pointer, length, before, word", [
+    ("%cell", "17", "", "17 bytes"),
+    ("%cell", "-1", "", "4294967295 bytes"),
+    ("%middle", "5", "", "5 bytes"),
+    ("%element", "5", "", "5 bytes"),
+    ("%p", "4", "  %p = getelementptr i8, ptr %cell, i64 -4\n", "outside"),
+    ("%p", "4", "  %w = zext i32 %length to i64\n"
+     "  %p = getelementptr i32, ptr %cell, i64 %w\n", "outside"),
+    ("%p", "16", "  %t = icmp eq i32 %length, 0\n"
+     "  %p = select i1 %t, ptr %cell, ptr %middle\n", "16 bytes"),
+    ("%cell", "%length", "", "not limited"),
+    ("%cell", "%n", "  %n = and i32 %length, 31\n", "31 bytes"),
+    ("%cell", "%n", "  %n = call i32 @llvm.smin.i32(i32 %length, i32 16)\n",
+     "can be negative"),
+    ("%element", "8", "", "may "),
+    ("%element", "8", "", "at byte 0 to 12"),
+    ("%cell", "%n", "  %d = udiv i32 1, %length\n  %n = mul i32 %d, 32\n",
+     "not limited"),
+    ("%cell", "%n", "  %b = icmp ne i32 %length, 0\n"
+     "  call void @llvm.assume(i1 %b)\n"
+     "  %n = sub nuw i32 16, %length\n", "not limited"),
+    ("%p", "4", "  %a = ptrtoint ptr %cell to i64\n  %b = add i64 %a, 16\n"
+     "  %p = inttoptr i64 %b to ptr\n", "computed"),
+    ("%p", "4", "  %a = ptrtoint ptr %cell to i64\n"
+     "  %p = call ptr asm \"\", \"=r,0\"(i64 %a)\n", "computed"),
+], ids=["longer", "negative", "middle", "element", "before", "index",
+        "one-of-two", "any-length", "mask", "signed-minimum",
+        "may", "positions", "divisor",
+        "promise", "integer", "hidden"])
+def test_helper_memory_outside_a_variable(
+        tmp_path, helper, verb, pointer, length, before, word):
+    refused(tmp_path, copies(helper, pointer, length, before), "MBPF314",
+            verb, word, line="@" + helper, request=CLASSIFIER)
+
+
+# Tests of %length, and %bit, which says nothing about its size.
+SMALL = """\
+  %a = icmp ult i32 %length, 17
+  %b = icmp ne i32 %length, 0
+  %na = icmp uge i32 %length, 17
+  %nb = icmp eq i32 %length, 0
+  %not = xor i1 %nb, true
+  %bits = and i32 %length, 65536
+  %bit = icmp eq i32 %bits, 0
+"""
+
+
+@pytest.mark.parametrize("test, targets, word", [
+    ("and i1 %a, %b", "yes, no", None),
+    ("select i1 %a, i1 %b, i1 false", "yes, no", None),
+    ("or i1 %na, %nb", "no, yes", None),
+    ("and i1 %a, %not", "yes, no", None),
+    ("and i1 %a, %nb", "yes, no", "is 0"),
+    ("and i1 %a, %bit", "yes, no", "can be 0"),
+    ("and i1 %b, %bit", "yes, no", "not limited"),
+    ("or i1 %a, %b", "yes, no", "not limited"),
+    ("or i1 %b, %bit", "yes, no", "not limited"),
+    ("and i1 %na, %nb", "no, yes", "not limited"),
+    ("icmp sle i32 %length, 16", "yes, no", "can be negative"),
+])
+def test_helper_length_that_a_branch_limits(tmp_path, test, targets, word):
+    targets = targets.replace(", ", ", label %")
+    text = copies(
+        STORE_BYTES, "%cell", "%length",
+        SMALL + f"  %t = {test}\n  br i1 %t, label %{targets}\nyes:\n",
+        "  br label %join\nno:\n  br label %join\njoin:\n"
+        "  %s2 = phi i64 [ %s, %yes ], [ 0, %no ]\n",
+    ).replace("add i64 %s,", "add i64 %s2,")
+    if word is None:
+        result, _, _ = lower(tmp_path, text, CLASSIFIER)
+        assert result.returncode == 0, result.stderr
+    else:
+        refused(tmp_path, text, "MBPF314", word, request=CLASSIFIER)
+
+
+def counted(test, step="add i32 %i, 1", start="0", place="%i",
+            pointer="getelementptr [4 x i32], ptr %cell, i64 0, i64 %w"):
+    """Copy the part of the variable that a loop counter chooses."""
+    return copies(STORE_BYTES, "%p", "4", f"""\
+  br label %head
+head:
+  %i = phi i32 [ {start}, %start ], [ %next, %tail ]
+  %more = icmp {test}
+  br i1 %more, label %body, label %out
+body:
+  %w = zext i32 {place} to i64
+  %p = {pointer}
+""", f"""\
+  br label %tail
+tail:
+  %next = {step}
+  br label %head
+out:
+""").replace("%v = add i64 %s,", "%v = add i64 0,")
+
+
+@pytest.mark.parametrize("test, changes", [
+    ("ult i32 %i, 4", {}),
+    ("slt i32 %i, 4", {}),
+    ("sle i32 %i, 3", {"step": "add nsw i32 %i, 2"}),
+    ("slt i32 %i, 40", {
+        "step": "add i32 %i, 10",
+        "pointer": "getelementptr i8, ptr %cell, i64 3"}),
+])
+def test_helper_memory_that_a_loop_counts(tmp_path, test, changes):
+    result, _, output = lower(tmp_path, counted(test, **changes), CLASSIFIER)
+    assert result.returncode == 0, result.stderr
+    built = tmp_path / "out.o"
+    checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
+             output, "-o", built])
+    machine = Machine(built, section="classifier")
+    assert machine.run(bytes(64), bytes(192)) == 2
+
+
+PART = "getelementptr [4 x i32], ptr %cell, i64 0, i64 "
+MOVED = "%i to i64\n  %m = add i32 %i, {}\n  %x = zext i32 %m"
+
+
+@pytest.mark.parametrize("test, changes, word", [
+    ("ne i32 %i, 4", {"step": "add i32 %i, 3"}, "outside"),
+    ("slt i32 %i, 4", {"start": "-1"}, "outside"),
+    ("slt i32 %i, 4", {"step": "add i32 %i, -1"}, "outside"),
+    ("slt i32 %i, 2147483647", {"step": "add i32 %i, 5"}, "outside"),
+    ("sle i32 %i, 4", {}, "at byte 0 to 16"),
+    ("slt i32 %length, 4", {}, "outside"),
+    ("slt i32 %i, 4", {"step": "add i32 %length, 1"}, "outside"),
+    ("slt i32 %i, 4", {
+        "step": "add i32 %j, 1",
+        "pointer": PART + "%w\n  %j = add i32 %i, 1"}, "outside"),
+    # %i is -3, then 2147483644; the part is %i + 3.
+    ("slt i32 %i, 2147483647", {
+        "start": "-3", "step": "add i32 %i, 2147483647",
+        "place": MOVED.format(3), "pointer": PART + "%x"}, "outside"),
+    # %i goes from 2**31 - 2 to 2**31 + 15; the part is that minus the start.
+    ("ult i32 %i, 2147483664", {
+        "start": "2147483646", "place": MOVED.format(-2147483646),
+        "pointer": PART + "%x"}, "outside"),
+], ids=["not-equal", "below", "downwards", "overflow", "one-too-many",
+        "another-number", "from-another-number", "twice-a-round",
+        "signed-overflow", "past-the-signed-end"])
+def test_helper_memory_that_a_loop_does_not_limit(
+        tmp_path, test, changes, word):
+    refused(tmp_path, counted(test, **changes), "MBPF314", word,
+            request=CLASSIFIER)
+
+
+def test_a_loop_counter_after_the_loop(tmp_path):
+    """It is 4 then, one more than in any round."""
+    text = copies(STORE_BYTES, "%p", "4", """\
+  br label %head
+head:
+  %i = phi i32 [ 0, %start ], [ %next, %tail ]
+  %more = icmp slt i32 %i, 4
+  br i1 %more, label %tail, label %out
+tail:
+  %next = add i32 %i, 1
+  br label %head
+out:
+  %w = zext i32 %i to i64
+  %p = getelementptr i32, ptr %cell, i64 %w
+""")
+    refused(tmp_path, text, "MBPF314", "at byte 16", request=CLASSIFIER)
+
+
+def test_a_number_from_the_round_before(tmp_path):
+    """%n is what %next was, before the test that limits %next now."""
+    text = copies(STORE_BYTES, "%cell", "%n", """\
+  br label %head
+head:
+  %n = phi i32 [ 1, %start ], [ %next, %tail ]
+  %at = getelementptr i32, ptr %ctx, i64 3
+  %next = load i32, ptr %at
+  %low = add i32 %next, -1
+  %small = icmp ult i32 %next, 17
+  br i1 %small, label %half, label %tail
+half:
+  %some = icmp ne i32 %next, 0
+  br i1 %some, label %copy, label %tail
+copy:
+""", """\
+  br label %tail
+tail:
+  %more = icmp eq i32 %next, 99
+  br i1 %more, label %head, label %out
+out:
+""").replace("%v = add i64 %s,", "%v = add i64 0,")
+    refused(tmp_path, text, "MBPF314", "not limited", request=CLASSIFIER)
+
+
+def test_a_number_that_is_too_far_away_to_follow(tmp_path):
+    chain = "  %n0 = add i32 %length, 0\n" + "".join(
+        f"  %a{i} = getelementptr i32, ptr %ctx, i64 {i % 8}\n"
+        f"  %l{i} = load i32, ptr %a{i}\n"
+        f"  %n{i} = add i32 %n{i - 1}, %l{i}\n" for i in range(1, 16))
+    # The limit of the other choice must not stand for both.
+    chain += ("  %odd = trunc i32 %length to i1\n"
+              "  %n = select i1 %odd, i32 %n15, i32 8\n")
+    refused(tmp_path, copies(STORE_BYTES, "%cell", "%n", chain), "MBPF314",
+            "not limited", request=CLASSIFIER)
+
+
+@pytest.mark.parametrize("length, word", [
+    ("0", "is 0"), ("%n", "can be 0"),
+])
+@pytest.mark.parametrize("helper", [STORE_BYTES, LOAD_BYTES])
+def test_a_length_of_0(tmp_path, helper, length, word):
+    text = copies(helper, "%cell", length, "  %n = and i32 %length, 15\n")
+    refused(tmp_path, text, "MBPF314", word, "kernel refuses",
+            line="@" + helper, request=CLASSIFIER)
+
+
+@pytest.mark.parametrize("position, most", [(0, 16), (8, 8), (15, 1)])
+def test_the_remedy_is_right_where_the_helper_begins(
+        tmp_path, position, most):
+    at = f"  %p = getelementptr i8, ptr %cell, i64 {position}\n"
+    _, report, _ = lower(
+        tmp_path, copies(STORE_BYTES, "%p", "%length", at), CLASSIFIER)
+    (item,) = report["diagnostics"]
+    assert f"max(min(length, {most}), 1)" in item["remedy"], item
+    assert f"(length & {most - 1}) + 1" in item["remedy"], item
+    assert "length ==" not in item["remedy"], item
+
+
+def test_helper_memory_that_two_paths_reach(tmp_path):
+    choice = """\
+  %odd = trunc i32 %length to i1
+  %x = select i1 %odd, ptr %cell, ptr %middle
+  %y = select i1 %odd, ptr %x, ptr %cell
+  %z = select i1 %odd, ptr %y, ptr %x
+"""
+    accepted(tmp_path, copies(STORE_BYTES, "%z", "4", choice), CLASSIFIER)
+    # The second way to %x has another offset.
+    refused(tmp_path, copies(STORE_BYTES, "%w", "4", choice + """\
+  %far = getelementptr i8, ptr %x, i64 1
+  %w = select i1 %odd, ptr %x, ptr %far
+"""), "MBPF314", "at byte 13", request=CLASSIFIER)
+
+
+def test_helper_memory_chosen_in_a_loop(tmp_path):
+    """The index is small in this round; the pointer has that of the last."""
+    text = copies(STORE_BYTES, "%p", "4", """\
+  br label %head
+head:
+  %p = phi ptr [ %cell, %start ], [ %q, %tail ]
+  %at = getelementptr i32, ptr %ctx, i64 3
+  %next = load i32, ptr %at
+  %far = zext i32 %next to i64
+  %q = getelementptr i32, ptr %cell, i64 %far
+  %small = icmp ult i32 %next, 4
+  br i1 %small, label %copy, label %tail
+copy:
+""", """\
+  br label %tail
+tail:
+  %more = icmp eq i32 %next, 9
+  br i1 %more, label %head, label %out
+out:
+""").replace("%v = add i64 %s,", "%v = add i64 0,")
+    refused(tmp_path, text, "MBPF314", "position", request=CLASSIFIER)
+
+
+def test_helper_memory_that_the_kernel_knows(tmp_path):
+    """The verifier compares map values and packets with their ends."""
+    text = copies(STORE_BYTES, "%p", "%n", f"""\
+  %n = call i32 @llvm.umax.i32(i32 %length, i32 1)
+  %found = call i64 @{LOOKUP}(i64 1)
+  %p = inttoptr i64 %found to ptr
+""")
+    result, _, _ = lower(tmp_path, text, CLASSIFIER)
+    assert result.returncode == 0, result.stderr
+
+
+def test_helper_length_limited_only_after_the_call(tmp_path):
+    text = copies(
+        STORE_BYTES, "%cell", "%length", "",
+        "  %t = icmp ule i32 %length, 16\n"
+        "  br i1 %t, label %go, label %leave\nleave:\n  ret i32 0\ngo:\n")
+    refused(tmp_path, text, "MBPF314", "not limited", request=CLASSIFIER)
+
+
+def test_helper_length_limited_in_the_round_before(tmp_path):
+    # The branch tests the length of the round before, not of this one.
+    refused(tmp_path, copies(STORE_BYTES, "%cell", "%n", """\
+  br label %head
+head:
+  %n = phi i32 [ 1, %start ], [ %next, %tail ]
+""", """\
+  %at = getelementptr i32, ptr %ctx, i64 3
+  %next = load i32, ptr %at
+  %small = icmp ule i32 %n, 16
+  br i1 %small, label %tail, label %out
+tail:
+  br label %head
+out:
+"""), "MBPF314", "not limited", request=CLASSIFIER)
+
+
 # --- functions and calls -------------------------------------------------
 
 NOINLINE = "attributes #1 = { noinline }\n"

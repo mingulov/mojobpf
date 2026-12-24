@@ -215,6 +215,7 @@ Several of these codes do have a Mojo spelling there.
 | MBPF311 | A value used before it is set, a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
 | MBPF312 | A function that calls itself |
 | MBPF313 | A helper or map operation called with the wrong operands |
+| MBPF314 | A helper could read or write past the end of a local variable: the length or the position is too large, or not limited. Or the length can be 0, which the kernel refuses. The verifier does not check this, because it knows only the stack as a whole |
 | MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned |
 | MBPF321 | An instruction BPF does not have, such as signed division, or a constant expression that may overflow |
 | MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer; also those two on a local variable. An atomic add to packet bytes is not found here: it builds, and the kernel refuses to load the program |

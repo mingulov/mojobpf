@@ -122,9 +122,9 @@ def bpf_skb_load_bytes(
     Returns 0 on success, a negative errno otherwise. Overruns
     fail closed here: the kernel reports them instead of reading
     out of bounds, so callers take their short-input path on any
-    nonzero status. `to` must be an initialized key slot and
-    `length` must not exceed its 4 bytes. Callers must branch on
-    the status.
+    nonzero status. `to` is a key slot or a local variable, and
+    `length` is at least 1 and ends inside it. Callers must branch
+    on the status.
     """
     return external_call["__mojobpf_skb_load_bytes_v1", Int64](
         ctx, offset, to, length
@@ -141,9 +141,9 @@ def bpf_skb_store_bytes(
 ) -> Int64:
     """Store `length` bytes from `src` into the packet at `offset` (helper 9).
 
-    Returns 0 on success, a negative errno otherwise. `src`
-    must be an initialized key slot, `length` must not exceed
-    its 4 bytes, and `flags` must be 0 (no checksum or hash
+    Returns 0 on success, a negative errno otherwise. `src` is an
+    initialized key slot or local variable, `length` is at least 1
+    and ends inside it, and `flags` must be 0 (no checksum or hash
     flags are admitted). Callers must branch on the status.
     """
     return external_call["__mojobpf_skb_store_bytes_v1", Int64](
