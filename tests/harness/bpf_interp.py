@@ -9,11 +9,12 @@ with an expected model.
 
 It is a test oracle and not a verifier: it says nothing about whether
 the kernel would load the object. What it does refuse are reads and
-writes outside the packet, context, stack and map values, and reads of
-stack bytes the program never wrote. Per-CPU maps behave as on one CPU.
+writes outside the packet, context, stack and map values, and every use
+of something the program never set: a stack byte, by a load or by a
+helper, and a register, r0 at the exit included. Per-CPU maps behave as
+on one CPU.
 """
 
-import random
 import struct
 from pathlib import Path
 
@@ -27,6 +28,10 @@ from mojobpf.inspect import (
 U64 = (1 << 64) - 1
 HASH, ARRAY, PERCPU_HASH, PERCPU_ARRAY, LRU_HASH = 1, 2, 5, 6, 9
 STACK_SIZE = 512
+FRAMES = 8
+# What the stack holds before the program runs. It looks like a kernel
+# address, which is what a program must never hand out.
+OLD_STACK = 0xFF88_8881_1234_5680
 STEP_LIMIT = 200_000
 CONTEXT, STACK, PACKET, VALUES, MAPS = (
     0x1000, 0x2000, 0x10000, 0x1000000, 0x7F000000
@@ -52,22 +57,36 @@ class Machine:
         elf = parse_elf(Path(path).read_bytes(), str(path))
         program = next(s for s in elf.sections if s.name == section)
         code = section_bytes(elf, program)
+        # Functions that are not inlined are in .text; put them behind
+        # the program, as a loader does.
+        text = next((s for s in elf.sections if s.name == ".text"), None)
+        starts = {program.index: 0}
+        if text is not None and text.index != program.index:
+            starts[text.index] = len(code) // 8
+            code += section_bytes(elf, text)
         self.code = [
             struct.unpack_from("<BBhi", code, at)
             for at in range(0, len(code), 8)
         ]
-        self.map_loads = {}
+        self.map_loads, self.calls = {}, {}
         table = next(s for s in elf.sections if s.type == SHT_SYMTAB)
         assert elf.symbols and table.entsize in (0, 24)
         for relocations in elf.sections:
             if relocations.type != SHT_REL or (
-                relocations.info != program.index
+                relocations.info not in starts
             ):
                 continue
             data = section_bytes(elf, relocations)
             for at in range(0, len(data), 16):
                 offset, info = struct.unpack_from("<QQ", data, at)
-                self.map_loads[offset // 8] = elf.symbols[info >> 32].name
+                at_code = starts[relocations.info] + offset // 8
+                symbol = elf.symbols[info >> 32]
+                op, _, _, immediate = self.code[at_code]
+                if op == 0x85:
+                    start = starts[symbol.shndx] + symbol.value // 8
+                    self.calls[at_code] = start + immediate + 1
+                else:
+                    self.map_loads[at_code] = symbol.name
         keys = object_map_key_sizes(str(path))
         values = object_map_value_sizes(str(path))
         self.facts = {
@@ -80,10 +99,10 @@ class Machine:
         for name, (kind, _, size, entries) in self.facts.items():
             if kind in (ARRAY, PERCPU_ARRAY):
                 for index in range(entries):
-                    self._insert(name, struct.pack("<I", index), bytes(size))
+                    self.insert(name, struct.pack("<I", index), bytes(size))
         self.steps = 0
 
-    def _insert(self, name, key, value):
+    def insert(self, name, key, value):
         address = VALUES + VALUE_STRIDE * len(self.values)
         self.values[address] = bytearray(value)
         self.maps[name][key] = address
@@ -103,7 +122,7 @@ class Machine:
         for base, memory in (
             (PACKET, self.packet),
             (CONTEXT, self.context),
-            (STACK - STACK_SIZE, self.stack),
+            *((base, memory) for base, memory, _ in self.frames),
         ):
             if base <= address and address + size <= base + len(memory):
                 return memory, address - base
@@ -115,8 +134,9 @@ class Machine:
 
     def _read(self, address, size):
         memory, at = self._region(address, size)
-        if memory is self.stack and not all(self.written[at:at + size]):
-            raise Fault("read of stack bytes that were never written")
+        for _, stack, written in self.frames:
+            if memory is stack and not all(written[at:at + size]):
+                raise Fault("read of stack bytes that were never written")
         return bytes(memory[at:at + size])
 
     def _write(self, address, data):
@@ -124,8 +144,21 @@ class Machine:
         if memory is self.context:
             raise Fault("write to the context")
         memory[at:at + len(data)] = data
-        if memory is self.stack:
-            self.written[at:at + len(data)] = b"\1" * len(data)
+        for _, stack, written in self.frames:
+            if memory is stack:
+                written[at:at + len(data)] = b"\1" * len(data)
+
+    def _enter(self):
+        """Give the function that starts now its stack; return its end."""
+        if len(self.frames) == FRAMES:
+            raise Fault("more than %d nested calls" % FRAMES)
+        end = STACK + 2 * STACK_SIZE * len(self.frames)
+        self.frames.append((
+            end - STACK_SIZE,
+            bytearray(struct.pack("<Q", OLD_STACK) * (STACK_SIZE // 8)),
+            bytearray(STACK_SIZE),
+        ))
+        return end
 
     def _helper(self, number, r):
         if number == 5:
@@ -136,11 +169,11 @@ class Machine:
             return PID_TGID
         if number not in (1, 2, 3):
             raise Fault("helper %d is not modelled" % number)
-        if not MAPS <= r[1] < MAPS + len(self.names):
+        if not MAPS <= self._set(r, 1) < MAPS + len(self.names):
             raise Fault("helper %d without a map in r1" % number)
         name = self.names[r[1] - MAPS]
         kind, key_size, value_size, entries = self.facts[name]
-        key, table = self._read(r[2], key_size), self.maps[name]
+        key, table = self._read(self._set(r, 2), key_size), self.maps[name]
         array = kind in (ARRAY, PERCPU_ARRAY)
         if number == 1:
             return table.get(key, 0)
@@ -148,7 +181,8 @@ class Machine:
             if array:
                 return -EINVAL & U64
             return 0 if table.pop(key, None) else -ENOENT & U64
-        value, flags = self._read(r[3], value_size), r[4]
+        value = self._read(self._set(r, 3), value_size)
+        flags = self._set(r, 4)
         if flags > 2:
             return -EINVAL & U64
         if key in table:
@@ -164,7 +198,7 @@ class Machine:
             if kind != LRU_HASH:
                 return -E2BIG & U64
             table.pop(next(iter(table)))
-        self._insert(name, key, value)
+        self.insert(name, key, value)
         return 0
 
     def run(self, packet=b"", context=None):
@@ -174,11 +208,9 @@ class Machine:
             struct.pack("<6I", PACKET, PACKET + len(packet), PACKET, 1, 0, 0)
             if context is None else context
         )
-        # Unwritten stack is random so that a stray read cannot pass.
-        self.stack = bytearray(random.randbytes(STACK_SIZE))
-        self.written = bytearray(STACK_SIZE)
-        r = [0xDEAD_BEEF_DEAD_BEEF] * 11
-        r[1], r[10] = CONTEXT, STACK
+        self.frames, callers = [], []
+        r = [None] * 11
+        r[1], r[10] = CONTEXT, self._enter()
         at, steps = 0, 0
         while True:
             steps += 1
@@ -188,13 +220,20 @@ class Machine:
             dst, src, at = registers & 15, registers >> 4, at + 1
             family = op & 7
             if op == 0x95:
+                if callers:
+                    # A void function may leave r0 unset; using it faults.
+                    at, saved = callers.pop()
+                    self.frames.pop()
+                    r = [r[0]] + [None] * 5 + saved
+                    continue
                 self.steps += steps
-                return r[0] & 0xFFFFFFFF
-            if op == 0x85:
-                if src:
-                    raise Fault("subprogram calls are not modelled")
-                result = self._helper(immediate, r)
-                r[:6] = [result] + [0xDEAD_BEEF_DEAD_BEEF] * 5
+                return self._set(r, 0) & 0xFFFFFFFF
+            if op == 0x85 and src:
+                callers.append((at, r[6:]))
+                at = self.calls.get(at - 1, at + immediate)
+                r = [None] + r[1:6] + [None] * 4 + [self._enter()]
+            elif op == 0x85:
+                r[:6] = [self._helper(immediate, r)] + [None] * 5
             elif op == 0x18:
                 if at - 1 in self.map_loads:
                     r[dst] = MAPS + self.names.index(self.map_loads[at - 1])
@@ -203,12 +242,22 @@ class Machine:
                     r[dst] = high << 32 | immediate & 0xFFFFFFFF
                 at += 1
             elif family in (4, 7):
-                r[dst] = self._alu(op, r[dst], r[src], immediate)
+                left = 0 if op >> 4 == 11 else self._set(r, dst)
+                right = self._set(r, src) if op & 8 and op >> 4 != 13 else 0
+                r[dst] = self._alu(op, left, right, immediate)
             elif family in (5, 6):
-                if self._taken(op, r[dst], r[src], immediate):
+                left = 0 if op >> 4 == 0 else self._set(r, dst)
+                right = self._set(r, src) if op & 8 else 0
+                if self._taken(op, left, right, immediate):
                     at += immediate if op == 0x06 else offset
             else:
                 self._memory(op, r, dst, src, offset, immediate)
+
+    @staticmethod
+    def _set(r, number):
+        if r[number] is None:
+            raise Fault("use of r%d, which was never set" % number)
+        return r[number]
 
     @staticmethod
     def _alu(op, left, right, immediate):
@@ -258,11 +307,11 @@ class Machine:
         if mode != 3:
             raise Fault("memory mode %d is not modelled" % mode)
         if family == 1:
-            r[dst] = int.from_bytes(self._read(r[src] + offset, size),
-                                    "little")
+            data = self._read(self._set(r, src) + offset, size)
+            r[dst] = int.from_bytes(data, "little")
             return
-        value = r[src] if family == 3 else immediate
+        value = self._set(r, src) if family == 3 else immediate
         self._write(
-            r[dst] + offset,
+            self._set(r, dst) + offset,
             (value & (1 << 8 * size) - 1).to_bytes(size, "little"),
         )

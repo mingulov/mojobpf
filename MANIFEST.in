@@ -18,6 +18,8 @@ include tests/probes/toolchain_inventory.py
 include tests/kernel/test_jmp_qual.py
 include tests/harness/lane_lock.py tests/harness/guest_proc.py tests/harness/tool_admission.py
 recursive-include tests/fixtures/isa/jmp *
+# compiler/tests runs the objects it builds in the interpreter.
+include tests/harness/bpf_interp.py
 graft compiler
 
 # Public source-archive documentation and standalone inputs.

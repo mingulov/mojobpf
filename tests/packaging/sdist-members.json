@@ -270,6 +270,7 @@
   "tests/fixtures/isa/jmp/oracle-jmp.ll",
   "tests/fixtures/isa/jmp/pkt_hi100.bin",
   "tests/fixtures/isa/jmp/pkt_zero60.bin",
+  "tests/harness/bpf_interp.py",
   "tests/harness/guest_proc.py",
   "tests/harness/lane_lock.py",
   "tests/harness/mirror_sync.py",

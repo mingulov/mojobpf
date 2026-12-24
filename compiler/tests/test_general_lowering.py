@@ -17,7 +17,10 @@ import pytest
 from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
                                lower_tool, run)
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests" / "harness"))
+from bpf_interp import Machine  # noqa: E402
 from mojobpf.capabilities import SUPPORTED_PROFILES  # noqa: E402
 from mojobpf.inspect import object_map_specs  # noqa: E402
 
@@ -90,6 +93,14 @@ def accepted(tmp_path, text, request=None):
     built = tmp_path / "out.o"
     checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3",
              "-filetype=obj", output, "-o", built])
+    # The interpreter faults when the program uses a register or stack byte
+    # that it never set.
+    section = (request or spec())["section"]
+    machine = Machine(built, section=section)
+    for name, (_, key_size, value_size, _) in machine.facts.items():
+        machine.insert(name, (1).to_bytes(key_size, "little"),
+                       bytes(value_size))
+    machine.run(bytes(range(200)), None if section == "xdp" else bytes(192))
     return report, built
 
 
