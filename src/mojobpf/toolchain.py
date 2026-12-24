@@ -133,10 +133,10 @@ LOCKFILE_NOT_CHECKED = "not_checked"
 
 # Qualified frontend LLVM dialect: the exact LLVM header lines the
 # qualified mojo emits for the frozen frontend target, plus the flags
-# reproducing them. The dialect canary compiles a fixed probe source
-# with the admitted mojo and requires these lines byte-for-byte; a
-# frontend whose LLVM drifted fails the probe with MBPF102 instead of
-# compiling silently. This deliberately duplicates the adapter's
+# reproducing them. A build compares the output of its own program with
+# them; `mojobpf doctor`, and a build whose compile failed, compile a
+# fixed probe source instead. A frontend whose LLVM drifted is refused
+# with MBPF102. This deliberately duplicates the adapter's
 # HOST_* pins and the driver's FRONTEND_TARGET_FLAGS (toolchain.py
 # cannot import either layer);
 # test_producer_contract_matches_adapter_and_frontend fails closed on
@@ -294,6 +294,62 @@ def _excerpt_canary_line(line: str) -> str:
     return line
 
 
+def _dialect_mismatch(
+    key: str,
+    line: str,
+    mojo_version: str,
+    llc_version: str,
+    lockfile_path: str,
+) -> Diagnostic:
+    return Diagnostic(
+        code="MBPF102",
+        stage=STAGE_TOOLCHAIN_MATCH,
+        severity=SEVERITY_ERROR,
+        explanation=(
+            "frontend LLVM dialect mismatch: mojo %r emitted %s %r, "
+            "qualified dialect requires %r (backend llc %r consumes "
+            "only the qualified dialect)"
+            % (
+                mojo_version,
+                key,
+                _excerpt_canary_line(line),
+                _excerpt_canary_line(PRODUCER_CONTRACT[key]),
+                llc_version,
+            )
+        ),
+        location=lockfile_path,
+        remedy="reinstall the qualified mojo build; the admitted "
+        "binary emits an LLVM dialect outside the qualified contract",
+    )
+
+
+def frontend_dialect_problem(
+    text: str, mojo_version: str, llc_version: str, lockfile_path: str
+) -> Diagnostic | None:
+    """Compare the header of a compiled program with the contract.
+
+    Every layout and triple line must be the qualified one, and every
+    attribute group that names a CPU must name the qualified CPU and
+    features. A group may hold other attributes besides: the lowering
+    judges those. A header line that is missing is its business too.
+    """
+    target = PRODUCER_CONTRACT["attrs"].partition("{ ")[2].rpartition(" }")[0]
+    for line in text.splitlines():
+        if line.startswith("target datalayout"):
+            key, same = "datalayout", line == PRODUCER_CONTRACT["datalayout"]
+        elif line.startswith("target triple"):
+            key, same = "triple", line == PRODUCER_CONTRACT["triple"]
+        elif line.startswith("attributes #"):
+            key, same = "attrs", '"target-' not in line or target in line
+        else:
+            continue
+        if not same:
+            return _dialect_mismatch(
+                key, line, mojo_version, llc_version, lockfile_path
+            )
+    return None
+
+
 def check_frontend_dialect(
     mojo_execution: AdmittedExecution,
     mojo_version: str,
@@ -369,29 +425,12 @@ def check_frontend_dialect(
             if key in found and found[key] != PRODUCER_CONTRACT[key]:
                 return (
                     DIALECT_MISMATCH,
-                    Diagnostic(
-                        code="MBPF102",
-                        stage=STAGE_TOOLCHAIN_MATCH,
-                        severity=SEVERITY_ERROR,
-                        explanation=(
-                            "frontend LLVM dialect mismatch: mojo %r "
-                            "emitted %s %r, qualified dialect requires "
-                            "%r (backend llc %r consumes only the "
-                            "qualified dialect)"
-                            % (
-                                mojo_version,
-                                key,
-                                _excerpt_canary_line(found[key]),
-                                _excerpt_canary_line(
-                                    PRODUCER_CONTRACT[key]
-                                ),
-                                llc_version,
-                            )
-                        ),
-                        location=lockfile_path,
-                        remedy="reinstall the qualified mojo build; "
-                        "the admitted binary emits an LLVM dialect "
-                        "outside the qualified contract",
+                    _dialect_mismatch(
+                        key,
+                        found[key],
+                        mojo_version,
+                        llc_version,
+                        lockfile_path,
                     ),
                 )
         if len(found) != len(CANARY_HEADER_PREFIXES):
@@ -1011,6 +1050,7 @@ def _examine_against_pin(
             ),
             pins,
             probe_timeout=DISCOVERY_TIMEOUT,
+            captured=captured,
         )
     except AdmissionError as exc:
         if exc.reason in (REASON_NOT_FOUND, REASON_PROBE_FAILED):
@@ -1328,13 +1368,8 @@ def admit_tools(
     A missing lockfile is ``MBPF104``, never a silent
     unvalidated build: callers spawn through the admitted
     executions or fail, and no probe runs before the static pin
-    check passes. Once the build tools are admitted (with ``mojo``
-    and ``llc`` among them), the
-    frontend-dialect canary compiles a fixed probe source with
-    the admitted mojo and requires the qualified LLVM header
-    lines; a differing header fails admission with ``MBPF102``
-    (recorded on the mojo record as ``dialect="mismatch"``),
-    while an inconclusive emit skips silently (``"skip"``).
+    check passes. Nothing is compiled here: the build checks the
+    dialect of its own program (:func:`frontend_dialect_problem`).
     """
     diagnostics: list[Diagnostic] = []
     for name in names:
@@ -1394,24 +1429,7 @@ def admit_tools(
             failed = True
         else:
             by_name[name] = tool
-    if not failed and "mojo" in by_name and "llc" in by_name:
-        mojo_tool = by_name["mojo"]
-        llc_tool = by_name["llc"]
-        if (
-            mojo_tool.execution is not None
-            and mojo_tool.version is not None
-            and llc_tool.version is not None
-        ):
-            verdict, canary = check_frontend_dialect(
-                mojo_tool.execution,
-                mojo_tool.version,
-                llc_tool.version,
-                lockfile_path,
-            )
-            by_name["mojo"] = replace(mojo_tool, dialect=verdict)
-            if canary is not None:
-                diagnostics.append(canary)
-                failed = True
     if failed:
         return {}, tuple(diagnostics)
     return by_name, tuple(diagnostics)
+
