@@ -3,8 +3,8 @@
 # is the one check to require: it fails unless every other job succeeded.
 #
 # A pull request is tested as GitHub would merge it into main, not as
-# its branch stands alone. Only `kernel` loads BPF programs, in
-# disposable guests.
+# its branch stands alone. Only `kernel` and `quickstart` load BPF
+# programs, in disposable guests.
 name: ci
 
 on:

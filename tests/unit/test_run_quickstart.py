@@ -40,6 +40,18 @@ def test_unnamed_file_block_is_refused():
         run_quickstart.steps("Some prose.\n\n```toml\nx = 1\n```\n")
 
 
+@pytest.mark.parametrize("block", [
+    "* item\n\n  ```bash\n  true\n  ```\n",
+    "> ```bash\n> true\n> ```\n",
+    "~~~bash\ntrue\n~~~\n",
+    "```bash title\ntrue\n```\n",
+    "```bash\ntrue\n",
+])
+def test_block_that_would_be_skipped_is_refused(block):
+    with pytest.raises(ValueError, match="start of the line"):
+        run_quickstart.steps("```bash\ntrue\n```\n\n" + block)
+
+
 def test_failing_command_and_absent_result_fail(tmp_path, monkeypatch, capsys):
     document = tmp_path / "quickstart.md"
     monkeypatch.setattr(run_quickstart, "DOCUMENT", document)
