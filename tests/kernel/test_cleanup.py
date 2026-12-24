@@ -353,8 +353,9 @@ def verify_cli(extra_args, timeout=600):
         VNG_RELEASE,
         "--json",
     ] + list(extra_args)
-    if tool_admission.local_run():
-        argv.append("--local-run")
+    kernels_lock = tool_admission.kernels_lock()
+    if kernels_lock is not None:
+        argv += ["--kernels-lock", kernels_lock]
     lane_accelerator = os.environ.get(
         guest_proc.VNG_ACCELERATOR_ENV, "")
     if lane_accelerator:
@@ -1365,8 +1366,9 @@ def _spawn_wrapper(object_path, extra_args):
         "--object",
         object_path,
     ] + list(extra_args)
-    if tool_admission.local_run():
-        argv.append("--local-run")
+    kernels_lock = tool_admission.kernels_lock()
+    if kernels_lock is not None:
+        argv += ["--kernels-lock", kernels_lock]
     lane_accelerator = os.environ.get(
         guest_proc.VNG_ACCELERATOR_ENV, "")
     if lane_accelerator:

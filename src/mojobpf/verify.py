@@ -17,14 +17,20 @@ same bytes are inspected, staged, hashed and attested, so a file
 replaced between two reads cannot split those identities.
 :func:`run_verification` captures an object file once and delegates
 to it. The effective release is validated after environment/default
-selection and resolved to a lane in the kernels lock before any
-spawn; the stage travels to the guest script as argv (never
-interpolated); owned staging keeps restrictive permissions and is
+selection, before any spawn; the stage travels to the guest script as
+argv (never interpolated); owned staging keeps restrictive permissions and is
 removed on success, failure and interruption unless evidence
 retention was requested.
 
-The runner is admitted through ``execution-contract-v2`` before any
-guest boots: the ``vng`` entry, its ``exec`` chain, the Python
+By default the runner is whatever ``vng`` and QEMU this machine has.
+They are recorded and run through the same admission, but nothing is
+pinned, and the guest boots this machine's own kernel unless a release
+is named (see :func:`own_lane`).
+
+With a kernels lock the pins are enforced. The release must match a
+lane in the lock (see :func:`resolve_lane`), and the runner is admitted
+through ``execution-contract-v2`` before any guest boots: the
+``vng`` entry, its ``exec`` chain, the Python
 interpreter behind its console script, the ``virtme_ng`` package
 modules it imports, the ``virtme-run`` launcher ``vng`` invokes
 through a shell plus its ``virtme.*`` implementation, and the
@@ -64,6 +70,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -95,22 +102,26 @@ from .execution import (
     FORM_CONSOLE_SCRIPT,
     FORM_EXEC_LAUNCHER,
     PYTHON_ENV_SET,
+    REASON_NOT_FOUND,
     SPAWN_ENV_UNSET,
     SPOOL_LIMIT_PER_STREAM,
     _admission_digest,
     admit_execution,
     build_path_farm,
     cap_captured_text,
+    capture_chain,
     child_pins_group,
     farm_path_prefix,
     popen_admitted,
     qemu_pins,
+    resolve_entry,
     runner_pins,
     signal_child_pidfd,
     summarize,
     verify_emulator_claim,
     verify_runner_dependencies,
     verify_runner_distribution,
+    VIRTME_RUN_NAME,
     virtme_run_pins,
 )
 
@@ -125,11 +136,14 @@ DEFAULT_PROG_TYPE = "xdp"
 
 RELEASE_ENV_VAR = "MOJOBPF_VNG_RELEASE"
 
-# Local-run admission (``--local-run``): the toolchain chain is
-# observed and recorded but the kernels-lock pins are not enforced.
-# Every receipt carries this trust root and mode, and release
-# admission only accepts ``lock:``-rooted github-hosted receipts,
-# so a local run can never qualify a release.
+KVM_DEVICE = "/dev/kvm"
+# Where vng looks for the image of a kernel release, in this order.
+KERNEL_IMAGE_PATHS = ("/usr/lib/modules/%s/vmlinuz", "/boot/vmlinuz-%s")
+# The names that make vng fetch an upstream kernel.
+_UPSTREAM_RELEASE = re.compile(r"v\d+(\.\d+)*(-rc\d+)?")
+
+# Without a kernels lock the runner chain is observed and recorded, but
+# no pin is enforced. The result carries this trust root and mode.
 LOCAL_RUN_TRUST_ROOT = "local-run:unverified-toolchain"
 LOCAL_RUN_ADMISSION_MODE = "local-run-unverified"
 LOCKED_ADMISSION_MODE = "locked"
@@ -205,6 +219,33 @@ _SAFE_TOKEN = re.compile(r"^/?[A-Za-z0-9_][A-Za-z0-9_.,:/=@-]*\Z")
 # necessarily unsupported and fail closed here instead of probing
 # something they did not name.
 _NAME_TOKEN = re.compile(r"[A-Za-z0-9_]+")
+
+# vng builds a shell command from its arguments without quoting them.
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9_./-]+")
+
+# The first line the guest script is sure to deliver.
+_GUEST_BEGIN = "=== begin verify_kernel ==="
+
+# What to do about a guest that cannot host the object.
+_PREFLIGHT_ADVICE = {
+    "missing-btf": "; the guest kernel has no BTF. Use a kernel built "
+    "with CONFIG_DEBUG_INFO_BTF=y, for example --release v6.12",
+    "missing-bpftool": "; no bpftool on the guest's PATH works with its "
+    "kernel. The guest sees this machine's files: install bpftool in "
+    "/usr/local/bin or /usr/bin",
+}
+
+
+def _not_started_note(output: str, exit_code: int | None) -> str:
+    """Explain a guest that printed nothing, in the runner's words."""
+    lines = [
+        "".join(char for char in line if char.isprintable()).strip()
+        for line in output.splitlines()
+    ]
+    said = " | ".join([line for line in lines if line][-5:])[-800:]
+    return "the guest did not start (vng exit %s): %s" % (
+        exit_code, said or "vng printed nothing"
+    )
 
 
 def classify_load_output(stdout: str, stderr: str, timed_out: bool) -> str:
@@ -303,6 +344,19 @@ BTF_PATH="{btf_path}"
 REQUIRE_BTF="{require_btf}"
 AS_USER="{as_user}"
 cd "$STAGE"
+# The stage may be read-only here, so scratch files go elsewhere.
+WORK=$(mktemp -d)
+# The first bpftool on PATH can be a distribution's wrapper that has
+# nothing for this kernel. Use the first one that runs.
+BPFTOOL_FOUND=0
+for CANDIDATE in $(type -aP bpftool); do
+  if "$CANDIDATE" version >/dev/null 2>&1; then
+    export PATH="${{CANDIDATE%/*}}:$PATH"
+    hash -r
+    BPFTOOL_FOUND=1
+    break
+  fi
+done
 list_filtered() {{
   # bpftool 7.6 observes its own ephemeral iterator maps
   # (pid_iter.*) with per-run IDs and PIDs, and leaks its
@@ -326,9 +380,14 @@ echo "=== staged hashes ==="
 sha256sum {object_name}
 sha256sum {script_name}
 if [ -e "$BTF_PATH" ]; then echo "kernel_btf=present"; else echo "kernel_btf=absent"; fi
+if [ "$BPFTOOL_FOUND" != "1" ]; then
+  echo "PREFLIGHT_UNAVAILABLE missing-bpftool"
+  echo "=== end verify_kernel ==="
+  exit {guest_preflight}
+fi
 echo "guest-cmd: bpftool feature probe kernel"
-bpftool feature probe kernel > "$STAGE/feature.txt" 2>&1
-PROBE_LINE=$(grep -F "program_type $PROG_TYPE is" "$STAGE/feature.txt" | head -1 || true)
+bpftool feature probe kernel > "$WORK/feature.txt" 2>&1
+PROBE_LINE=$(grep -F "program_type $PROG_TYPE is" "$WORK/feature.txt" | head -1 || true)
 echo "probe_line=$PROBE_LINE"
 case "$PROBE_LINE" in
   *"is NOT available"*) SUPPORTED=0 ;;
@@ -342,7 +401,7 @@ TRACE_EVENT="{trace_event}"
 MAP_PREFLIGHT_OK=1
 MAP_FAILED=""
 for MAP_TYPE in $MAP_TYPES; do
-  MAP_PROBE_LINE=$(grep -F "map_type $MAP_TYPE is" "$STAGE/feature.txt" | head -1 || true)
+  MAP_PROBE_LINE=$(grep -F "map_type $MAP_TYPE is" "$WORK/feature.txt" | head -1 || true)
   echo "map_probe_line[$MAP_TYPE]=$MAP_PROBE_LINE"
   case "$MAP_PROBE_LINE" in
     *"is NOT available"*) MAP_SUPPORTED=0 ;;
@@ -355,7 +414,7 @@ done
 echo "map_preflight_ok=$MAP_PREFLIGHT_OK"
 echo "map_failed=$MAP_FAILED"
 echo "=== BEGIN map-types ==="
-grep -F "map_type " "$STAGE/feature.txt" || true
+grep -F "map_type " "$WORK/feature.txt" || true
 echo "=== END map-types ==="
 TRACE_SUPPORTED=unknown
 TRACE_ID_PATH=""
@@ -414,11 +473,11 @@ echo "guest-cmd: $LOAD_RUN prog load $OBJ $PIN"
 # hide (A1M4-3).
 sha256sum {object_name} {script_name}
 # Unquoted LOAD_RUN word-splits deliberately (bpftool or setpriv prefix).
-$LOAD_RUN prog load "$OBJ" "$PIN" >"$STAGE/load.out" 2>&1
+$LOAD_RUN prog load "$OBJ" "$PIN" >"$WORK/load.out" 2>&1
 LOAD_EXIT=$?
 echo "load_exit=$LOAD_EXIT"
 echo "=== BEGIN load-log ==="
-cat "$STAGE/load.out"
+cat "$WORK/load.out"
 echo "=== END load-log ==="
 sha256sum {object_name} {script_name}
 if [ "$LOAD_EXIT" -ne 0 ]; then
@@ -467,7 +526,7 @@ class VerifyInterrupted(Exception):
     """The verification was interrupted; the guest group was killed."""
 
 
-def _require_safe_token(label: str, value: str) -> None:
+def _require_safe_token(label: str, value: str | None) -> None:
     """Reject a guest-script value outside the safe token shape."""
     if value and _SAFE_TOKEN.match(value) is None:
         raise VerifyError(
@@ -541,7 +600,7 @@ class VerifyRequest:
         self,
         object_path: str,
         release: str | None = None,
-        accelerator: str = "tcg",
+        accelerator: str | None = None,
         vng_path: str | None = None,
         pin_path: str = DEFAULT_PIN_PATH,
         prog_type: str = DEFAULT_PROG_TYPE,
@@ -553,9 +612,8 @@ class VerifyRequest:
         timeout: int = DEFAULT_TIMEOUT,
         kernels_lock: str | None = None,
         keep_evidence: bool = False,
-        local_run: bool = False,
     ) -> None:
-        if accelerator not in ("tcg", "kvm"):
+        if accelerator not in (None, "tcg", "kvm"):
             raise VerifyError("accelerator must be 'tcg' or 'kvm'")
         if require_btf not in ("auto", "yes", "no"):
             raise VerifyError("require_btf must be 'auto', 'yes', or 'no'")
@@ -565,18 +623,22 @@ class VerifyRequest:
             raise VerifyError("kernels lock path must be a string or None")
         if not isinstance(keep_evidence, bool):
             raise VerifyError("keep_evidence must be a bool")
-        if not isinstance(local_run, bool):
-            raise VerifyError("local_run must be a bool")
         _require_pin_path(pin_path)
         # The effective release is selected first (explicit flag,
         # then the environment, then the default) and validated
         # after selection, so an ambient value gets the same
-        # token check as an explicit one.
+        # token check as an explicit one. The defaults of a lock
+        # name one of its lanes. Without a lock, None stands for this
+        # machine's own kernel and for the best accelerator.
+        pinned = kernels_lock is not None
         effective_release = (
             release
             if release is not None
-            else os.environ.get(RELEASE_ENV_VAR, DEFAULT_RELEASE)
+            else os.environ.get(RELEASE_ENV_VAR)
+            or (DEFAULT_RELEASE if pinned else None)
         )
+        if accelerator is None and pinned:
+            accelerator = "tcg"
         for label, value in (
             ("release", effective_release),
             ("pin path", pin_path),
@@ -602,7 +664,6 @@ class VerifyRequest:
         self.timeout = timeout
         self.kernels_lock = kernels_lock
         self.keep_evidence = keep_evidence
-        self.local_run = local_run
 
 
 def _parse_marked_block(output: str, tag: str) -> str | None:
@@ -621,34 +682,64 @@ def _parse_line_value(output: str, key: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-def default_kernels_lock() -> str | None:
-    """Return the checkout's kernels lockfile path, or None.
-
-    Resolves ``ci/kernels.lock.json`` relative to this package, so
-    checkout use needs no flag. Installed contexts without the
-    file must pass an explicit lock.
-    """
-    candidate = os.path.join(
-        os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        ),
-        "ci",
-        "kernels.lock.json",
-    )
-    if os.path.isfile(candidate):
-        return candidate
-    return None
+def kvm_usable() -> bool:
+    """Return whether this user can open the KVM device."""
+    try:
+        os.close(os.open(KVM_DEVICE, os.O_RDWR | os.O_CLOEXEC))
+    except OSError:
+        return False
+    return True
 
 
-def _require_lock_path(kernels_lock: str | None) -> str:
-    """Return the kernels lock path or raise a setup error."""
-    lock_path = kernels_lock or default_kernels_lock()
-    if lock_path is None:
+def _require_kernel_image(release: str) -> None:
+    """Refuse a kernel release whose image vng could not read."""
+    paths = [path % release for path in KERNEL_IMAGE_PATHS]
+    image = next(filter(os.path.exists, paths + [release]), None)
+    if image is None:
         raise VerifyError(
-            "kernels lock not found (pass --kernels-lock or run from "
-            "a checkout carrying ci/kernels.lock.json)"
+            "no image of kernel %s: looked for %s. Install the kernel's "
+            "package, or pass --release v6.12 to let vng download a kernel"
+            % (release, " and ".join(paths))
         )
-    return lock_path
+    if not os.access(image, os.R_OK):
+        raise VerifyError(
+            "this user cannot read the kernel image %s. Run: sudo chmod "
+            "a+r %s, or pass --release v6.12 to let vng download a kernel"
+            % (image, image)
+        )
+
+
+def own_lane(release: str | None, accelerator: str | None) -> dict:
+    """Describe a guest for this machine's own tools, in lane form.
+
+    ``release`` is an upstream tag that vng fetches (``v6.12``) or an
+    installed kernel; None means the kernel this machine runs.
+    ``accelerator`` None means KVM when this user can open it, else
+    emulation. Raises :class:`VerifyError` before any process starts.
+    """
+    if accelerator is None:
+        accelerator = "kvm" if kvm_usable() else "tcg"
+    elif accelerator == "kvm" and not kvm_usable():
+        # vng would fall back to emulation without a word.
+        raise VerifyError(
+            "this user cannot open %s. Join the kvm group (sudo usermod "
+            "-aG kvm $USER, then log in again), or leave out --accelerator "
+            "to use emulation" % KVM_DEVICE
+        )
+    expected = None
+    if release is None:
+        release = expected = platform.release()
+    if _UPSTREAM_RELEASE.fullmatch(release) is None:
+        _require_kernel_image(release)
+    return {
+        "id": "local",
+        "release": release,
+        "accelerator": accelerator,
+        "kernel_release": expected,
+        "kernel_debs": [],
+        "vng_argv_prefix": ["vng", "--run", release]
+        + ([] if accelerator == "kvm" else ["--disable-kvm"]),
+    }
 
 
 def _load_lock_document(lock_path: str) -> dict:
@@ -706,7 +797,7 @@ def _load_lanes(lock_path: str) -> list[dict]:
 def resolve_lane(
     release: str,
     accelerator: str,
-    kernels_lock: str | None = None,
+    kernels_lock: str,
 ) -> dict:
     """Resolve the effective release/accelerator to a locked lane.
 
@@ -721,8 +812,7 @@ def resolve_lane(
     _require_safe_token("release", release)
     if accelerator not in ("tcg", "kvm"):
         raise VerifyError("accelerator must be 'tcg' or 'kvm'")
-    lock_path = _require_lock_path(kernels_lock)
-    lanes = _load_lanes(lock_path)
+    lanes = _load_lanes(kernels_lock)
     matches = [
         lane
         for lane in lanes
@@ -738,7 +828,7 @@ def resolve_lane(
             % (
                 release,
                 accelerator,
-                lock_path,
+                kernels_lock,
                 ", ".join(
                     str(lane.get("id", "?")) for lane in matches
                 ),
@@ -752,7 +842,7 @@ def resolve_lane(
     )
     raise VerifyError(
         "release %r with accelerator %r matches no lane in %s "
-        "(available: %s)" % (release, accelerator, lock_path, available)
+        "(available: %s)" % (release, accelerator, kernels_lock, available)
     )
 
 
@@ -787,13 +877,53 @@ def _launcher_pins(runner: dict) -> tuple[str, ExecutionPins]:
         raise VerifyError("kernels lock %s" % (exc,))
 
 
+# What to install when a tool of the runner is missing.
+_INSTALL = {
+    "vng": "sudo apt install virtme-ng (Debian, Ubuntu) or "
+    "sudo dnf install virtme-ng (Fedora)",
+    "qemu-system-x86_64": "sudo apt install qemu-system-x86 (Debian, "
+    "Ubuntu) or sudo dnf install qemu-system-x86-core (Fedora)",
+}
+_INSTALL[VIRTME_RUN_NAME] = _INSTALL["vng"]
+
+
+def _observed_pins(
+    name: str, argv0: str, search_paths: tuple[str, ...] = ()
+) -> ExecutionPins:
+    """Return pins that admit the tool this machine has.
+
+    A launcher is bound to the program it starts now, because
+    admission runs no unbound launcher. Nothing else is pinned.
+    """
+    try:
+        chain = capture_chain(
+            resolve_entry(
+                ExecutionRequest(
+                    name=name, argv0=argv0, search_paths=search_paths
+                )
+            )
+        )
+    except AdmissionError as exc:
+        if exc.reason != REASON_NOT_FOUND:
+            raise VerifyError("cannot use %s: %s" % (name, exc))
+        if argv0 != name:
+            raise VerifyError("--vng names no program: %s" % argv0)
+        raise VerifyError(
+            "%s is not on PATH. Install it: %s" % (name, _INSTALL[name])
+        )
+    if chain.form != FORM_EXEC_LAUNCHER:
+        return ExecutionPins()
+    return ExecutionPins(
+        exec_sha256=chain.image.sha256, exec_pin_present=True
+    )
+
+
 def _probe_vng(
     vng_path: str | None,
     *,
     kernels_lock: str | None = None,
     farm_parent: str | None = None,
     timeout: int = 60,
-    local_run: bool = False,
 ) -> dict:
     """Admit the vng runner plus its launcher and emulator.
 
@@ -810,26 +940,19 @@ def _probe_vng(
     ``vng``/``virtme-run``/QEMU resolution; the caller owns farm
     cleanup.
 
-    With ``local_run`` the chain is only observed (empty pins,
+    Without ``kernels_lock`` the chain is only observed (no pins,
     no distribution checks) under the ``local-run:`` trust root
     and the record carries ``admission_mode`` set to
-    ``local-run-unverified``; the lock still selects lanes.
+    ``local-run-unverified``.
     """
-    lock_path = _require_lock_path(kernels_lock)
-    runner, distribution = _load_runner_pins(lock_path)
-    if local_run:
+    pinned = kernels_lock is not None
+    if pinned:
+        runner, distribution = _load_runner_pins(kernels_lock)
+        trust_root = "lock:%s" % (kernels_lock,)
+        vng_pins = _runner_pins(runner)
+    else:
         trust_root = LOCAL_RUN_TRUST_ROOT
-    else:
-        trust_root = "lock:%s" % (lock_path,)
-    locked_vng_pins = _runner_pins(runner)
-    if local_run:
-        # Search roots without hash enforcement: probes must
-        # resolve the same modules, but no pin is enforced.
-        vng_pins = ExecutionPins(
-            python_path=locked_vng_pins.python_path
-        )
-    else:
-        vng_pins = locked_vng_pins
+        vng_pins = _observed_pins("vng", vng_path or "vng")
     try:
         static_admitted = admit_execution(
             ExecutionRequest(
@@ -850,9 +973,9 @@ def _probe_vng(
     # startup), so unverified content must never reach them. The
     # emulator claim is checked against the lock's pinned version
     # here; the observed version is checked again after the
-    # emulator probe below. Local runs observe without a pinned
-    # distribution, so this gate is skipped (and recorded).
-    if not local_run:
+    # emulator probe below. Without a lock there is no pinned
+    # distribution to check.
+    if pinned:
         try:
             verify_runner_dependencies(distribution, static_admitted)
             expected_qemu = runner.get("qemu")
@@ -883,16 +1006,14 @@ def _probe_vng(
         raise VerifyError(
             "runner version probe printed undecodable output: %s" % (exc,)
         )
-    try:
-        qemu_binary, locked_emulator_pins = qemu_pins(runner)
-    except ValueError as exc:
-        raise VerifyError("kernels lock %s" % (exc,))
-    if local_run:
-        emulator_pins = ExecutionPins(
-            python_path=locked_emulator_pins.python_path
-        )
+    if pinned:
+        try:
+            qemu_binary, emulator_pins = qemu_pins(runner)
+        except ValueError as exc:
+            raise VerifyError("kernels lock %s" % (exc,))
     else:
-        emulator_pins = locked_emulator_pins
+        qemu_binary = "qemu-system-x86_64"
+        emulator_pins = _observed_pins(qemu_binary, qemu_binary)
     try:
         qemu_admitted = admit_execution(
             ExecutionRequest(
@@ -911,18 +1032,20 @@ def _probe_vng(
         raise VerifyError(
             "emulator version probe printed undecodable output: %s" % (exc,)
         )
-    launcher_name, locked_launcher_pins = _launcher_pins(runner)
-    if local_run:
-        launcher_pins = ExecutionPins(
-            python_path=locked_launcher_pins.python_path
-        )
+    beside: tuple[str, ...] = ()
+    if pinned:
+        launcher_name, launcher_pins = _launcher_pins(runner)
     else:
-        launcher_pins = locked_launcher_pins
+        # An installation puts virtme-run beside its vng.
+        launcher_name = VIRTME_RUN_NAME
+        beside = (os.path.dirname(admitted.entry.path),)
+        launcher_pins = _observed_pins(launcher_name, launcher_name, beside)
     try:
         launcher_admitted = admit_execution(
             ExecutionRequest(
                 name=launcher_name,
                 argv0=launcher_name,
+                search_paths=beside,
                 version_argv=("--help",),
                 probe_version=True,
                 trust_root=trust_root,
@@ -938,9 +1061,8 @@ def _probe_vng(
         )
     # Post-probe half: the emulator claim against the OBSERVED
     # version (dependencies were already enforced pre-probe and
-    # are re-checked here for a single final verdict). Local runs
-    # skip this gate like the pre-probe half.
-    if not local_run:
+    # are re-checked here for a single final verdict).
+    if pinned:
         try:
             verify_runner_distribution(
                 distribution, admitted, qemu_admitted.version
@@ -1005,7 +1127,7 @@ def _probe_vng(
         "farm": farm,
         "digest": admitted.digest,
         "admission_mode": (
-            LOCAL_RUN_ADMISSION_MODE if local_run else LOCKED_ADMISSION_MODE
+            LOCKED_ADMISSION_MODE if pinned else LOCAL_RUN_ADMISSION_MODE
         ),
         "execution": admitted,
         "virtme_run_execution": launcher_admitted,
@@ -1846,13 +1968,13 @@ def verify_bytes(
     timeout: int = DEFAULT_TIMEOUT,
     keep_evidence: bool = False,
 ) -> dict:
-    """Verify exactly the captured object bytes in the locked lane.
+    """Verify exactly the captured object bytes in the given lane.
 
     Inspects, stages, hashes and attests the same ``object_bytes``:
     no path is re-read after capture, so a concurrent replacement
     cannot make the attested digest describe bytes the guest never
-    ran. ``lane`` is the resolved kernels-lock lane (see
-    :func:`resolve_lane`) and ``execution`` is the admitted runner
+    ran. ``lane`` comes from :func:`resolve_lane` or
+    :func:`own_lane` and ``execution`` is the admitted runner
     record from admission (the ``execution-contract-v2`` chain
     plus its PATH farm); anything else is rejected at the
     admission boundary before any staging or spawn.
@@ -1881,6 +2003,12 @@ def verify_bytes(
     captured = bytes(object_bytes)
     lane = _require_lane(lane)
     runner = _require_admitted_execution(execution)
+    observed = runner["admission_mode"] == LOCAL_RUN_ADMISSION_MODE
+    if observed and _PLAIN_PATH.fullmatch(tempfile.gettempdir()) is None:
+        raise VerifyError(
+            "vng cannot take the temporary directory %r: set TMPDIR to a "
+            "path of letters, digits and _ . / -" % tempfile.gettempdir()
+        )
     if require_btf not in ("auto", "yes", "no"):
         raise VerifyError("require_btf must be 'auto', 'yes', or 'no'")
     if timeout <= 0:
@@ -2270,9 +2398,12 @@ def verify_bytes(
         # The runner invocation prefix is the lane's pinned argv (never
         # reassembled from parts), extended with the quoted guest command.
         try:
-            argv = list(lane["vng_argv_prefix"]) + [
-                "--exec", guest_exec_command(script_path, stage),
-            ]
+            argv = list(lane["vng_argv_prefix"])
+            if observed:
+                # Some vng versions mount an empty /tmp in the guest,
+                # so the stage is shared by name, read-only.
+                argv += ["--rodir", stage]
+            argv += ["--exec", guest_exec_command(script_path, stage)]
             # The runner spawns through its admission: the captured entry
             # (honoring --vng even off PATH) under the sanitized
             # environment, with the PATH farm forcing the admitted
@@ -2432,6 +2563,7 @@ def verify_bytes(
                         admitted,
                         argv[1:],
                         env_extra=child_env_extra,
+                        stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
@@ -2652,6 +2784,21 @@ def verify_bytes(
                 )
                 return result
 
+            if _GUEST_BEGIN not in output:
+                _close_inner_watch(stage_watch)
+                stage_watch = None
+                result["status"] = "fail"
+                result["stage"] = "run"
+                result["classification"] = "environment"
+                result["note"] = _not_started_note(
+                    output, result["child"]["exit"]
+                )
+                _discard_owned(
+                    result, stage, runner["farm"], keep_evidence,
+                    stage_pin=stage_pin,
+                )
+                return result
+
             # Inner-stage integrity gate (A1M4-3): bind the
             # guest result to the staged bytes before any
             # verdict is selected. A substitution after
@@ -2689,7 +2836,9 @@ def verify_bytes(
                 result["stage"] = "preflight"
                 result["classification"] = "environment"
                 result["preflight"]["unavailable_reason"] = reason
-                result["note"] = "no load attempted: %s" % reason
+                result["note"] = "no load attempted: %s%s" % (
+                    reason, _PREFLIGHT_ADVICE.get(reason, "")
+                )
                 _discard_owned(
                     result, stage, runner["farm"], keep_evidence,
                     stage_pin=stage_pin,
@@ -2928,8 +3077,8 @@ def verify_bytes(
 def run_verification(request: VerifyRequest) -> dict:
     """Boot one guest, load/unload the object there, return the result.
 
-    Captures the object file's bytes once, resolves the effective
-    release/accelerator to a locked lane, admits the runner chain,
+    Captures the object file's bytes once, picks the guest (a lane of
+    the kernels lock, or this machine's own), admits the runner chain,
     and verifies exactly the captured bytes via :func:`verify_bytes`.
 
     Raises :class:`VerifyError` for setup failures and
@@ -2942,13 +3091,14 @@ def run_verification(request: VerifyRequest) -> dict:
     if not os.path.isfile(request.object_path):
         raise VerifyError("object not found: %s" % request.object_path)
     object_bytes = _read_object_bytes(request.object_path)
-    lane = resolve_lane(
-        request.release, request.accelerator, request.kernels_lock
-    )
+    if request.kernels_lock is None:
+        lane = own_lane(request.release, request.accelerator)
+    else:
+        lane = resolve_lane(
+            request.release, request.accelerator, request.kernels_lock
+        )
     runner = _probe_vng(
-        request.vng_path,
-        kernels_lock=request.kernels_lock,
-        local_run=request.local_run,
+        request.vng_path, kernels_lock=request.kernels_lock
     )
     try:
         return verify_bytes(
@@ -3011,13 +3161,27 @@ def format_summary(result: dict) -> str:
         )
     )
     lane = result.get("lane", {})
+    runner = result.get("runner", {})
+    guest = result.get("guest", {})
+    pinned = runner.get("admission_mode") == LOCKED_ADMISSION_MODE
+    if pinned:
+        lines.append(
+            "lane: %s (release %s/%s, expected kernel %s)" % (
+                lane.get("id"), lane.get("release"),
+                lane.get("accelerator"), lane.get("kernel_release"),
+            )
+        )
     lines.append(
-        "lane: %s (release %s/%s, expected kernel %s)" % (
-            lane.get("id"), lane.get("release"),
-            lane.get("accelerator"), lane.get("kernel_release"),
+        "ran on: %s with %s (%s), kernel %s; %s" % (
+            runner.get("version"),
+            runner.get("qemu", {}).get("version"),
+            lane.get("accelerator"),
+            guest.get("kernel") or "%s (not started)" % lane.get("release"),
+            "pins enforced from the kernels lock"
+            if pinned
+            else "your own tools, pins not enforced",
         )
     )
-    guest = result.get("guest", {})
     lines.append(
         "guest: kernel=%s btf=%s prog_type=%s supported=%s" % (
             guest.get("kernel"), guest.get("btf"),

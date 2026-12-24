@@ -1,0 +1,335 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""``mojobpf verify --kernel`` with the reader's own vng and QEMU.
+
+Without ``--kernels-lock`` nothing is pinned: the command uses the
+tools it finds, this machine's own kernel and KVM when the user may
+open it. Only the guest boot is canned here; the probes run the
+fixture tools for real.
+"""
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_verify as base  # noqa: E402
+
+from mojobpf import cli  # noqa: E402
+from mojobpf import verify  # noqa: E402
+
+OWN_RELEASE = "6.8.0-45-generic"
+VNG_LINE = "virtme-ng 1.22"
+QEMU_LINE = "QEMU emulator version 8.2.2 (Debian 1:8.2.2)"
+
+
+def _script(path, line):
+    path.write_text("#!/bin/sh\necho '%s'\n" % line)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """An ordinary machine: three tools on PATH and a readable kernel."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    _script(tools / "vng", VNG_LINE)
+    _script(tools / "virtme-run", "usage: virtme-run")
+    _script(tools / "qemu-system-x86_64", QEMU_LINE)
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (boot / ("vmlinuz-" + OWN_RELEASE)).write_bytes(b"image")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    monkeypatch.setenv("PATH", "%s:/usr/bin:/bin" % tools)
+    monkeypatch.setenv("TMPDIR", str(stage))
+    monkeypatch.setattr("tempfile.tempdir", None)
+    monkeypatch.delenv(verify.RELEASE_ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        verify, "KERNEL_IMAGE_PATHS", (str(boot / "vmlinuz-%s"),)
+    )
+    monkeypatch.setattr(verify.platform, "release", lambda: OWN_RELEASE)
+    monkeypatch.setattr(verify, "kvm_usable", lambda: True)
+    (tmp_path / "probe.bpf.o").write_bytes(b"not-an-elf-object")
+    return tmp_path
+
+
+@contextlib.contextmanager
+def _guest(transcript=None, exit_code=0, stderr=""):
+    """Can the guest boot; yield the argv of every boot."""
+    boots = []
+    real = subprocess.Popen
+
+    class Guest(base._FakeGuestProc):
+        def __init__(self, argv, **kwargs):
+            super().__init__(argv, **kwargs)
+            self.returncode = exit_code
+            boots.append((list(argv), kwargs))
+
+        def communicate(self, timeout=None):
+            body = base._SUCCESS_TRANSCRIPT if transcript is None else transcript
+            if "begin verify_kernel" in body:
+                body = base._hashes_for_argv(self._argv) + body
+            return body, stderr
+
+    def popen(argv, *args, **kwargs):
+        if len(argv) > 2 and argv[1] == "--run":
+            return Guest(argv, **kwargs)
+        return real(argv, *args, **kwargs)
+
+    subprocess.Popen = popen
+    try:
+        yield boots
+    finally:
+        subprocess.Popen = real
+
+
+def _verify(machine, capsys, *extra):
+    code = cli.main(
+        ["verify", "--kernel", "--object", str(machine / "probe.bpf.o"), *extra]
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_needs_no_lock_and_no_flag(machine, capsys):
+    with _guest() as boots:
+        code, out, err = _verify(machine, capsys)
+    assert code == 0, (out, err)
+    (argv, kwargs), = boots
+    assert argv[:3] == [str(machine / "bin/vng"), "--run", OWN_RELEASE]
+    assert "--disable-kvm" not in argv
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert (
+        "ran on: virtme-ng 1.22 with %s (kvm), kernel "
+        "6.12.0-061200-generic; your own tools, pins not enforced\n"
+        % QEMU_LINE
+    ) in out
+    assert os.listdir(machine / "stage") == []
+
+
+def test_json_keeps_its_fields_and_the_admission_mode(machine, capsys):
+    with _guest():
+        code, out, err = _verify(machine, capsys, "--json")
+    assert code == 0, err
+    result = json.loads(out)
+    assert result["schema"] == 2
+    assert result["runner"]["admission_mode"] == "local-run-unverified"
+    assert result["lane"]["id"] == "local"
+    assert result["lane"]["release"] == OWN_RELEASE
+    assert result["lane"]["accelerator"] == "kvm"
+    assert result["lane"]["kernel_release"] == OWN_RELEASE
+    assert result["guest"]["kernel_expected"] == OWN_RELEASE
+
+
+def test_unmarked_record_is_not_approved(machine):
+    runner = verify._probe_vng(None)
+    try:
+        verify._require_admitted_execution(runner)
+        runner["admission_mode"] = verify.LOCKED_ADMISSION_MODE
+        with pytest.raises(verify.VerifyError, match="local-run marker"):
+            verify._require_admitted_execution(runner)
+    finally:
+        base.shutil.rmtree(runner["farm"])
+
+
+def test_shares_the_stage_read_only(machine, capsys):
+    """Older vng hides the host's /tmp, so the stage is shared by name."""
+    with _guest() as boots:
+        assert _verify(machine, capsys)[0] == 0
+    argv = boots[0][0]
+    stage = argv[argv.index("--rodir") + 1]
+    assert os.path.dirname(stage) == str(machine / "stage")
+    assert stage in argv[argv.index("--exec") + 1]
+    script = base._rendered_script()
+    assert '"$STAGE/feature.txt"' not in script
+    assert '"$STAGE/load.out"' not in script
+
+
+def test_refuses_a_temporary_directory_vng_cannot_name(
+    machine, capsys, monkeypatch
+):
+    """vng passes the path through a shell without quoting it."""
+    odd = machine / "a $(touch x) b"
+    odd.mkdir()
+    monkeypatch.setenv("TMPDIR", str(odd))
+    monkeypatch.setattr("tempfile.tempdir", None)
+    with _guest() as boots:
+        code, _out, err = _verify(machine, capsys)
+    assert (code, boots) == (cli.EXIT_USAGE, [])
+    assert "set TMPDIR" in err
+
+
+def test_falls_back_to_emulation_without_kvm(machine, capsys, monkeypatch):
+    monkeypatch.setattr(verify, "kvm_usable", lambda: False)
+    with _guest() as boots:
+        code, out, _err = _verify(machine, capsys)
+    assert code == 0
+    assert "--disable-kvm" in boots[0][0]
+    assert "(tcg)" in out
+
+
+def test_accelerator_flag_decides(machine, capsys, monkeypatch):
+    with _guest() as boots:
+        assert _verify(machine, capsys, "--accelerator", "tcg")[0] == 0
+    assert "--disable-kvm" in boots[0][0]
+    monkeypatch.setattr(verify, "kvm_usable", lambda: False)
+    with _guest() as boots:
+        code, _out, err = _verify(machine, capsys, "--accelerator", "kvm")
+    assert (code, boots) == (cli.EXIT_USAGE, [])
+    assert "/dev/kvm" in err and "kvm group" in err
+
+
+def test_kvm_must_open_for_reading_and_writing(tmp_path, monkeypatch):
+    device = tmp_path / "kvm"
+    monkeypatch.setattr(verify, "KVM_DEVICE", str(device))
+    assert not verify.kvm_usable()
+    device.write_bytes(b"")
+    assert verify.kvm_usable()
+    if os.geteuid() != 0:
+        device.chmod(0o400)
+        assert not verify.kvm_usable()
+
+
+@pytest.mark.parametrize("how", ["flag", "environment"])
+def test_release_names_a_kernel_for_vng_to_fetch(
+    machine, capsys, monkeypatch, how
+):
+    extra = []
+    if how == "flag":
+        extra = ["--release", "v6.12"]
+    else:
+        monkeypatch.setenv(verify.RELEASE_ENV_VAR, "v6.12")
+    with _guest() as boots:
+        code, out, err = _verify(machine, capsys, "--json", *extra)
+    assert code == 0, err
+    assert boots[0][0][1:3] == ["--run", "v6.12"]
+    result = json.loads(out)
+    assert result["lane"]["release"] == "v6.12"
+    assert result["guest"]["kernel_expected"] is None
+
+
+def test_local_run_is_accepted_hidden_and_without_effect(machine, capsys):
+    with _guest():
+        assert _verify(machine, capsys, "--local-run")[0] == 0
+    with pytest.raises(SystemExit):
+        cli.main(["verify", "--help"])
+    assert "--local-run" not in capsys.readouterr().out
+    root, entry, _pkg, _qemu, lock = base._runner_fixture()
+    with open(entry, "a") as handle:
+        handle.write("# changed\n")
+    code, _out, err = _verify(
+        machine, capsys, "--local-run", "--kernels-lock", lock,
+        "--release", "v9.99", "--vng", entry,
+    )
+    base.shutil.rmtree(root)
+    assert code == cli.EXIT_USAGE
+    assert "does not match the pin" in err
+
+
+def test_lock_enforces_its_pins_and_says_so(capsys):
+    with base._fake_guest_run() as (root, entry, lock):
+        path = os.path.join(root, "probe.bpf.o")
+        with open(path, "wb") as handle:
+            handle.write(b"not-an-elf-object")
+        code = cli.main([
+            "verify", "--kernel", "--object", path, "--kernels-lock", lock,
+            "--release", "v9.99", "--vng", entry,
+        ])
+        out = capsys.readouterr().out
+    assert code == 0, out
+    assert "lane: v9.99-tcg (release v9.99/tcg" in out
+    assert "(tcg), kernel 6.12.0-061200-generic; pins enforced from the kernels lock\n" in out
+
+
+@pytest.mark.parametrize("tool, package", [
+    ("vng", "virtme-ng"),
+    ("qemu-system-x86_64", "qemu-system-x86"),
+])
+def test_missing_tool_names_the_package(machine, capsys, monkeypatch, tool, package):
+    (machine / "bin" / tool).unlink()
+    monkeypatch.setenv("PATH", str(machine / "bin"))
+    with _guest() as boots:
+        code, _out, err = _verify(machine, capsys)
+    assert (code, boots) == (cli.EXIT_USAGE, [])
+    assert "%s is not on PATH" % tool in err
+    assert "sudo apt install %s" % package in err
+    assert "sudo dnf install" in err
+
+
+def test_finds_virtme_run_beside_vng(machine, capsys, monkeypatch):
+    away = machine / "away"
+    (machine / "bin").rename(away)
+    (machine / "bin").mkdir()
+    (away / "qemu-system-x86_64").rename(machine / "bin/qemu-system-x86_64")
+    with _guest() as boots:
+        code, _out, err = _verify(machine, capsys, "--vng", str(away / "vng"))
+    assert code == 0, err
+    assert boots[0][0][0] == str(away / "vng")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_unreadable_kernel_image_says_what_to_run(machine, capsys):
+    image = machine / "boot" / ("vmlinuz-" + OWN_RELEASE)
+    image.chmod(0o000)
+    with _guest() as boots:
+        code, _out, err = _verify(machine, capsys)
+    assert (code, boots) == (cli.EXIT_USAGE, [])
+    assert "sudo chmod a+r %s" % image in err
+    assert "--release v6.12" in err
+
+
+def test_absent_kernel_image_offers_another_kernel(machine, capsys):
+    (machine / "boot" / ("vmlinuz-" + OWN_RELEASE)).unlink()
+    with _guest() as boots:
+        code, _out, err = _verify(machine, capsys)
+    assert (code, boots) == (cli.EXIT_USAGE, [])
+    assert OWN_RELEASE in err and "--release v6.12" in err
+
+
+@pytest.mark.parametrize("reason, advice", [
+    ("missing-btf", "CONFIG_DEBUG_INFO_BTF"),
+    ("missing-bpftool", "bpftool"),
+])
+def test_unusable_guest_says_what_to_do(machine, capsys, reason, advice):
+    transcript = (
+        "=== begin verify_kernel ===\nguest-kernel: 6.8.0\n"
+        "PREFLIGHT_UNAVAILABLE %s\n=== end verify_kernel ===\n" % reason
+    )
+    with _guest(transcript, 10):
+        code, out, _err = _verify(machine, capsys)
+    assert code == cli.EXIT_ENVIRONMENT
+    assert "status=unavailable" in out
+    assert "note: no load attempted: %s; " % reason in out
+    assert advice in out
+
+
+def test_guest_that_never_started_shows_the_runner_output(machine, capsys):
+    with _guest("", 1, "failed to retrieve content, error: 404\n"):
+        code, out, _err = _verify(machine, capsys, "--release", "v9.99")
+    assert code == cli.EXIT_ENVIRONMENT
+    assert "status=fail" in out
+    assert "the guest did not start" in out
+    assert "failed to retrieve content, error: 404" in out
+
+
+def test_guest_script_picks_a_bpftool_that_works(tmp_path):
+    """Ubuntu's bpftool wrapper fails in a kernel it has no tools for."""
+    script = base._rendered_script()
+    start = script.index("BPFTOOL_FOUND=0")
+    snippet = script[start:script.index("=== begin verify_kernel")]
+    snippet = snippet[:snippet.rindex("\n")]
+    for name, body in (("first", "exit 2"), ("second", "echo works")):
+        (tmp_path / name).mkdir()
+        tool = tmp_path / name / "bpftool"
+        tool.write_text("#!/bin/sh\n%s\n" % body)
+        tool.chmod(0o755)
+    env = {"PATH": "%s:%s:/usr/bin:/bin" % (tmp_path / "first", tmp_path / "second")}
+    done = subprocess.run(
+        ["/bin/bash", "-uc", snippet + '\necho "$BPFTOOL_FOUND $(bpftool)"'],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert done.stdout.splitlines()[-1] == "1 works", done

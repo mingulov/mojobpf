@@ -1770,7 +1770,7 @@ def test_failsafe_map_preflight():
             object_path=pre["counter"],
             release=release,
             accelerator=lane_accelerator(),
-            local_run=tool_admission.local_run(),
+            kernels_lock=tool_admission.kernels_lock(),
             prog_type="tracepoint",
             map_types=(UNKNOWN_MAP,),
         )
@@ -1815,7 +1815,7 @@ def test_failsafe_arena_lane_verdict():
             object_path=pre["counter"],
             release=release,
             accelerator=lane_accelerator(),
-            local_run=tool_admission.local_run(),
+            kernels_lock=tool_admission.kernels_lock(),
             prog_type="tracepoint",
             map_types=(SPLIT_MAP,),
         )
@@ -1875,7 +1875,7 @@ def test_failsafe_event_preflight():
             object_path=pre["emitter"],
             release=release,
             accelerator=lane_accelerator(),
-            local_run=tool_admission.local_run(),
+            kernels_lock=tool_admission.kernels_lock(),
             prog_type="tracepoint",
             map_types=("array", "ringbuf"),
             trace_event=TRACE_EVENT,
@@ -1912,7 +1912,7 @@ def test_failsafe_event_preflight():
             release=release,
             prog_type="tracepoint",
             accelerator=lane_accelerator(),
-            local_run=tool_admission.local_run(),
+            kernels_lock=tool_admission.kernels_lock(),
             trace_event=BOGUS_EVENT,
         )
     )

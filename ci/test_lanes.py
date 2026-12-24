@@ -148,6 +148,7 @@ OWNERS = {
         'tests/unit/test_subset_kernel_build.py',
         'tests/unit/test_toolchain.py',
         'tests/unit/test_verify.py',
+        'tests/unit/test_verify_own_runner.py',
         'tests/verifier/test_subset_doc.py',
     ),
     'smoke': (

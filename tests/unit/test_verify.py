@@ -424,8 +424,8 @@ def test_request_validation():
     assert request.map_types == ("array", "ringbuf"), request.map_types
     assert request.trace_event == "syscalls:sys_enter_getpid"
     request = VerifyRequest(object_path="x.o")
-    assert request.release == os.environ.get(
-        verify_module.RELEASE_ENV_VAR, verify_module.DEFAULT_RELEASE
+    assert request.release == (
+        os.environ.get(verify_module.RELEASE_ENV_VAR) or None
     )
 
 
@@ -543,7 +543,7 @@ def test_map_probe_matches_literally_not_as_regex():
         )
     driver = (
         "set -u\n"
-        'STAGE="%s"\n'
+        'WORK="%s"\n'
         "MAP_TYPES='a..ay array'\n"
         "MAP_PREFLIGHT_OK=1\n"
         'MAP_FAILED=""\n'
@@ -1092,7 +1092,7 @@ def test_timeout_beats_transcript_violation():
         shutil.rmtree(result["stage_path"], ignore_errors=True)
 
 
-def _admit_fixture(entry, lock_path, farm_parent, local_run=False):
+def _admit_fixture(entry, lock_path, farm_parent):
     """Admit a fixture runner with its emulator on PATH."""
     root = os.path.dirname(entry)
     saved_path = os.environ.get("PATH", "")
@@ -1102,7 +1102,6 @@ def _admit_fixture(entry, lock_path, farm_parent, local_run=False):
             entry,
             kernels_lock=lock_path,
             farm_parent=farm_parent,
-            local_run=local_run,
         )
     finally:
         os.environ["PATH"] = saved_path
@@ -1142,76 +1141,6 @@ def test_runner_admission_accepts_pinned_chain():
             assert os.path.realpath(
                 os.path.join(farm, "fixture-qemu")
             ) == os.path.realpath(qemu)
-        finally:
-            shutil.rmtree(runner["farm"], ignore_errors=True)
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
-
-
-def test_local_run_observes_chain_without_pins():
-    """A pin-mismatched chain refuses locked but admits local-run.
-
-    The local record carries the local-run marker and trust
-    root on all three admissions, passes the verify_bytes
-    boundary, and describes the same admissions in its
-    attestation; the substituted entry still runs its probe
-    (observation executes the chain once, like any probe).
-    """
-    root, entry, _pkgdir, _qemu, lock_path = _runner_fixture()
-    try:
-        _write_executable(
-            entry,
-            "#!%s\nimport sys\nprint(%r)\n"
-            % (sys.executable, VNG_FIXTURE_VERSION),
-        )
-        try:
-            _admit_fixture(entry, lock_path, root)
-        except VerifyError as exc:
-            assert "admission refused" in str(exc), exc
-        else:
-            raise AssertionError("mismatched chain admitted locked")
-        runner = _admit_fixture(entry, lock_path, root, local_run=True)
-        try:
-            assert runner["admission_mode"] == (
-                verify_module.LOCAL_RUN_ADMISSION_MODE
-            ), runner
-            roots = {
-                runner[key].trust_root
-                for key in (
-                    "execution",
-                    "virtme_run_execution",
-                    "qemu_execution",
-                )
-            }
-            assert roots == {verify_module.LOCAL_RUN_TRUST_ROOT}, roots
-            assert runner["version"] == VNG_FIXTURE_VERSION, runner
-            verify_module._require_admitted_execution(runner)
-            attestation = verify_module._runner_attestation(runner)
-            assert attestation["admission_mode"] == (
-                verify_module.LOCAL_RUN_ADMISSION_MODE
-            ), attestation
-            assert attestation["admission"]["trust_root"] == (
-                verify_module.LOCAL_RUN_TRUST_ROOT
-            ), attestation
-        finally:
-            shutil.rmtree(runner["farm"], ignore_errors=True)
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
-
-
-def test_local_run_boundary_rejects_unmarked_record():
-    """Local-run admissions without the marker are rejected."""
-    root, entry, _pkgdir, _qemu, lock_path = _runner_fixture()
-    try:
-        runner = _admit_fixture(entry, lock_path, root, local_run=True)
-        try:
-            runner["admission_mode"] = verify_module.LOCKED_ADMISSION_MODE
-            try:
-                verify_module._require_admitted_execution(runner)
-            except VerifyError as exc:
-                assert "local-run marker" in str(exc), exc
-            else:
-                raise AssertionError("unmarked local record accepted")
         finally:
             shutil.rmtree(runner["farm"], ignore_errors=True)
     finally:
@@ -1842,10 +1771,6 @@ def test_request_accepts_kernels_lock():
         pass
     else:
         raise AssertionError("non-string kernels lock must raise")
-
-
-def test_default_kernels_lock_resolves_checkout():
-    assert verify_module.default_kernels_lock() == LOCK_PATH
 
 
 # --- A07: verify exactly captured objects (host scope) ---
@@ -3296,8 +3221,10 @@ def test_effective_release_validated_after_env_fallback():
     with _saved_env(verify_module.RELEASE_ENV_VAR, "v6.6"):
         assert VerifyRequest(object_path="x.o").release == "v6.6"
     with _saved_env(verify_module.RELEASE_ENV_VAR, None):
-        request = VerifyRequest(object_path="x.o")
+        assert VerifyRequest(object_path="x.o").release is None
+        request = VerifyRequest(object_path="x.o", kernels_lock=LOCK_PATH)
         assert request.release == verify_module.DEFAULT_RELEASE
+        assert request.accelerator == "tcg"
 
 
 def test_request_accepts_keep_evidence():
@@ -3321,7 +3248,7 @@ def test_resolve_lane_against_checkout_lock():
     assert lane["vng_argv_prefix"] == [
         "vng", "--run", "v6.12", "--disable-kvm",
     ], lane
-    lane = resolve_lane("v6.6", "kvm")
+    lane = resolve_lane("v6.6", "kvm", LOCK_PATH)
     assert lane["id"] == "v6.6-kvm", lane
     assert lane["vng_argv_prefix"] == [
         "vng", "--run", "v6.6",
@@ -4773,7 +4700,7 @@ def test_verify_cli_unavailable_runner_is_usage():
             ]
         )
         assert code == cli_module.EXIT_USAGE, err
-        assert "admission refused" in err, err
+        assert "--vng names no program" in err, err
         code, _out, err = _run_cli(
             [
                 "verify", "--kernel", "--object", staged,
@@ -4785,7 +4712,7 @@ def test_verify_cli_unavailable_runner_is_usage():
         code, _out, err = _run_cli(
             [
                 "verify", "--kernel", "--object", staged,
-                "--release", "v9.99",
+                "--release", "v9.99", "--kernels-lock", LOCK_PATH,
             ]
         )
         assert code == cli_module.EXIT_USAGE, err
