@@ -54,7 +54,7 @@ require_env() {
     mkdir -p "$DOWNLOADS"
 }
 
-# The consumer suites refuse a toolchain found inside the checkout.
+# The installed-package suite refuses a toolchain found inside the checkout.
 check_prefix() {
     if [[ -z "$2" || "$2" == "$1" || "$2" == "$1"/* ]]; then
         printf '%s\n' "prefix '$2' is not outside the checkout" >&2
@@ -246,7 +246,7 @@ step_toolchain() {
         -DCMAKE_AR="$cross-ar" -DCMAKE_RANLIB="$cross-ranlib" -DCMAKE_LINKER="$cross-ld" >/dev/null \
         || fail "cannot configure the lowerer"
     "$env/bin/cmake" --build "$HOSTED_PREFIX/lower" --target mojobpf-lower || fail "cannot build the lowerer"
-    # The installed consumers look the lowerer up on PATH.
+    # The installed package looks the lowerer up on PATH.
     ln -sfn "$HOSTED_PREFIX/lower/mojobpf-lower" "$HOSTED_PREFIX/bin/mojobpf-lower"
     # These builds differ from the release lock's, so record their
     # hashes in a local lock, as docs/install.md describes. The matrix

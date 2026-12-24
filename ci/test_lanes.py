@@ -134,7 +134,6 @@ OWNERS = {
         'tests/ir/test_helper_lowering.py',
         'tests/ir/test_optimization_invariants.py',
         'tests/ir/test_probe_abi.py',
-        'tests/packaging/test_installed_build.py',
         'tests/packaging/test_installed_diagnostics.py',
         'tests/packaging/test_sdk_compat.py',
         'tests/kernel/test_btf_dualshape_bounds.py',
@@ -192,11 +191,7 @@ OWNERS = {
         'tests/kernel/test_tracing_lifecycle.py',
         'tests/kernel/test_uprobe_register.py',
         'tests/kernel/test_xdp_accounting.py',
-        'tests/packaging/test_external_consumer.py',
-        'tests/packaging/test_hash_consumer.py',
-        'tests/packaging/test_reserve_consumer.py',
-        'tests/packaging/test_subprog_consumer.py',
-        'tests/packaging/test_uprobe_consumer.py',
+        'tests/packaging/test_installed_package.py',
         'tests/verifier/test_helper_licenses.py',
         'tests/verifier/test_subset_kernel.py',
     ),
@@ -241,13 +236,7 @@ SMOKE_REUSE = (
 # and clean the repository's own build/ directory and
 # src/mojobpf.egg-info. Each runs with no other module beside it.
 SERIAL_MODULES = (
-    'tests/packaging/test_external_consumer.py',
-    'tests/packaging/test_hash_consumer.py',
-    'tests/packaging/test_installed_build.py',
     'tests/packaging/test_installed_diagnostics.py',
-    'tests/packaging/test_reserve_consumer.py',
-    'tests/packaging/test_subprog_consumer.py',
-    'tests/packaging/test_uprobe_consumer.py',
 )
 
 # Approximate seconds on a hosted runner with four jobs, for modules

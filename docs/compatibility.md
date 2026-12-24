@@ -98,10 +98,11 @@ suites) in both lanes on the same committed bits
 (`ci/run_vm_tests.py`, `tests/kernel/test_cleanup.py` for the
 lane-identity assertions); the portability suite runs as its
 own lane (next section), never in the matrix. The runner now
-registers 42 suites: the 28 release-matrix suites plus the 12
-`kernel-isa-*` qualification suites plus `kernel-percpu-hash`
-plus `kernel-corpus`, which compares programs with source-declared
-maps with C and is newer than release 1.0.3 (`ci/run_vm_tests.py` `SUITES`,
+registers 38 suites: 24 release-matrix suites, the 12 `kernel-isa-*`
+qualification suites, `kernel-percpu-hash` and `kernel-corpus`, which
+compares programs with source-declared maps with C and is newer than
+release 1.0.3. The one suite `packaging-installed` replaces five of the
+28 suites that release 1.0.3 ran (`ci/run_vm_tests.py` `SUITES`,
 `tests/unit/test_portability_locks.py::test_x86_matrix_shape_unchanged`).
 
 Five kernels form the gating scope: 6.6.0-060600-generic,
@@ -389,7 +390,7 @@ kernel verifier at load
 `tests/kernel/test_hash_maps.py::test_unchecked_rejected_by_verifier`),
 and an independent consumer builds its own hash tally through
 the installed package and observes 41 to 42 to 43 in the kernel
-(`tests/packaging/test_hash_consumer.py::test_consumer_exact_kernel_result`).
+(`tests/packaging/test_installed_package.py::test_kernel_result_hash`).
 Everything else under hash maps stays out (see the unsupported
 list): other key/value widths, other entry counts, `BPF_NOEXIST`
 / `BPF_EXIST` spellings, and from-program iteration.
@@ -429,7 +430,7 @@ touching tracefs
 An independent consumer builds its own uprobe tally through the
 installed package and observes 200/0/0 with oracle agreement in
 the kernel
-(`tests/packaging/test_uprobe_consumer.py::test_consumer_exact_kernel_result`).
+(`tests/packaging/test_installed_package.py::test_kernel_result_uprobe`).
 Everything else under uprobes stays out: other registers, other
 widths, second reads, context writes, AArch64 extraction,
 multi-probe graphs, mixed uprobe/XDP builds, and system-binary

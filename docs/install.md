@@ -484,7 +484,7 @@ Without `--adapter`, `build` uses the packaged adapter, and the
 SDK import path resolves through the installed package, so
 installed builds need no repository-relative paths. The
 packaging suites prove this from a clean virtual environment
-(`tests/packaging/test_installed_build.py`).
+(`tests/packaging/test_installed_package.py`).
 
 ## Layout and licenses
 

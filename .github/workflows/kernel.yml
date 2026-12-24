@@ -72,7 +72,6 @@ jobs:
         env:
           # This runner exists for one job and its guests are disposable.
           MOJOBPF_TARGET_LEASE: '1'
-          MOJOBPF_CONSUMER_GUEST_LEASE: '1'
         run: >-
           "$HOSTED_PREFIX/python/bin/python3" ci/run_vm_tests.py
           --lane "$LANE" --gating --shard "$SHARD"

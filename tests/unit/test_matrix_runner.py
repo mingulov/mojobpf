@@ -3343,8 +3343,7 @@ def _guest_suite_files():
     ``tests/kernel/`` boots a guest in every suite except the
     host-only bounds shell;
     ``tests/verifier/`` boots except the doc check;
-    ``tests/packaging/`` boots in the consumer suites only (the
-    installed/wheel/compat suites are host-only).
+    ``tests/packaging/`` boots in the installed-package suite only.
     """
     found = set()
     kernel_dir = os.path.join(REPO_ROOT, "tests", "kernel")
@@ -3355,10 +3354,7 @@ def _guest_suite_files():
     for name in sorted(os.listdir(verifier_dir)):
         if name.startswith("test_") and name.endswith(".py"):
             found.add("tests/verifier/" + name)
-    packaging_dir = os.path.join(REPO_ROOT, "tests", "packaging")
-    for name in sorted(os.listdir(packaging_dir)):
-        if name.startswith("test_") and name.endswith("_consumer.py"):
-            found.add("tests/packaging/" + name)
+    found.add("tests/packaging/test_installed_package.py")
     return found
 
 
@@ -6080,17 +6076,18 @@ def test_gating_scope_is_the_reviewed_one():
         "kernel-array kernel-percpu kernel-accounting kernel-generalized "
         "kernel-mojopercpu kernel-tracepoint kernel-events "
         "kernel-tracing-lifecycle verifier-subset verifier-licenses "
-        "packaging-consumer packaging-hash-consumer "
-        "packaging-reserve-consumer packaging-subprog-consumer "
-        "packaging-uprobe-consumer kernel-core-layouts kernel-hash "
+        "packaging-installed kernel-core-layouts kernel-hash "
         "kernel-ringbuf kernel-subprog kernel-uprobe kernel-cleanup "
         "kernel-net kernel-corpus kernel-lru"
     ).split())
     names = {item[0] for item in runner.SUITES}
     assert runner.NON_GATING_SUITES <= names
     assert set(runner.SUITE_WEIGHTS) <= names
+    # One gating suite does not depend on the kernel and runs on 6.12.
     for lane, skipped in runner.LANE_SUITE_EXCLUSIONS.items():
-        assert not set(skipped) & set(runner.GATING_SUITES), lane
+        assert set(skipped) & set(runner.GATING_SUITES) == (
+            set() if lane.startswith("v6.12-") else {"packaging-installed"}
+        ), lane
 
 
 def test_shards_partition_every_suite():
@@ -6144,6 +6141,38 @@ def test_merge_joins_one_lane_split_across_machines():
     assert "mojo Mojo 1.2.0" in printed
 
 
+def test_gating_merge_excuses_only_the_pinned_exclusion():
+    import io
+    from contextlib import redirect_stdout
+
+    runner = _load_runner()
+
+    def merge(skip):
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as workdir:
+            reports = [
+                _shard_report(lane, outcomes=[
+                    (suite_id, "pass") for suite_id in runner.GATING_SUITES
+                    if suite_id not in skip.get(lane, ())
+                ]) for lane in ("v6.12-kvm", "v7.4-kvm")
+            ]
+            args, out = _merge_split(runner, workdir, reports)
+            if skip.get("refused"):
+                return _merge_rejection_text(runner, args, out)
+            with redirect_stdout(printed):
+                assert runner.main(args) == 0
+        return printed.getvalue()
+
+    one = ("packaging-installed",)
+    text = merge({"v7.4-kvm": one})
+    assert "49/49 lane-suites passed (1 excluded)" in text, text
+    assert "packaging-installed=excluded" in text, text
+    text = merge({"v7.4-kvm": one, "v6.12-kvm": one, "refused": True})
+    assert "missing ['packaging-installed']" in text, text
+    text = merge({"refused": True})
+    assert "extra ['packaging-installed']" in text, text
+
+
 def test_merge_refuses_an_incomplete_or_mixed_split_lane():
     runner = _load_runner()
 
@@ -6173,7 +6202,7 @@ def test_merge_refuses_an_incomplete_or_mixed_split_lane():
 
     for breakage, reason in (
         (drop_shard, "covers"),
-        (drop_suite, "covers 28 of 29"),
+        (drop_suite, "covers 24 of 25"),
         (repeat_suite, "covered more than once"),
         (other_qemu, "disagrees on 'runner'"),
         (other_tool_bytes, "disagrees on 'runner'"),
@@ -6543,7 +6572,7 @@ def test_merge_accepts_pinned_exclusions():
                 "v7.2-kvm",
                 outcomes=_full_outcomes(
                     runner,
-                    skip=("kernel-joint", "kernel-percpu-hash"),
+                    skip=runner.LANE_SUITE_EXCLUSIONS["v7.2-kvm"],
                 ),
             ),
         )
