@@ -1,7 +1,7 @@
 {
   "adapter": {
     "note": "execution-contract-v1 pins for the packaged default adapter service (src/mojobpf/resources/adapter/). An explicit --adapter path is an opt-in extension and is never default-qualified.",
-    "service_sha256": "7d3426039169cca0425cd60896da09c38a5c0e1f2e39145d7af0469739cf7e6f",
+    "service_sha256": "203a0fe38baf7265cf77a09fd93f94f31a3f1a0e9acc88ace164da1fc3fc37a2",
     "siblings": {
       "admission.json": "f1a6ca8876e882fdec8aa6ce751c1489b172627b6667bd72493f5bf577740474"
     }

@@ -271,6 +271,11 @@ KNOWN = [
     ("6.6, corpus refused_endless_loop",
      "3: (55) if r0 != 0x0 goto pc-4\ninfinite loop detected at insn 0\n",
      "infinite loop detected at insn 0", "for _ in range(64)", 0),
+    ("6.12 and 7.3: on the line of the instruction",
+     "7: (07) r1 += 2\n"
+     "8: (55) if r1 != 0x0 goto pc-2 infinite loop detected at insn 7\n"
+     "cur state: R1=scalar() R10=fp0\nold state: R1=scalar() R10=fp0\n",
+     "infinite loop detected at insn 7", "for _ in range(64)", 7),
     ("7.4, corpus refused_endless_loop",
      "3: (55) if r0 != 0x0 goto pc-4\ninfinite loop detected at insn 0\n"
      "cur state: R0=scalar() R10=fp0\nold state: R0=scalar() R10=fp0\n",
@@ -428,6 +433,12 @@ def test_the_advice_of_the_kernel_stands_in_for_a_missing_one():
     known = refusal.read_refusal(wrapped(NULL_7_4), b"")
     assert known["kernel_advice"].startswith("Add a NULL check")
     assert "suggests" not in "\n".join(refusal.refusal_lines(known))
+
+
+def test_words_on_the_line_of_the_instruction():
+    log = "8: (55) if r1 != 0x0 goto pc-2 infinite loop detected at insn 8\n"
+    found = refusal.read_refusal(wrapped(log), b"")
+    assert found["instruction_text"] == "if r1 != 0x0 goto pc-2"
 
 
 def test_words_in_the_program_text_are_not_a_reason():

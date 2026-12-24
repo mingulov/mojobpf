@@ -80,6 +80,10 @@ bool writeReport(const llvm::json::Object &Data) {
 int main(int argc, char **argv) {
   llvm::InitLLVM Init(argc, argv);
   llvm::cl::HideUnrelatedOptions(Options);
+  // mojobpf doctor compares this line with LOWERER_INTERFACE in toolchain.py.
+  // Raise both when an older Python package can no longer use this program.
+  llvm::cl::AddExtraVersionPrinter(
+      [](llvm::raw_ostream &OS) { OS << "  MojoBPF lowering interface 2\n"; });
   if (!llvm::cl::ParseCommandLineOptions(
           argc, argv, "MojoBPF internal LLVM reader and candidate target admission\n",
           &llvm::errs()))

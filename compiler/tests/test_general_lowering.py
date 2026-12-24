@@ -1021,7 +1021,14 @@ def test_sixty_four_maps(tmp_path):
             "map_update_v2.m64.")
 
 
-@pytest.mark.parametrize("name", ["_license", "llvm.used", "entry"])
+def test_an_entry_with_the_name_of_its_section(tmp_path):
+    refused(tmp_path, module("  ret i32 2", entry="xdp"), "MBPF302",
+            "'xdp'", "section", request=spec(entry="xdp"))
+
+
+@pytest.mark.parametrize("name", [
+    "_license", "llvm.used", "entry", "xdp", "license",
+])
 def test_names_the_object_already_has(tmp_path, name):
     symbol = f"__mojobpf_map_delete_v2.{name}.hash.8.8.4"
     refused(tmp_path, module(
@@ -1468,6 +1475,16 @@ def test_warning_for_a_lookup_without_a_check(tmp_path, body, warned):
     if warned:
         assert "map 'm'" in found[0]["explanation"]
         assert found[0]["location"].startswith("line ")
+
+
+def test_warning_for_a_field_read_through_a_lookup_without_a_check(tmp_path):
+    result, report, _ = lower(tmp_path, module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %pid = call i32 @{READ_PID}(ptr %p)
+  ret i32 %pid""", declarations=FIELDS))
+    assert result.returncode == 0, result.stderr
+    assert [item["code"] for item in report["warnings"]] == ["MBPF340"]
 
 
 # --- fields that the loader finds ---------------------------------------------
@@ -2077,6 +2094,26 @@ done:
         assert results(tmp_path, module(body)) == (2, {})
     else:
         assert results(tmp_path, module(body)) == (2, {1: 1})
+
+
+@pytest.mark.parametrize("bits", [8, 16, 32, 64])
+@pytest.mark.parametrize("shift", ["shl", "lshr", "ashr"])
+def test_a_shift_count_that_the_lowering_computes(tmp_path, bits, shift):
+    # Both numbers are constants, so their quotient becomes one: width + 1.
+    # BPF then shifts by 1.
+    number = KTIME & ((1 << bits) - 1)
+    wide = "" if bits == 64 else f"  %v = zext i{bits} %s to i64"
+    name = "v" if bits == 64 else "s"
+    start = "" if bits == 64 else f"  %x = trunc i64 %n to i{bits}\n"
+    source = "n" if bits == 64 else "x"
+    signed = number - (1 << bits) if number >> (bits - 1) else number
+    expected = {"shl": number << 1, "lshr": number >> 1,
+                "ashr": signed >> 1}[shift] & ((1 << bits) - 1)
+    assert results(tmp_path, module(
+        "  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n" + start
+        + f"  %q = sdiv i{bits} {bits + 1}, 1\n"
+        + f"  %{name} = {shift} i{bits} %{source}, %q\n" + wide + STORE
+    )) == (2, {1: expected})
 
 
 def test_a_block_that_shifts_before_its_count_is_defined(tmp_path):
