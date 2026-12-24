@@ -299,6 +299,26 @@ def private_lane(tmp_path, modules, *args, serial=()):
     return subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=120)
 
 
+@pytest.mark.parametrize('ending', ['pass', 'assert False'])
+def test_lane_leaves_temporary_files_only_after_a_failure(tmp_path, monkeypatch, ending):
+    temporary = tmp_path / 'temporary'
+    temporary.mkdir()
+    monkeypatch.setenv('TMPDIR', str(temporary))
+    result = private_lane(tmp_path / 'checkout', {'tests/unit/test_leaves.py': (
+        'import tempfile\n'
+        'def test_leaves_a_folder():\n'
+        '    tempfile.mkdtemp(prefix="left-behind-")\n'
+        f'    {ending}\n'
+    )})
+    left = list(temporary.iterdir())
+    if ending == 'pass':
+        assert (result.returncode, left) == (0, []), result.stderr
+    else:
+        assert result.returncode and len(left) == 1, (left, result.stderr)
+        assert list(left[0].rglob('left-behind-*'))
+        assert f'files of this run: {left[0]}' in result.stderr
+
+
 @pytest.mark.parametrize('state', ['failure', 'cancelled', 'skipped', 'missing', 'queued', 'in_progress'])
 def test_full_result_requires_all_results_successful(lanes, state):
     assert lanes.required_result({'source': 'success', 'compiler': state, 'guest': 'success'}, ('source', 'compiler', 'guest')) == 2

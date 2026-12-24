@@ -476,6 +476,9 @@ def _start_pytest(paths, report_path, workdir, collect_only=False, *, hosted=Fal
     argv.extend(paths if isinstance(paths, list) else [paths])
     env = dict(os.environ)
     env['LANES_REPORT_PATH'] = str(report_path)
+    # What the tests leave behind goes away with the work folder.
+    env['TMPDIR'] = os.path.splitext(str(report_path))[0]
+    os.makedirs(env['TMPDIR'], exist_ok=True)
     # This selector is private to the hosted compiler workers. Never
     # inherit it from the shell or expose it to a later ordinary lane.
     env.pop('MOJOBPF_CI_PRODUCER', None)
@@ -887,8 +890,13 @@ def main(argv=None):
                     '(toolchain admitted by toolchains.lock.json; guest '
                     'tools by the tool-admission lease system)' % args.lane
                 )
-        return run_lane(args.lane, work, hosted=args.hosted_compiler,
+        code = run_lane(args.lane, work, hosted=args.hosted_compiler,
                         jobs=args.jobs, shard=args.shard, report=args.report)
+        if code == 0:
+            shutil.rmtree(work, ignore_errors=True)
+        else:
+            print('files of this run: %s' % work, file=sys.stderr)
+        return code
     except KeyboardInterrupt:
         print('interrupted', file=sys.stderr)
         return 130
