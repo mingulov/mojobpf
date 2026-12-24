@@ -151,15 +151,11 @@ def write_script(stage, script, staged, env, commands=""):
     os.chmod(stage, 0o755)
 
 
-def boot(stage, script, release, run):
-    """Run the script in a guest with ``run(argv)``; return its output.
+def accept_guest(stage, script, code, output):
+    """Return the output of a guest that ended well, or refuse it.
 
     The guest must reach the end of the script and exit with 0.
     """
-    code, output = run([
-        "vng", "--run", release, *guest_proc.vng_accelerator_argv(),
-        "--exec", "bash --norc %s" % os.path.join(stage, script),
-    ])
     problem = "guest exit %d (stage %s):\n%s" % (code, stage, output[-4000:])
     verdict = guest_proc.classify_guest_exit(
         code, output, progress_banner="=== begin %s ===" % script
