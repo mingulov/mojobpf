@@ -57,8 +57,8 @@ SDK_SCHEMA_VERSION = 1
 # `Map`, its lookup result `MapValue`, and the names `ArrayMap`,
 # `PercpuArrayMap`, `HashMap`, `LruHashMap`, and `PercpuHashMap`.
 # No earlier name or signature changed.
-# Minor 10 adds `atomic_add` and `MapValue.add` to the maps module
-# and lets source-declared maps have struct keys and values, for
+# Minor 10 adds `atomic_add`, `FixedArray` and `MapValue.add` to the
+# maps module and lets source-declared maps have struct keys and values, for
 # which `Map` and its names accept more types than before. No
 # earlier name changed, and every earlier use compiles as before.
 SDK_SURFACE_MINOR = 10
