@@ -242,6 +242,7 @@ from .inspect import (
 )
 from .manifest import (
     ManifestError,
+    fixed_map_problem,
     parse_manifest,
 )
 from .models import (
@@ -261,6 +262,14 @@ from .safeio import (
     read_capped,
 )
 from .sdk import SDK_VERSION
+from .source_maps import (
+    declared_maps,
+    has_source_maps,
+    manifest_problem,
+    object_problem,
+    sources_declare_maps,
+    unused_map_problem,
+)
 from .toolchain import (
     ToolInfo,
     admit_tools,
@@ -408,8 +417,9 @@ REGISTRY_PROGRAM_SECTIONS = frozenset(
 # Transform names attested in build evidence, in pipeline order. The
 # adapter entry names the route that produced the IR, so evidence
 # always records which transform ran: ``ir-adapter(parsed)``,
-# ``ir-adapter(lane-a)`` or ``ir-adapter(native)``.
-ADAPTER_ROUTES = ("parsed", "lane-a", "native")
+# ``ir-adapter(lane-a)``, ``ir-adapter(general)`` (programs with
+# source-declared maps) or ``ir-adapter(native)``.
+ADAPTER_ROUTES = ("parsed", "lane-a", "general", "native")
 
 
 def _transforms_for_routes(routes):
@@ -439,6 +449,9 @@ ADAPTER_SIBLING_FILES = (
     "admission.json",
     "target_proof_table.json",
 )
+
+# How the LLVM BPF backend reports a frame past 512 bytes.
+BACKEND_STACK_MARKER = "BPF stack limit"
 
 # MIR fixed-frame assertion for map-mode objects: no fixed frame
 # objects after prologue/epilogue lowering. Managed stack slots
@@ -1627,53 +1640,69 @@ def reconcile_manifest(manifest) -> Diagnostic | None:
     parse: every route emits a subset of the parsed map
     vocabulary, while entry roots differ per route (the native
     route accepts any entry symbol).
+
+    Programs whose source declares its own maps may use any entry
+    name with any pair of the profile. The source text is only a
+    hint for that; ``_build_stages`` applies these rules again when
+    the frontend's output has no such map.
     """
     for index, program in enumerate(manifest.programs):
-        if program.entry not in SUPPORTED_ENTRY_ROOTS:
-            return Diagnostic(
-                code="MBPF213",
-                stage=STAGE_BUILD_SETUP,
-                severity=SEVERITY_ERROR,
-                explanation=(
-                    "program entry %r is not a supported export root "
-                    "(supported: %s)"
-                    % (
-                        program.entry,
-                        ", ".join(SUPPORTED_ENTRY_ROOTS),
-                    )
-                ),
-                location="%s: programs[%d].entry"
-                % (manifest.manifest_path, index),
-                remedy="declare entry %r; wider roots need a reviewed "
-                "route" % (SUPPORTED_ENTRY_ROOTS[0],),
-            )
-        want_pair = ENTRY_PROGRAM_SECTIONS[program.entry]
-        got_pair = (program.program_type, program.section)
-        if got_pair != want_pair:
-            return Diagnostic(
-                code="MBPF217",
-                stage=STAGE_BUILD_SETUP,
-                severity=SEVERITY_ERROR,
-                explanation=(
-                    "program entry %r pins program_type %r with "
-                    "section %r, but the manifest declares "
-                    "program_type %r with section %r"
-                    % (
-                        program.entry,
-                        want_pair[0],
-                        want_pair[1],
-                        got_pair[0],
-                        got_pair[1],
-                    )
-                ),
-                location="%s: programs[%d]" % (
-                    manifest.manifest_path, index,
-                ),
-                remedy="declare program_type %r with section %r for "
-                "entry %r" % (
-                    want_pair[0], want_pair[1], program.entry,
-                ),
-            )
+        problem = _fixed_program_problem(manifest, index)
+        if problem is not None and not sources_declare_maps(
+            manifest.manifest_path, [program.source]
+        ):
+            return problem
+    return None
+
+
+def _fixed_program_problem(manifest, index: int) -> Diagnostic | None:
+    """Apply the 1.0.x entry rules to one manifest program."""
+    program = manifest.programs[index]
+    if program.entry not in SUPPORTED_ENTRY_ROOTS:
+        return Diagnostic(
+            code="MBPF213",
+            stage=STAGE_BUILD_SETUP,
+            severity=SEVERITY_ERROR,
+            explanation=(
+                "program entry %r is not a supported export root "
+                "(supported: %s)"
+                % (
+                    program.entry,
+                    ", ".join(SUPPORTED_ENTRY_ROOTS),
+                )
+            ),
+            location="%s: programs[%d].entry"
+            % (manifest.manifest_path, index),
+            remedy="declare entry %r; wider roots need a reviewed "
+            "route" % (SUPPORTED_ENTRY_ROOTS[0],),
+        )
+    want_pair = ENTRY_PROGRAM_SECTIONS[program.entry]
+    got_pair = (program.program_type, program.section)
+    if got_pair != want_pair:
+        return Diagnostic(
+            code="MBPF217",
+            stage=STAGE_BUILD_SETUP,
+            severity=SEVERITY_ERROR,
+            explanation=(
+                "program entry %r pins program_type %r with "
+                "section %r, but the manifest declares "
+                "program_type %r with section %r"
+                % (
+                    program.entry,
+                    want_pair[0],
+                    want_pair[1],
+                    got_pair[0],
+                    got_pair[1],
+                )
+            ),
+            location="%s: programs[%d]" % (
+                manifest.manifest_path, index,
+            ),
+            remedy="declare program_type %r with section %r for "
+            "entry %r" % (
+                want_pair[0], want_pair[1], program.entry,
+            ),
+        )
     return None
 
 
@@ -2220,14 +2249,34 @@ def _is_code_line(text: str) -> bool:
     return bool(stripped) and _META_LINE_RE.match(stripped) is None
 
 
+_PHI_RE = re.compile(r"^(\s*%\S+ = phi [^\[]*)(\[.*\])$")
+
+
+def _same_phi(raw: str, other: str) -> bool:
+    """Whether two lines hold the same ``phi``.
+
+    The frontend may list the incoming edges of a ``phi`` in another
+    order under ``-g1``; the order carries no meaning.
+    """
+    ours, theirs = _PHI_RE.match(raw), _PHI_RE.match(other)
+    return (
+        ours is not None and theirs is not None
+        and ours[1] == theirs[1]
+        and sorted(re.findall(r"\[[^\]]*\]", ours[2]))
+        == sorted(re.findall(r"\[[^\]]*\]", theirs[2]))
+    )
+
+
 def _debug_aligns(
-    raw_lines: list[str], g1_lines: list[str]
+    raw_lines: list[str], g1_lines: list[str],
+    any_phi_order: bool = False,
 ) -> bool:
     """Check the line-table re-emit against the audited IR.
 
     Every code line must equal the re-emitted line at the same
-    number once ``!dbg`` attachments are stripped; blank and
-    metadata lines may differ freely position for position (the
+    number once ``!dbg`` attachments are stripped
+    (``any_phi_order`` ignores the order of ``phi`` edges, for
+    programs with source-declared maps); blank and metadata lines may differ freely position for position (the
     metadata layout shifts under ``-g1``), and extra re-emitted
     lines must all be blank or metadata. Only then does an audit
     "line N" name the same instruction in both files, which is
@@ -2240,7 +2289,9 @@ def _debug_aligns(
             continue
         other = _DBG_STRIP_RE.sub("", g1_lines[index])
         if _is_code_line(raw) or _is_code_line(other):
-            if other != raw:
+            if raw != other and not (
+                any_phi_order and _same_phi(raw, other)
+            ):
                 return False
     for extra in g1_lines[len(raw_lines):]:
         if _is_code_line(extra):
@@ -2430,6 +2481,7 @@ def _enrich_audit_diagnostics(
     spawn_env: dict[str, str] | None = None,
     spawn_unset: tuple[str, ...] | None = None,
     snapshot: BuildSnapshot | None = None,
+    any_phi_order: bool = False,
 ) -> None:
     """Rewrite audit locations to source file:line excerpts.
 
@@ -2507,7 +2559,7 @@ def _enrich_audit_diagnostics(
             return
     else:
         g1_lines = _debug_lines
-    if not _debug_aligns(raw_lines, g1_lines):
+    if not _debug_aligns(raw_lines, g1_lines, any_phi_order):
         return
     nodes = _parse_debug_nodes(g1_lines)
     define_line = _find_entry_define_line(g1_lines, entry)
@@ -2711,10 +2763,11 @@ def _build_stages(
 
     staged: list[tuple[str, str]] = []
     routes: list[str] = []
+    used_maps: set[str] = set()
     multi = len(manifest.programs) > 1
-    for program, source_abs in zip(
+    for index, (program, source_abs) in enumerate(zip(
         manifest.programs, snapshot.program_paths()
-    ):
+    )):
         entry = program.entry
         raw_path = os.path.join(workdir, "%s.raw.ll" % entry)
         adapter_dir = os.path.join(workdir, "%s.adapter" % entry)
@@ -2767,6 +2820,18 @@ def _build_stages(
                 diagnostics, commands, provenance, work_dir=kept
             )
 
+        source_ir = None
+        if seal.native_bundle is None:
+            source_ir, problem = _frontend_rules_outcome(
+                manifest, index, raw_path
+            )
+            if problem is not None:
+                diagnostics.append(problem)
+                kept = _finish_workdir(request, workdir)
+                return _fail_result(
+                    diagnostics, commands, provenance, work_dir=kept
+                )
+
         native_input = None
         if seal.native_bundle is not None:
             try:
@@ -2797,26 +2862,30 @@ def _build_stages(
             native_bundle=seal.native_bundle,
             native_input=native_input,
         )
+        def name_source_lines() -> None:
+            _enrich_audit_diagnostics(
+                diagnostics,
+                raw_path=raw_path,
+                source_abs=source_abs,
+                tool_paths=tool_paths,
+                workdir=workdir,
+                entry=entry,
+                sdk_needed=seal.sdk_needed,
+                sdk_dir=search_path or "",
+                timeout_s=request.timeout_s,
+                commands=commands,
+                tool_executions=tool_executions,
+                display_map=snapshot.display_replacements(),
+                sdk_display=snapshot.sdk_dir,
+                spawn_env=spawn_extra,
+                spawn_unset=spawn_unset,
+                snapshot=snapshot,
+                any_phi_order=has_source_maps(source_ir),
+            )
+
         if adapted is None:
             if seal.native_bundle is None:
-                _enrich_audit_diagnostics(
-                    diagnostics,
-                    raw_path=raw_path,
-                    source_abs=source_abs,
-                    tool_paths=tool_paths,
-                    workdir=workdir,
-                    entry=entry,
-                    sdk_needed=seal.sdk_needed,
-                    sdk_dir=search_path or "",
-                    timeout_s=request.timeout_s,
-                    commands=commands,
-                    tool_executions=tool_executions,
-                    display_map=snapshot.display_replacements(),
-                    sdk_display=snapshot.sdk_dir,
-                    spawn_env=spawn_extra,
-                    spawn_unset=spawn_unset,
-                    snapshot=snapshot,
-                )
+                name_source_lines()
             kept = _finish_workdir(request, workdir)
             return _fail_result(
                 diagnostics, commands, provenance, work_dir=kept
@@ -2872,13 +2941,25 @@ def _build_stages(
             record, staged_obj, "backend", STDERR_ERROR_MARKER, stderr,
             saw_marker,
         )
+        if (
+            failure is not None and adapter_route == "general"
+            and BACKEND_STACK_MARKER in stderr
+        ):
+            diagnostics.append(_frame_limit_failure(program))
+            name_source_lines()
+            kept = _finish_workdir(request, workdir)
+            return _fail_result(
+                diagnostics, commands, provenance, work_dir=kept
+            )
         if failure is not None:
             diagnostics.append(_display_failure(failure, snapshot))
             kept = _finish_workdir(request, workdir)
             return _fail_result(
                 diagnostics, commands, provenance, work_dir=kept
             )
-        gate = _spill_gate_outcome(
+        # Every stack slot of a general program is one LLVM placed, so
+        # there are no fixed slots a spill could overlap.
+        gate = None if adapter_route == "general" else _spill_gate_outcome(
             tool_executions["llc"], adapted_path, staged_obj,
             request.timeout_s, workdir, entry, commands,
             spawn_env=spawn_extra,
@@ -2903,11 +2984,96 @@ def _build_stages(
             return _fail_result(
                 diagnostics, commands, provenance, work_dir=kept
             )
+        if adapter_route == "general":
+            problem = _source_map_outcome(
+                manifest, program, staged_obj, source_ir
+            )
+            if problem is not None:
+                diagnostics.append(problem)
+                kept = _finish_workdir(request, workdir)
+                return _fail_result(
+                    diagnostics, commands, provenance, work_dir=kept
+                )
+            used_maps.update(declared_maps(source_ir))
         staged.append((staged_obj, final_name))
+
+    # A program with the fixed 1.0.x maps uses every listed map: its own
+    # gate has checked that.
+    if set(routes) == {"general"}:
+        problem = unused_map_problem(manifest, used_maps)
+        if problem is not None:
+            diagnostics.append(problem)
+            kept = _finish_workdir(request, workdir)
+            return _fail_result(
+                diagnostics, commands, provenance, work_dir=kept
+            )
 
     return _publish_generation(
         request, manifest, seal, workdir, staged, provenance,
         diagnostics, commands, tuple(routes),
+    )
+
+
+def _frontend_rules_outcome(
+    manifest, index: int, raw_path: str
+) -> tuple[str | None, Diagnostic | None]:
+    """Settle which manifest rules bind one compiled program.
+
+    Returns the frontend's output and the refusal, if any. Before the
+    frontend ran, the source text was only a hint that the program
+    declares its own maps; its output is certain.
+    """
+    try:
+        text = read_capped(
+            raw_path, limit=IR_LIMIT, kind="frontend IR"
+        ).decode("utf-8")
+    except (OSError, ValueError) as exc:
+        return None, _step_failure(
+            STAGE_BUILD_FRONTEND,
+            "cannot read the frontend's output: %s" % exc,
+            raw_path,
+            "retry the build",
+        )
+    if has_source_maps(text):
+        return text, None
+    return text, (
+        fixed_map_problem(manifest) or _fixed_program_problem(manifest, index)
+    )
+
+
+def _frame_limit_failure(program) -> Diagnostic:
+    """The stack overflow only the backend sees: after spilling."""
+    return Diagnostic(
+        code="MBPF310",
+        stage=STAGE_BUILD_BACKEND,
+        severity=SEVERITY_ERROR,
+        explanation=(
+            "program %r needs more than the 512 bytes of stack BPF has"
+            % (program.entry,)
+        ),
+        location=None,
+        remedy="keep large data in a map, for example a per-CPU array "
+        "with one entry, and keep fewer values in use at once",
+    )
+
+
+def _source_map_outcome(
+    manifest, program, staged_obj: str, source_ir: str
+) -> Diagnostic | None:
+    """Check a general object against the source and the manifest."""
+    if _find_entry_define_line(source_ir.splitlines(), program.entry) is None:
+        return Diagnostic(
+            code="MBPF302",
+            stage=STAGE_BUILD_BACKEND,
+            severity=SEVERITY_ERROR,
+            explanation="source %r does not export the entry %r"
+            % (program.source, program.entry),
+            location="%s: programs" % manifest.manifest_path,
+            remedy="make programs.source and programs.entry agree",
+        )
+    declared = declared_maps(source_ir)
+    return manifest_problem(manifest, declared) or object_problem(
+        staged_obj, declared
     )
 
 
@@ -4387,6 +4553,8 @@ def _verify_gate_outcome(manifest, program, staged_obj: str,
         )
         if section_outcome:
             return section_outcome
+        if adapter_route == "general":
+            return []  # _source_map_outcome checks these maps
         return _map_set_outcome(
             manifest, staged_obj, adapted_path, adapter_route
         )
@@ -5047,8 +5215,8 @@ def _interpret_response(
     any contradiction fails with ``MBPF212``. A successful output
     must name an existing file inside this invocation's adapter
     directory, so a stale or foreign path can never be trusted,
-    and must name its route (``parsed`` or ``lane-a``; the native
-    protocol labels itself ``native``).
+    and must name its route (``parsed``, ``lane-a`` or ``general``;
+    the native protocol labels itself ``native``).
     """
     if native:
         try:
@@ -5225,7 +5393,7 @@ def _interpret_response(
         route = "native"
     else:
         route = outputs.get("route")
-        if route not in ("parsed", "lane-a"):
+        if route not in ("parsed", "lane-a", "general"):
             diagnostics.append(
                 Diagnostic(
                     code="MBPF212",

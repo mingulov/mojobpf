@@ -104,7 +104,9 @@ transforms = ["mojo-frontend", "ir-adapter(parsed)", "llc-backend"]
 ```
 
 The adapter entry names the route that produced the IR:
-`ir-adapter(parsed)`, `ir-adapter(lane-a)`, or `ir-adapter(native)`.
+`ir-adapter(parsed)`, `ir-adapter(lane-a)`, `ir-adapter(general)`
+(programs that declare their maps in the source), or
+`ir-adapter(native)`.
 A multi-program build that mixes routes lists one entry per route
 taken, in sorted order.
 

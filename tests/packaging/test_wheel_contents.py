@@ -81,6 +81,7 @@ PINNED_PAYLOAD = (
     "mojobpf/safeio.py",
     "mojobpf/sdk.py",
     "mojobpf/sealed_fs.py",
+    "mojobpf/source_maps.py",
     "mojobpf/target_controller.py",
     "mojobpf/toolchain.py",
     "mojobpf/validation/__init__.py",

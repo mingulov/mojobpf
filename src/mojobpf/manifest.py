@@ -54,6 +54,7 @@ from .diagnostics import (
 )
 from .models import is_int
 from .safeio import MANIFEST_LIMIT, read_capped
+from .source_maps import manifest_map_problem, sources_declare_maps
 
 MANIFEST_SCHEMA_VERSION = 1
 
@@ -204,6 +205,10 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
     * ``MBPF211``: manifest requests a capability outside the profile.
     * ``MBPF214``: map name no build route emits.
     * ``MBPF215``: map count/shape outside the state-plus-ringbuf form.
+
+    ``MBPF214``, ``MBPF215`` and the profile's map vocabulary bind
+    programs with the fixed 1.0.x maps. Projects whose source declares
+    its own maps may list any of them, or none.
 
     Entry roots (``MBPF213``) and root/pair pins (``MBPF217``) are
     route-dependent and stay at ``build.setup``.
@@ -432,6 +437,13 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
             "wider builds need a reviewed route",
         )
 
+    # The rules for the fixed 1.0.x maps do not apply to maps declared
+    # in the source. The question is only asked when a rule fails.
+    def declared_in_source() -> bool:
+        return sources_declare_maps(
+            where, [program.source for program in programs]
+        )
+
     maps: list[MapEntry] = []
     seen_maps: set[str] = set()
     for index, item in enumerate(maps_raw):
@@ -472,36 +484,27 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
                 "give each [[maps]] entry a unique name",
             )
         seen_maps.add(name)
-        problem = _map_problem(
-            profile, map_type, key_type, value_type, max_entries
+        entry = MapEntry(
+            name=name,
+            map_type=map_type,
+            key_type=key_type,
+            value_type=value_type,
+            max_entries=max_entries,
         )
-        if problem is not None:
-            raise _fail(
-                "MBPF205",
-                problem,
-                "%s: %s" % (where, slot),
-                "use map_type in {%s}, key_type in {%s}, value_type in "
-                "{%s} and max_entries in {%s} (ringbuf maps use "
-                "key_type/value_type none and max_entries in {%s})"
-                % (
-                    ", ".join(profile.allowed_map_types),
-                    ", ".join(profile.allowed_key_types),
-                    ", ".join(profile.allowed_value_types),
-                    ", ".join(str(v) for v in profile.allowed_max_entries),
-                    ", ".join(
-                        str(v) for v in profile.allowed_ringbuf_sizes
-                    ),
-                ),
-            )
-        maps.append(
-            MapEntry(
-                name=name,
-                map_type=map_type,
-                key_type=key_type,
-                value_type=value_type,
-                max_entries=max_entries,
-            )
-        )
+        refusal = _map_refusal(profile, entry, where, slot)
+        if refusal is not None:
+            if not declared_in_source():
+                raise refusal
+            problem = manifest_map_problem(entry)
+            if problem is not None:
+                raise _fail(
+                    "MBPF205",
+                    problem,
+                    "%s: %s" % (where, slot),
+                    "state the facts the source declares, or remove the "
+                    "[[maps]] entry: maps declared in the source need none",
+                )
+        maps.append(entry)
 
     base = manifest_path.parent.resolve()
     for program in programs:
@@ -556,39 +559,9 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
                 "create the source file or fix the source path",
             )
 
-    if len(maps) > 2:
-        raise _fail(
-            "MBPF215",
-            "manifest declares %d maps; this route supports at most "
-            "a state map plus its ring-buffer companion" % len(maps),
-            "%s: maps" % where,
-            "declare at most one map, or the event pair of a state "
-            "map plus its ring-buffer companion; wider shapes need "
-            "a reviewed route",
-        )
-    if len(maps) == 2 and (
-        sum(entry.map_type == "ringbuf" for entry in maps) != 1
-    ):
-        raise _fail(
-            "MBPF215",
-            "manifest declares 2 maps; the pair must be one state "
-            "map plus its ring-buffer companion (map_type ringbuf)",
-            "%s: maps" % where,
-            "declare at most one map, or the event pair of a state "
-            "map plus its ring-buffer companion; wider shapes need "
-            "a reviewed route",
-        )
-    for index, entry in enumerate(maps):
-        if entry.name not in SUPPORTED_MAP_NAMES:
-            raise _fail(
-                "MBPF214",
-                "map name %r is not a supported map declaration "
-                "(supported: %s)"
-                % (entry.name, ", ".join(SUPPORTED_MAP_NAMES)),
-                "%s: maps[%d].name" % (where, index),
-                "declare map %r; wider shapes need a reviewed route"
-                % (SUPPORTED_MAP_NAMES[0],),
-            )
+    refusal = _map_set_refusal(maps, where)
+    if refusal is not None and not declared_in_source():
+        raise refusal
 
     return ProjectManifest(
         schema_version=MANIFEST_SCHEMA_VERSION,
@@ -603,6 +576,91 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
         maps=tuple(maps),
         manifest_path=where,
     )
+
+
+def _map_refusal(
+    profile: TargetProfile, entry: MapEntry, where: str, slot: str
+) -> ManifestError | None:
+    """Apply the profile's map vocabulary to one 1.0.x map."""
+    problem = _map_problem(
+        profile, entry.map_type, entry.key_type, entry.value_type,
+        entry.max_entries,
+    )
+    if problem is None:
+        return None
+    return _fail(
+        "MBPF205",
+        problem,
+        "%s: %s" % (where, slot),
+        "use map_type in {%s}, key_type in {%s}, value_type in "
+        "{%s} and max_entries in {%s} (ringbuf maps use "
+        "key_type/value_type none and max_entries in {%s})"
+        % (
+            ", ".join(profile.allowed_map_types),
+            ", ".join(profile.allowed_key_types),
+            ", ".join(profile.allowed_value_types),
+            ", ".join(str(v) for v in profile.allowed_max_entries),
+            ", ".join(str(v) for v in profile.allowed_ringbuf_sizes),
+        ),
+    )
+
+
+def _map_set_refusal(
+    maps: list[MapEntry] | tuple[MapEntry, ...], where: str
+) -> ManifestError | None:
+    """Apply the fixed names and count of the 1.0.x maps."""
+    if len(maps) > 2:
+        return _fail(
+            "MBPF215",
+            "manifest declares %d maps; this route supports at most "
+            "a state map plus its ring-buffer companion" % len(maps),
+            "%s: maps" % where,
+            "declare at most one map, or the event pair of a state "
+            "map plus its ring-buffer companion; wider shapes need "
+            "a reviewed route",
+        )
+    if len(maps) == 2 and (
+        sum(entry.map_type == "ringbuf" for entry in maps) != 1
+    ):
+        return _fail(
+            "MBPF215",
+            "manifest declares 2 maps; the pair must be one state "
+            "map plus its ring-buffer companion (map_type ringbuf)",
+            "%s: maps" % where,
+            "declare at most one map, or the event pair of a state "
+            "map plus its ring-buffer companion; wider shapes need "
+            "a reviewed route",
+        )
+    for index, entry in enumerate(maps):
+        if entry.name not in SUPPORTED_MAP_NAMES:
+            return _fail(
+                "MBPF214",
+                "map name %r is not a supported map declaration "
+                "(supported: %s)"
+                % (entry.name, ", ".join(SUPPORTED_MAP_NAMES)),
+                "%s: maps[%d].name" % (where, index),
+                "declare map %r; wider shapes need a reviewed route"
+                % (SUPPORTED_MAP_NAMES[0],),
+            )
+    return None
+
+
+def fixed_map_problem(manifest: ProjectManifest) -> Diagnostic | None:
+    """Why the maps of ``manifest`` do not fit a 1.0.x program.
+
+    :func:`parse_manifest` lets wider map entries pass when a source
+    seems to declare its own maps. The driver calls this for each
+    program that turns out not to.
+    """
+    profile = lookup_profile(manifest.target.profile)
+    for index, entry in enumerate(manifest.maps):
+        refusal = _map_refusal(
+            profile, entry, manifest.manifest_path, "maps[%d]" % index
+        )
+        if refusal is not None:
+            return refusal.diagnostic
+    refusal = _map_set_refusal(manifest.maps, manifest.manifest_path)
+    return None if refusal is None else refusal.diagnostic
 
 
 def _require_table(data: dict, where: str, key: str) -> dict:
