@@ -608,27 +608,20 @@ def _map_set_refusal(
     maps: list[MapEntry] | tuple[MapEntry, ...], where: str
 ) -> ManifestError | None:
     """Apply the fixed names and count of the 1.0.x maps."""
-    if len(maps) > 2:
+    rings = sum(entry.map_type == "ringbuf" for entry in maps)
+    if len(maps) > 2 or (len(maps) == 2 and rings != 1):
         return _fail(
             "MBPF215",
-            "manifest declares %d maps; this route supports at most "
-            "a state map plus its ring-buffer companion" % len(maps),
+            "the manifest lists %d maps (%s); without map declarations in "
+            "the Mojo source it can list one map, or one map and one with "
+            "map_type ringbuf"
+            % (len(maps), ", ".join(repr(entry.name) for entry in maps)),
             "%s: maps" % where,
-            "declare at most one map, or the event pair of a state "
-            "map plus its ring-buffer companion; wider shapes need "
-            "a reviewed route",
-        )
-    if len(maps) == 2 and (
-        sum(entry.map_type == "ringbuf" for entry in maps) != 1
-    ):
-        return _fail(
-            "MBPF215",
-            "manifest declares 2 maps; the pair must be one state "
-            "map plus its ring-buffer companion (map_type ringbuf)",
-            "%s: maps" % where,
-            "declare at most one map, or the event pair of a state "
-            "map plus its ring-buffer companion; wider shapes need "
-            "a reviewed route",
+            "declare the maps in the Mojo source, such as "
+            '`comptime hits = ArrayMap["hits", UInt64, 256]`, and leave '
+            "them out of the manifest: delete these [[maps]] tables. For a "
+            "source that uses MapHandle or a similar handle, keep only the "
+            "table of the map that it uses",
         )
     for index, entry in enumerate(maps):
         if entry.name not in SUPPORTED_MAP_NAMES:
