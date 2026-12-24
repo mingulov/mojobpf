@@ -19,10 +19,12 @@ import sys
 
 import pytest
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(__file__), "..", "..", "src")
-)
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+sys.path[:0] = [
+    os.path.join(ROOT, "src"), os.path.join(ROOT, "tests", "harness")
+]
 
+import corpus  # noqa: E402
 from mojobpf import refusal  # noqa: E402
 
 STATISTICS = (
@@ -205,6 +207,22 @@ def test_every_row_of_the_table_is_reached():
         for case in KNOWN
     }
     assert used == {row.meaning for row in refusal.REASONS}
+
+
+@pytest.mark.parametrize("name", sorted(corpus.REFUSED))
+def test_every_refused_program_of_the_corpus_is_explained(name):
+    log = "1: (95) exit\nR1 %s\n" % corpus.REFUSED[name]
+    assert refusal.read_refusal(wrapped(log), b"")["meaning"], log
+
+
+def test_the_example_in_the_documentation_is_the_output():
+    found = refusal.read_refusal(wrapped(NULL_7_4, "refused_null_check"), b"")
+    with open(
+        os.path.join(ROOT, "docs", "diagnostics.md"), encoding="utf-8"
+    ) as handle:
+        assert "```text\n%s\n```\n" % (
+            "\n".join(refusal.refusal_lines(found))
+        ) in handle.read()
 
 
 def test_unknown_words_are_shown_and_not_explained():
