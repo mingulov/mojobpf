@@ -3055,7 +3055,7 @@ def build_parser():
         "--gating",
         action="store_true",
         help="select the gating suites (with --merge: require every "
-        "merged lane to cover exactly them)",
+        "merged lane to cover exactly those it does not exclude)",
     )
     parser.add_argument(
         "--shard",
