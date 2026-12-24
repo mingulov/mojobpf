@@ -85,7 +85,8 @@ It takes integers of 32 and 64 bits, also negative amounts for signed ones.
 The kernel has no atomic add for 8 and 16 bits. For those, and for other
 calculations, use a per-CPU map.
 
-If you list a map in the manifest too, its facts must match the source
+If you list a map with integer keys and values in the manifest too, its facts
+must match the source
 (`tests/compile/test_general_programs.py::test_map_table_must_match_the_source`).
 
 ### Struct keys and values
@@ -363,6 +364,16 @@ Examples: [copy](../examples/tracepoint_events/README.md) and
 `bpf_skb_store_bytes(ctx, offset, from, length, flags)` copy bytes between a
 socket buffer and a local variable, for socket filter and TC programs
 (profile `linux-bpfel-v3-net`). `flags` must be 0. Test the result.
+The variable is an array of `UInt32`, passed like this:
+
+```mojo
+var words = Array[UInt32, 2](fill=0)
+var to = words.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+if bpf_skb_load_bytes(ctx, 12, to, 8) != 0:
+    return 0
+```
+
+`Array` comes from `std.collections`.
 
 The position and the length must stay inside the variable for sure, and the
 length must not be 0. For 64 bytes write `max(min(length, 64), 1)` or
@@ -379,8 +390,19 @@ length must not be 0. For 64 bytes write `max(min(length, 64), 1)` or
   of `task_struct` and one test whether a field exists. They need
   `core = true` and the profile `linux-bpfel-v3-core`. The field is read from
   a copy of a `task_struct` that the program finds in a map, so pass the
-  result of a lookup. Use them as often as you like
-  (`tests/compile/test_general_programs.py::test_relocated_fields_anywhere_in_a_program`).
+  result of a lookup. The value has to be as large as the structure up to that
+  field on every kernel you use; here it has 8 KiB
+  (`tests/compile/test_general_programs.py::test_relocated_field_of_a_map_declared_in_the_source`):
+
+  ```mojo
+  comptime tasks = ArrayMap["tasks", FixedArray[UInt64, 1024], 1]
+  ```
+
+  ```mojo
+  var task = tasks.lookup(0)
+  if task:
+      return Int32(core_read_task_pid(task) & 1)
+  ```
 
 ## The 1.0 interface, still supported
 

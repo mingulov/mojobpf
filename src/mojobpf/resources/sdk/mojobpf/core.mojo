@@ -16,6 +16,8 @@
 
 from std.ffi import external_call
 
+from mojobpf.maps import MapValue
+
 
 @inline(.always)
 def core_read_task_pid(
@@ -27,6 +29,19 @@ def core_read_task_pid(
     `value` is the start of a map value, after the null check of its lookup.
     """
     return external_call["__mojobpf_core_read_task_pid_v1", UInt32](value)
+
+
+@inline(.always)
+def core_read_task_pid[
+    V: TrivialRegisterPassable
+](value: MapValue[V]) -> UInt32:
+    """Read `task_struct.pid` from the result of a lookup.
+
+    For a map declared in the source. Test `value` first.
+    """
+    return core_read_task_pid(
+        MutPointer[V, MutAnyOrigin](to=value[]).unsafe_bitcast[UInt64]()
+    )
 
 
 @inline(.always)

@@ -103,9 +103,10 @@ that opens BPF objects from a Mojo program, through libbpf. See the
 
 First-party material uses **Apache-2.0 WITH LLVM-exception**. See
 [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
-[licensing](docs/licensing.md). Dependencies and your own BPF programs keep
-their own licenses. A license declaration in an ELF file must be true for the
-program; do not change it to get access to a kernel function.
+[licensing](docs/licensing.md). Dependencies keep their own licenses. For now
+the build accepts only programs under that same license (`MBPF704`). A license
+declaration in an ELF file must be true for the program; do not change it to
+get access to a kernel function.
 
 MojoBPF is an independent open-source project and is not affiliated with or
 endorsed by Modular, Inc.

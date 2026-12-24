@@ -206,8 +206,7 @@ and separates the optional guest tests.
 A build lowers the LLVM IR of the Mojo compiler with the `mojobpf-lower`
 binary. It is not shipped in the wheel: build it
 from the `compiler/` sources carried by the checkout or source
-archive, with the pinned LLVM 22.1.8
-(`compiler/CMakeLists.txt` requires exactly that version):
+archive, with LLVM 22.1. The releases are tested with 22.1.8:
 
 ```bash
 cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release
@@ -227,8 +226,7 @@ cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release \
     -DLLVM_DIR="$(llvm-config --cmakedir)" -DBUILD_TESTING=OFF
 ```
 
-The build also produces `mojobpf-audit-driver`, an analysis-only
-helper. For the five CTest suites, use the pinned toolchain and a
+For the three CTest suites, use the pinned toolchain and a
 Python interpreter with `pytest`. The suites also use the matching
 `llvm-as` and `llvm-dis`. Enable testing explicitly:
 CMake remembers `BUILD_TESTING=OFF` from the build-only task, and
@@ -466,8 +464,8 @@ packaging suites prove this from a clean virtual environment
 ## Layout and licenses
 
 The wheel carries the tool modules, the eight Mojo SDK sources,
-the three adapter scripts plus the admission descriptor and target
-proof table, the four contract schemas as installed data files
+the adapter script and its admission descriptor, the four contract
+schemas as installed data files
 (`share/mojobpf/schemas/*.schema.json`), and the license texts;
 its exact contents are pinned
 (`tests/packaging/test_wheel_contents.py`). The first-party

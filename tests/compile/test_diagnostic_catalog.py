@@ -2265,7 +2265,7 @@ def test_build_216_wrong_kind_of_map():
             "'mojobpf_map0' as array; location: <tmp>/proj/case.mojo:9:     "
             "var found = bpf_map_lookup(PercpuHandle.load().addr, key); "
             "remedy: use the handle that fits the manifest: MapHandle, "
-            "PercpuHandle, HashHandle or LruHandle"
+            "PercpuHandle, HashHandle, LruHandle or PercpuHashHandle"
         ), root)
     driver_neighbor_inline(DIAG_COUNTER, "case.mojo", manifest)
 

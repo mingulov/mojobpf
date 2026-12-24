@@ -1775,6 +1775,20 @@ def test_relocated_fields_anywhere_in_a_program(tmp_path, body, count):
         item.explanation for item in report.observations)
 
 
+def test_relocated_field_of_a_map_declared_in_the_source(tmp_path):
+    path = built(tmp_path, program("""
+from mojobpf.maps import FixedArray
+from mojobpf.core import core_read_task_pid
+comptime tasks = ArrayMap["tasks", FixedArray[UInt64, 1024], 1]
+""", """\
+var task = tasks.lookup(0)
+if task:
+    return Int32(core_read_task_pid(task) & 1)
+return 2
+"""), core=True, profile="linux-bpfel-v3-core", runs=False)
+    assert len(read_relocations(path.read_bytes())["relocations"]) == 1
+
+
 def test_mentioned_maps_and_a_free_entry_name(tmp_path):
     # Importing the new names, or mentioning them, declares nothing.
     path = built(

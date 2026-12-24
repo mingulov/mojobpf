@@ -189,6 +189,11 @@ SDK_SIGNATURES = {
             "def core_read_task_pid( "
             "value: MutPointer[UInt64, MutAnyOrigin], ) -> UInt32:"
         ),
+        "core_read_task_pid, second form": (
+            "@inline(.always) "
+            "def core_read_task_pid[ V: TrivialRegisterPassable ]"
+            "(value: MapValue[V]) -> UInt32:"
+        ),
     },
     "events": {
         "BPF_FUNC_get_current_pid_tgid": (
@@ -716,8 +721,11 @@ def parse_sdk_module(path: str) -> ParsedModule:
             signatures[name] = normalized
         elif indent == 0 or struct_name is None:
             struct_name = None
-            names.append(name)
-            signatures[name] = normalized
+            if name in signatures:
+                signatures["%s, second form" % name] = normalized
+            else:
+                names.append(name)
+                signatures[name] = normalized
         else:
             signatures["%s.%s" % (struct_name, name)] = normalized
     module = os.path.basename(path)

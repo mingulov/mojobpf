@@ -45,7 +45,7 @@ statements and loops, and check them against your own kernel.
   A lock file from an earlier release is refused with `MBPF102`; write it
   again with `mojobpf lock --force`.
 * **`mojobpf doctor --strict`** now also fails when `mojobpf-lower` or `opt`
-  is missing or broken, because a build needs both.
+  is missing, broken or from another version, because a build needs both.
 * **Build records** now name `mojobpf-lower` and `opt` too, with version and
   hash. The step between them is `ir-adapter`, without the name of a route.
 
@@ -65,6 +65,7 @@ Python interface use. These names are gone:
 | `sdk.check_mojo_file`, `sdk.check_mojo_imports`, `sdk.ImportViolation` | `mojobpf check --manifest mojobpf.toml --lockfile toolchains.local.lock.json`. It compiles the program and refuses a module or name that the SDK does not have. Without `--lockfile` it does not compile and does not see such an error. No Python function checks a single file or a string. |
 | `mojobpf.validation`, `mojobpf.validation.models`, `mojobpf.validation.aggregate` | No replacement. These are records of the project's own test runner. Keep your own copy if you need them; the current source is in [`ci/validation`](https://github.com/mingulov/mojobpf/tree/main/ci/validation) and may change without notice. |
 | `export_schema_bundle`, `verify_schema_bundle`, and the installed `cost`, `fixture`, `result`, `run-plan`, `size-budget` and `target` `.schema.json` files in `share/mojobpf/schemas/` | No replacement. The `artifact`, `diagnostics`, `evidence` and `manifest` schemas are still installed. |
+| `allowed_map_types`, `allowed_key_types`, `allowed_value_types`, `allowed_max_entries` and `allowed_ringbuf_sizes` of `TargetProfile` | No replacement. Every profile takes every map kind and size. |
 | `mojobpf.target_controller` | `mojobpf verify --kernel` loads one object in a disposable virtual machine and unloads it. |
 
 `import mojobpf.validation` and `import mojobpf.target_controller` now raise
@@ -87,6 +88,7 @@ Programs and manifests written for 1.0 keep building.
 * Ring buffers must be declared in the manifest; such a program cannot also
   declare maps in the source.
 * CO-RE covers one field read and one existence check.
+* The build accepts only programs under `Apache-2.0 WITH LLVM-exception`.
 * Keys and values of a struct type are described by their size only, so
   `bpftool` shows bytes.
 * The build does not check a variable array index; the kernel does, and only

@@ -42,6 +42,10 @@ INTEGER_SIZES = {
     for size in (1, 2, 4, 8)
 }
 
+# Of every type in a [[maps]] entry. bytes4096 is a map value that a program
+# with CO-RE relocations reads.
+_SIZES = {**INTEGER_SIZES, "none": 0, "bytes4096": 4096}
+
 # Any map operation, even one with facts the lowering will refuse. The
 # adapter service selects the general lowering by the same pattern.
 _ANY_OPERATION = re.compile(
@@ -122,13 +126,11 @@ def manifest_maps(manifest, names: Iterable[str]) -> dict[str, SourceMap]:
     ``RingbufHandle`` and the like. A ring buffer has no key or value.
     """
     names = set(names)
-    # bytes4096 is the map value of the program with CO-RE relocations.
-    sizes = {**INTEGER_SIZES, "none": 0, "bytes4096": 4096}
     return {
         entry.name: SourceMap(
             kind=entry.map_type,
-            key_size=sizes.get(entry.key_type, -1),
-            value_size=sizes.get(entry.value_type, -1),
+            key_size=_SIZES.get(entry.key_type, -1),
+            value_size=_SIZES.get(entry.value_type, -1),
             max_entries=entry.max_entries,
         )
         for entry in manifest.maps
@@ -193,7 +195,7 @@ def manifest_problem(
             ("map_type", entry.map_type, item.kind),
             ("key_type size", INTEGER_SIZES.get(entry.key_type),
              item.key_size),
-            ("value_type size", INTEGER_SIZES.get(entry.value_type),
+            ("value_type size", _SIZES.get(entry.value_type),
              item.value_size),
             ("max_entries", entry.max_entries, item.max_entries),
         ):
