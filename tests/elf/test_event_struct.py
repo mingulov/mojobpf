@@ -8,25 +8,21 @@ one tracepoint program: EM_BPF machine type, exactly one executable
 section (``tracepoint/syscalls/sys_enter_getpid``) holding exactly one
 function (``trace_entry``), the exact license bytes, helper calls [1,
 14, 1, 2, 8, 5, 14, 130, 1, 1, 2] in order (the success and failure
-updates share one tail-merged call instruction), the qualified
-add-immediate multiset, eight map relocations (seven against the array
-state map, one against the ring-buffer map), a 48-byte all-zero
-``.maps`` section, and map BTF describing the four-entry array map
-plus the ring-buffer map. The BTF blob is compared byte-for-byte
-against the fixed two-map block and cross-checked against ``bpftool
-btf dump`` plus the public map-spec readers.
+updates share one tail-merged call instruction), seven map relocations
+(six against the array state map, one against the ring-buffer map), a
+48-byte all-zero ``.maps`` section, and map BTF describing the
+four-entry array map plus the ring-buffer map, read with ``bpftool btf
+dump`` and the public map-spec readers.
 
 Also proves the 32-byte record layout five ways: the ABI record row,
 the SDK comptime constants, the independent Python decoder constants,
 the C reference struct (host facts, BPF-target LLVM type, and BTF
 field offsets), the Mojo layout probe (size, alignment, and a
-byte-exact dump), and the encoder's lowered program's stores (seven
-word stores through the eight slot views covering exactly bytes 0
-through 31). The backend must also keep the program frameless (empty
-MIR stack).
+byte-exact dump), and a run of the program, which must write every
+byte of the record.
 
-The TGID and version mutants share the section, calls, immediates,
-maps, and BTF shape with distinct program bytes, so each mutant is
+The TGID and version mutants share the section, calls, maps,
+and BTF shape with distinct program bytes, so each mutant is
 proven shape-clean yet behaviorally distinct.
 
 Requires a working Mojo compiler, LLVM ``llc``, ``clang``, and

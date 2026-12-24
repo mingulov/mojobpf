@@ -11,9 +11,8 @@ current-PID/TID, count lookup, count update), the qualified
 add-immediate multiset [-16, -4, -4, -4, 1], three map relocations
 against the ``.maps`` symbol, a 32-byte all-zero ``.maps`` section,
 and map BTF describing a two-entry array map with u32 keys and u64
-values. The BTF blob is compared byte-for-byte against the fixed
-two-entry block and cross-checked against ``bpftool btf dump`` plus
-the public map-spec readers.
+values. The BTF is read with ``bpftool btf
+dump`` and the public map-spec readers.
 
 Also covers the TGID mutant
 (``examples/tracepoint_counter/counter_tgid_mutated.mojo``): same

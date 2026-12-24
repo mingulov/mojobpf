@@ -9,22 +9,14 @@ program: EM_BPF machine type, exactly one executable section
 function (``trace_entry``), the exact license bytes, helper calls [1,
 14, 1, 2, 8, 5, 14, 131, 132, 1, 1, 2] (submitter) or [1, 14, 1, 2, 8,
 5, 14, 131, 133, 1, 1, 2] (discarder) in order (the released/success
-and failure updates share one tail-merged call instruction), the
-qualified add-immediate multiset (pair slots plus the three pair
-increments, with no scratch-buffer offsets: the record lives in the
-kernel-provided reservation, not on the stack), eight map relocations
-(seven against the array state map, one against the ring-buffer map),
-a 48-byte all-zero ``.maps`` section, and map BTF describing the
-four-entry array map plus the ring-buffer map. The BTF blob is
-compared byte-for-byte against the copy-output emitter's BTF for the
-same ring size (the map contract is unchanged; only the publication
-path differs) and cross-checked against the public map-spec readers.
+and failure updates share one tail-merged call instruction), seven map
+relocations (six against the array state map, one against the
+ring-buffer map), a 48-byte all-zero ``.maps`` section, and map BTF
+describing the four-entry array map plus the ring-buffer map, read
+with the public map-spec readers.
 
-Also proves the reservation encoder covers the 32-byte record: the
-lowered program carries seven word stores through the record
-reinterpretation and its six GEPs covering exactly bytes 0 through 31
-with no gaps and no overlap, all before the single terminus. The
-backend must also keep the program frameless (empty MIR stack).
+Also runs the submitting programs, which must write every byte of the
+32-byte record.
 
 Requires a working Mojo compiler, LLVM ``llc``, and ``bpftool`` on
 PATH. A missing tool is reported as an environment failure; a failing

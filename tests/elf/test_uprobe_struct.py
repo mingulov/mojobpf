@@ -12,9 +12,8 @@ against the ``.maps`` symbol, a 32-byte all-zero ``.maps`` section,
 and map BTF describing a two-entry array map with u32 keys and u64
 values. The first instruction is pinned to the context-word load (``r6
 = *(u64 *)(r1 + 0x70)``): the only context access the uprobe shape
-admits. The BTF blob is compared byte-for-byte against the fixed
-two-entry block and cross-checked against ``bpftool btf dump`` plus
-the public map-spec readers.
+admits. The BTF is read with ``bpftool btf
+dump`` and the public map-spec readers.
 
 Also covers the inverted mutant
 (``examples/uprobe_counter/counter_inverted_mutated.mojo``): same

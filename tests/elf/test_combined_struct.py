@@ -12,13 +12,10 @@ build`` and asserts the combined contract the kernel suite relies on:
   target the single map symbol, and whose BTF describes the two-entry
   array (u32 key, u64 value), cross-checked against unmodified
   ``bpftool``;
-* the backend allocates no stack frame for the lowered program and the
-  ``xdp`` section carries exactly the qualified combined add-immediate
-  multiset;
 * the combined shape lowers only helpers 1 and 2 (delete programs
   lower helper 3 elsewhere) and no unqualified map kind is emitted
   anywhere in the image;
-* the byte-sum mutant's object carries one more constant increment.
+* the byte-sum mutant counts frames where the program counts bytes.
 
 Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool`` on
 PATH. A missing tool is reported as an environment failure; a failing
