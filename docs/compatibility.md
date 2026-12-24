@@ -72,8 +72,7 @@ tested.
 | per-CPU hash | any profile | no |
 | ring buffer | no | any profile, 4096 or 131072 bytes |
 
-Other kinds, such as LPM tries, are not supported. CO-RE programs are
-described in [architecture](architecture.md#programs-with-co-re-relocations).
+Other kinds, such as LPM tries, are not supported.
 
 ## Tools
 

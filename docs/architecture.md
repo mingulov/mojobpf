@@ -26,13 +26,6 @@ checks the finished object and writes a record of the inputs
 ([artifact format](artifact-format.md)). The C++ lowering is a separate
 binary that you build from `compiler/`.
 
-## Programs with CO-RE relocations
-
-A program that uses `mojobpf.core` (`core = true`) does not use the lowering
-below. It takes an older route, a Python script in
-`src/mojobpf/resources/adapter/` that accepts only the program shapes it
-knows (`tests/core/test_core_audit.py`).
-
 ## The lowering
 
 The build hands the frontend's IR to `mojobpf-lower --mode general`
@@ -169,8 +162,12 @@ for handles, in the manifest
 (`tests/compile/test_general_programs.py::test_protocol_counter_with_two_maps_and_no_map_table`,
 `tests/compile/test_general_programs.py::test_map_table_must_match_the_source`).
 Null checks, packet bounds and loop bounds are left to the kernel
-verifier
+verifier. The build only warns about a lookup whose result nothing tests
 (`tests/compile/test_general_programs.py::test_missing_null_check_still_builds`).
+
+The fields that `mojobpf.core` reads become accesses to external globals
+with the names and debug types from which `llc` writes CO-RE relocations
+(`compiler/tests/test_general_lowering.py::test_fields_of_the_kernel_become_relocations`).
 
 Atomic operations are limited to adding to a 32-bit or 64-bit integer in a
 map. Map BTF describes structs only by their size, and a ring buffer can only

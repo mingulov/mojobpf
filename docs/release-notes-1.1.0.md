@@ -17,8 +17,10 @@ statements and loops, and check them against your own kernel.
   `BPF_EXIST`.
 * **Free control flow.** Loops, inlined functions and any number of helper
   calls. The build no longer matches your program against known shapes; the
-  kernel verifier decides whether it is safe. Old map handles are compiled
-  the same way. Programs with CO-RE relocations are the exception.
+  kernel verifier decides whether it is safe. Old map handles and programs
+  with CO-RE relocations are compiled the same way.
+* **A warning for a lookup without a check** (`MBPF340`), with the map and the
+  line, before the kernel refuses the program.
 * **More arithmetic.** Integers of 8 to 64 bits, signed `//`, `%` and `/`,
   and the functions of `std.bit`.
 * **A new first example**,
@@ -85,8 +87,8 @@ Programs and manifests written for 1.0 keep building.
 * CO-RE covers one field read and one existence check.
 * Keys and values of a struct type are described by their size only, so
   `bpftool` shows bytes.
-* The build does not check array indexes or null tests; the kernel does, and
-  only against the whole map value or stack.
+* The build does not check a variable array index; the kernel does, and only
+  against the whole map value or stack.
 * The [supported subset](https://github.com/mingulov/mojobpf/blob/v1.1.0/docs/supported-subset.md)
   and [compatibility](https://github.com/mingulov/mojobpf/blob/v1.1.0/docs/compatibility.md)
   list the rest.

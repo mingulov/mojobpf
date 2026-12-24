@@ -6,10 +6,6 @@ A kernel program is Mojo code without the Mojo runtime. This page says what
 such a program may contain, what is refused, and what only the kernel checks.
 The codes are explained in [diagnostics](diagnostics.md).
 
-These rules are for programs without CO-RE relocations. A program that uses
-`mojobpf.core` must have a fixed shape; see
-[architecture](architecture.md#programs-with-co-re-relocations).
-
 ## The program
 
 * The source file has an `SPDX-License-Identifier` line (`MBPF707`).
@@ -65,7 +61,8 @@ Code that the Mojo compiler itself refuses gives `MBPF106` with its message.
 A program that builds can still be refused when it is loaded. The kernel
 verifier checks
 
-* that a lookup result is tested before use
+* that a lookup result is tested before use. If nothing in the program tests
+  it, the build warns with `MBPF340`
   (`tests/compile/test_general_programs.py::test_missing_null_check_still_builds`),
 * that every packet read has a length check in front,
 * that every variable index stays inside the map value or the stack,
