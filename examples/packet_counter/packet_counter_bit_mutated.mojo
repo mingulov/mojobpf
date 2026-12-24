@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Mutation of the packet counter: the bit test is inverted (drops
-# when bit 0 of byte 14 is clear). Counting is unchanged. Exists
-# for behavior-change proofs: the corpus expectations flip on every
-# frame of at least 15 bytes.
+# packet_counter.mojo with `== 0` for `== 1`: drops when the bit is clear.
+# The counting is the same.
 
 from mojobpf.helpers import bpf_map_lookup, bpf_map_update
 from mojobpf.maps import BPF_ANY, MapHandle, key_slot, key_slot1, value_slot

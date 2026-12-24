@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Mutated XDP counter: returns XDP_DROP (1) instead of XDP_PASS (2).
-#
-# This file is identical to counter.mojo except that both action
-# returns spell 1 instead of 2. The map update is unchanged, so the
-# mutant still counts exactly; only the reported action differs. It
-# exists so behavior tests can prove that the suites detect an
-# action mutation: the pass expectations fail against the rebuilt
-# mutant and pass again once the mutation is reverted.
+# counter.mojo, but it returns XDP_DROP (1). The counting is the same.
 
 from mojobpf.helpers import bpf_map_lookup, bpf_map_update
 from mojobpf.maps import BPF_ANY, MapHandle, key_slot, value_slot

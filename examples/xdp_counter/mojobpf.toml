@@ -19,9 +19,7 @@ entry = "xdp_entry"
 program_type = "xdp"
 section = "xdp"
 
-# The counter shape: entry 0 holds the invocation count as a u64.
-# Userspace initializes it before the first run; the kernel
-# program only ever increments it on a lookup hit.
+# Entry 0 counts packets.
 [[maps]]
 name = "mojobpf_map0"
 map_type = "array"

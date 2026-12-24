@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Mismatch-counting uprobe mutant (shape-clean, behaviorally distinct).
-#
-# Same admitted shape as counter.mojo (one expected-argument read
-# through key 0, one pinned register read, one read-modify-write
-# pair through key 1), but the comparison is inverted: this
-# program counts probed calls whose first argument DIFFERS from
-# the expected value instead of the calls that match it. The
-# kernel suite uses the mutant to prove it reads live kernel
-# state (the mutant observes the mismatch phase the base object
-# ignores, and the reloaded base object still observes exactly
-# its own expectation).
+# counter.mojo, but it counts the calls whose first argument differs from
+# the value.
 
 from mojobpf.helpers import bpf_map_lookup, bpf_map_update
 from mojobpf.maps import BPF_ANY, MapHandle, key_slot, key_slot1, value_slot

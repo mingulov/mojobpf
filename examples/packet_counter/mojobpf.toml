@@ -19,9 +19,7 @@ entry = "xdp_entry"
 program_type = "xdp"
 section = "xdp"
 
-# The counter shape: the frame count goes to entry 0 and the frame
-# length to entry 1 of the two-entry array map. Userspace reads
-# both after the run; the kernel program only ever updates them.
+# Entry 0 counts packets, entry 1 their bytes.
 [[maps]]
 name = "mojobpf_map0"
 map_type = "array"

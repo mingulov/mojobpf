@@ -1,27 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# XDP hash-map counter written in Mojo.
+# Count packets in a hash map declared in the manifest, and pass them all.
 #
-# Behavior: add one to the value stored under key 0 of the
-# single-entry hash map on every invocation and return XDP_PASS
-# (2). On a lookup miss (key 0 absent), return XDP_PASS without
-# touching the map: hash entries exist only after an update
-# creates them, so a fresh map stays empty until userspace
-# initializes key 0. With the value initialized to N by
-# userspace, K sequential invocations observe exactly N + K.
-#
-# This program counts invocations unconditionally: its action is a
-# constant PASS and it never inspects packet bytes. It stays as
-# subset documentation for the single-entry hash shape (one
-# address reinterpretation, one read-modify-write pair, one hash
-# tag per map load, no cross-call packet values). The context
-# pointer is accepted (the kernel passes it) but unused by this
-# counter.
-#
-# Pointer discipline mirrors the canonical round trip: the lookup
-# result is an unchecked integer (0 means null). The null check
-# below dominates the only dereference. Each helper call takes
-# freshly loaded inputs: no value is kept live across a helper call,
-# because a call clobbers the argument registers.
+# Adds one to the value under key 0 and returns XDP_PASS (2). A hash map
+# starts empty, so user space creates key 0; until then nothing is counted.
+# Shows the 1.0 map handles: test the result of a lookup before use.
 
 from mojobpf.helpers import bpf_map_lookup, bpf_map_update
 from mojobpf.maps import BPF_ANY, HashHandle, key_slot, value_slot

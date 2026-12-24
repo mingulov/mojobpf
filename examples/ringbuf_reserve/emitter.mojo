@@ -1,43 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Ring-reservation event emitter example, written in Mojo.
+# Send one event through a ring buffer for each getpid call of one thread,
+# writing it straight into the ring.
 #
-# Publishes one 32-byte tracepoint event record per monitored
-# `getpid` system call through an explicit ring-buffer
-# reservation: on every syscalls:sys_enter_getpid event the
-# program compares the current thread's TID against the filter
-# in entry 0 of the four-entry array map, takes the next
-# per-run sequence number from entry 1, reads the CPU number
-# and the monotonic clock plus the PID/TID identity word,
-# reserves a 32-byte record with the ring-buffer reserve helper
-# (131), stamps the record (version, size, TGID, TID, CPU,
-# sequence, monotonic time) directly into the reservation with
-# one word store per field, and publishes exactly that record
-# with the ring-buffer submit helper (132). A null reservation
-# (ring full) advances the failed count in entry 3 and
-# publishes nothing; a submitted reservation advances the
-# successful count in entry 2. Userspace initializes the four
-# entries before attaching (filter TID, then zeros) and drains
-# the ring afterwards; received == successful with contiguous
-# sequences reconciles the run.
-#
-# Each reservation program commits to exactly one terminus;
-# the terminus is fixed per program, never chosen per event,
-# and a program containing both termini is refused (MBPF307).
-# Prefer this explicit submit path over copy-output when the
-# fill logic needs the record address; prefer copy-output when
-# every event publishes unconditionally from a fixed scratch
-# buffer. The discard terminus (helper 133) releases a
-# reservation unpublished and is proven by the kernel suite's
-# discard emitter; this example submits every reservation it
-# takes. (On the discard path received is 0 while entry 2
-# counts the released reservations.)
-#
-# The reservation is checked for null before any store, stamped
-# fully, submitted exactly once, and never touched again
-# afterwards. The compiler refuses two reserves, two termini,
-# a mixed terminus, and any use after the terminus before the
-# kernel sees the program; the kernel verifier independently
-# rejects the same shapes.
+# Entry 0 of the array map holds the thread ID to watch, entry 1 the next
+# sequence number, entry 2 the records sent and entry 3 the failed
+# reservations. Returns 0. Shows reserve, the null check, the write of the
+# record and one submit.
 
 from mojobpf.events import (
     EVENT_RECORD_SIZE,

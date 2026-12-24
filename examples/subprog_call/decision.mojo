@@ -1,30 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# XDP packet decision through one static subprogram call, in Mojo.
+# Drop a packet if bit 0 of byte 14 is set, with the test in a function
+# that is not inlined.
 #
-# Behavior: drop the packet (return 1, XDP_DROP) when the frame holds
-# at least 15 bytes and bit 0 of byte 14 is set; pass it (return 2,
-# XDP_PASS) otherwise. Frames shorter than 15 bytes take the pass
-# path through the explicit bounds check: the short-input action is
-# part of the specified rule. The bit test itself lives in the
-# `decide` subprogram below, so every full-size frame's action is an
-# input-dependent result computed through the call, not in the
-# entrypoint body.
-#
-# The call discipline (the only admitted BPF-to-BPF call shape):
-# exactly one callee per program, spelled `@export` + `@no_inline`
-# with a C ABI and the fixed one-argument scalar signature
-# `(UInt64) -> UInt64` (one 64-bit integer in, one out). The
-# entrypoint calls it with `tail call` IR the frontend emits; the
-# callee body is pure scalar arithmetic with no calls of its own
-# (no recursion, no helper calls, no calls back into the
-# entrypoint). Any second callee, any other arity or argument type,
-# any call inside the callee, and any call outside an XDP
-# classifier program is refused before the backend runs.
-#
-# It uses no main function, printing, heap allocation, Python
-# interop, exceptions, maps, helpers, or runtime init. It exposes
-# exactly one C-ABI entry point returning a 32-bit action code for
-# a context pointer, plus the one C-ABI subprogram above it.
+# Returns XDP_DROP (1) or XDP_PASS (2); a packet of fewer than 15 bytes
+# passes. Shows a BPF-to-BPF call: `@no_inline`, under the profile
+# `linux-bpfel-v3-subprog`.
 
 from mojobpf.packet import (
     XDP_DROP,

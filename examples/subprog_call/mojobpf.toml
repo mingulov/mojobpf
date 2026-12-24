@@ -18,7 +18,3 @@ source = "decision.mojo"
 entry = "xdp_entry"
 program_type = "xdp"
 section = "xdp"
-
-# No maps: the decision program reads the packet through the XDP
-# context and computes the action through one static subprogram
-# call. The call shape needs no map vocabulary.
