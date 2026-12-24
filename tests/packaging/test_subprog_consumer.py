@@ -940,7 +940,7 @@ def test_consumer_builds_with_installed_tool():
     assert doc["schema_version"] == 4, doc
     assert doc["success"] is True
     assert doc["tool_version"] == "1.0.3", doc
-    assert doc["sdk_version"] == "1.8", doc
+    assert doc["sdk_version"] == "1.9", doc
     assert doc["artifact"] == "subscriber_decision", doc
 
 

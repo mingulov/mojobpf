@@ -88,11 +88,30 @@
 #   reads and writes its own slot, and userspace reads every
 #   CPU's slot.
 #
+# Maps declared in the source (`Map` and the names built on it):
+#
+# * One `comptime` declaration gives a map its name, kind, key and
+#   value types and entry count. Any number up to 64 may be used
+#   in one program, and the manifest needs no `[[maps]]` table.
+# * Keys and values are passed by value: there are no slots. They
+#   must be integers of at most 64 bits.
+# * `lookup` returns a `MapValue`: test it, then read or change the
+#   stored value through `[]`. The kernel refuses to load a program
+#   that leaves the test out.
+# * `update` takes any of the three flags below. `update` and
+#   `delete` return 0 or a negative kernel error code; `delete`
+#   always fails on array maps.
+# * Changing a value through `[]` is not atomic: on an array or
+#   hash map that several CPUs change at once, counts can be lost.
+#   Per-CPU maps have no such race.
+# * A program uses either these maps or the handles below, not both.
+#
 # Vocabulary outside this module (other map types, key/value widths,
 # other entry counts, helpers) is refused by the build driver and
 # the IR audit with named diagnostics; nothing silently falls back.
 
-from std.sys import inlined_assembly
+from std.ffi import external_call
+from std.sys import inlined_assembly, size_of
 
 comptime MAP_TYPE_ARRAY = 2
 comptime MAP_TYPE_HASH = 1
@@ -106,12 +125,134 @@ comptime MAP_MAX_ENTRIES_COMBINED = 2
 comptime MAP_MAX_ENTRIES_N3 = 3
 comptime MAP_MAX_ENTRIES_N4 = 4
 
-# Update flags. Only BPF_ANY (unconditional replace) lowers to the
-# kernel helper; the other two name refused spellings (the pipeline
-# rejects any nonzero flags value rather than changing it).
+# Update flags. Maps declared in the source take all three. With the
+# handle-based helpers only BPF_ANY (unconditional replace) lowers; the
+# other two name refused spellings (the pipeline rejects any nonzero
+# flags value rather than changing it).
 comptime BPF_ANY = 0
 comptime BPF_NOEXIST = 1
 comptime BPF_EXIST = 2
+
+
+@fieldwise_init
+struct MapValue[V: TrivialRegisterPassable](TrivialRegisterPassable):
+    """Result of a map lookup: a stored value, or nothing.
+
+    Test it before use (`if value:`). `value[]` then reads or
+    changes the value inside the map.
+    """
+
+    var raw: Int64
+
+    @inline(.always)
+    def __bool__(self) -> Bool:
+        return self.raw != 0
+
+    @inline(.always)
+    def __getitem__(self) -> ref[MutAnyOrigin] Self.V:
+        return inlined_assembly[
+            "",
+            MutPointer[Self.V, MutAnyOrigin],
+            constraints="=r,0",
+            has_side_effect=False,
+        ](self.raw)[]
+
+
+struct Map[
+    name: StaticString,
+    kind: StaticString,
+    K: TrivialRegisterPassable,
+    V: TrivialRegisterPassable,
+    max_entries: Int,
+]:
+    """A map declared in the source.
+
+    `name` is the map's name in the object: a C identifier of at
+    most 15 characters. `kind` is "array", "percpu_array", "hash",
+    "lru_hash" or "percpu_hash"; the names below fill it in.
+    """
+
+    # The compile pipeline reads the declaration from the symbol of
+    # each operation, so these facts are all it needs to know.
+    comptime facts = (
+        Self.name
+        + "."
+        + Self.kind
+        + "."
+        + String(size_of[Self.K]())
+        + "."
+        + String(size_of[Self.V]())
+        + "."
+        + String(Self.max_entries)
+    )
+    comptime is_integer[T: AnyType] = (
+        T == UInt8
+        or T == UInt16
+        or T == UInt32
+        or T == UInt64
+        or T == Int8
+        or T == Int16
+        or T == Int32
+        or T == Int64
+        or T == Int
+        or T == UInt
+    )
+
+    @staticmethod
+    @inline(.always)
+    def lookup(key: Self.K) -> MapValue[Self.V]:
+        """Find the value stored under `key`."""
+        comptime assert Self.is_integer[Self.K], "map keys must be integers"
+        comptime assert Self.is_integer[Self.V], "map values must be integers"
+        return MapValue[Self.V](
+            external_call["__mojobpf_map_lookup_v2." + Self.facts, Int64](key)
+        )
+
+    @staticmethod
+    @inline(.always)
+    def update(key: Self.K, value: Self.V, flags: UInt64 = 0) -> Int64:
+        """Store `value` under `key`; return 0 or a negative error."""
+        comptime assert Self.is_integer[Self.K], "map keys must be integers"
+        comptime assert Self.is_integer[Self.V], "map values must be integers"
+        return external_call["__mojobpf_map_update_v2." + Self.facts, Int64](
+            key, value, flags
+        )
+
+    @staticmethod
+    @inline(.always)
+    def delete(key: Self.K) -> Int64:
+        """Remove `key`; return 0 or a negative error."""
+        comptime assert Self.is_integer[Self.K], "map keys must be integers"
+        comptime assert Self.is_integer[Self.V], "map values must be integers"
+        return external_call["__mojobpf_map_delete_v2." + Self.facts, Int64](
+            key
+        )
+
+
+comptime ArrayMap[
+    name: StaticString, V: TrivialRegisterPassable, max_entries: Int
+] = Map[name, "array", UInt32, V, max_entries]
+comptime PercpuArrayMap[
+    name: StaticString, V: TrivialRegisterPassable, max_entries: Int
+] = Map[name, "percpu_array", UInt32, V, max_entries]
+comptime HashMap[
+    name: StaticString,
+    K: TrivialRegisterPassable,
+    V: TrivialRegisterPassable,
+    max_entries: Int,
+] = Map[name, "hash", K, V, max_entries]
+comptime LruHashMap[
+    name: StaticString,
+    K: TrivialRegisterPassable,
+    V: TrivialRegisterPassable,
+    max_entries: Int,
+] = Map[name, "lru_hash", K, V, max_entries]
+comptime PercpuHashMap[
+    name: StaticString,
+    K: TrivialRegisterPassable,
+    V: TrivialRegisterPassable,
+    max_entries: Int,
+] = Map[name, "percpu_hash", K, V, max_entries]
 
 
 @fieldwise_init

@@ -21,6 +21,11 @@ Mojo source
   -> Linux kernel (load, verify, test-run)
 ```
 
+Programs that declare their maps in the source take a more general
+lowering in the adapter's place; see
+[the general lowering](#the-general-lowering). The rest of this section
+describes programs with the 1.0 map interface, which is unchanged.
+
 The kernel-side algorithm always originates in Mojo source. The adapter
 retargets module metadata (the target triple, the data layout, the
 section attribution — `xdp` for the XDP entrypoint, the tracepoint
@@ -77,6 +82,42 @@ llc -mtriple=bpfel -mcpu=v3 -filetype=obj out/xdp_pass.bpf.ll \
 producer shape the exact-match adapter expects — the same
 flags the `mojobpf build` route passes. Every example README
 carries this exact invocation.)
+
+## The general lowering
+
+A program that uses `ArrayMap`, `HashMap` or another map declared in
+its source calls symbols that spell the map's facts, for example
+`__mojobpf_map_lookup_v2.hits.array.4.8.256`. When the adapter service
+finds such a symbol, it hands the frontend's IR to
+`mojobpf-lower --mode general` (`compiler/lib/General.cpp`). That
+lowering checks general properties, not the program's shape, so entry
+names, map names, helper counts, loops and arithmetic are free:
+
+1. One exported entry with the manifest's name that takes the context
+   and returns `Int32`, and at most one function that is not inlined
+   (only under a profile with subprograms, and without map access).
+2. Every call is a known SDK operation with the right operands. There is
+   no foreign assembly, module data, exception or recursion.
+3. Values are integers of at most 64 bits and pointers.
+4. Every map has one set of facts, valid for its kind.
+5. No kernel address reaches a map, any other memory or the return
+   value. Differences of packet pointers are lengths and are allowed.
+6. Allocations have constant sizes and the frame fits 512 bytes. All
+   stack slots are placed by LLVM.
+
+The build driver then checks the finished object without relying on the
+lowering's report: its helpers, sections, relocations and license fit
+the profile, and its map BTF equals the facts in the frontend's output
+(`tests/compile/test_general_programs.py::test_protocol_counter_with_two_maps_and_no_map_table`,
+`tests/compile/test_general_programs.py::test_map_table_must_match_the_source`).
+Null checks, packet bounds, loop bounds and reads of unset stack bytes
+are left to the kernel verifier
+(`tests/compile/test_general_programs.py::test_missing_null_check_still_builds`).
+
+These programs are tested by running their objects in a userspace
+interpreter against a model. No claim about kernel acceptance is made
+here yet. Current limits: keys and values are integers; ring buffers,
+CO-RE and atomic operations need the 1.0 interface or are missing.
 
 ## Validated subset
 

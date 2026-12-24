@@ -67,7 +67,11 @@ SDK_SCHEMA_VERSION = 1
 # and its kind constant (`MAP_TYPE_PERCPU_HASH`) to the maps
 # module. No 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, or 1.7 name or
 # signature changed.
-SDK_SURFACE_MINOR = 8
+# Minor 9 adds maps declared in the source to the maps module:
+# `Map`, its lookup result `MapValue`, and the names `ArrayMap`,
+# `PercpuArrayMap`, `HashMap`, `LruHashMap`, and `PercpuHashMap`.
+# No earlier name or signature changed.
+SDK_SURFACE_MINOR = 9
 SDK_VERSION = "%d.%d" % (SDK_SCHEMA_VERSION, SDK_SURFACE_MINOR)
 
 # Exact public modules of the mojobpf Mojo package, sorted. A new,
@@ -149,11 +153,14 @@ SDK_EXPORTS = {
         "bpf_skb_store_bytes",
     ),
     "maps": (
+        "ArrayMap",
         "BPF_ANY",
         "BPF_EXIST",
         "BPF_NOEXIST",
         "HashHandle",
+        "HashMap",
         "LruHandle",
+        "LruHashMap",
         "MAP_KEY_SIZE",
         "MAP_MAX_ENTRIES",
         "MAP_MAX_ENTRIES_COMBINED",
@@ -165,9 +172,13 @@ SDK_EXPORTS = {
         "MAP_TYPE_PERCPU_ARRAY",
         "MAP_TYPE_PERCPU_HASH",
         "MAP_VALUE_SIZE",
+        "Map",
         "MapHandle",
+        "MapValue",
+        "PercpuArrayMap",
         "PercpuHandle",
         "PercpuHashHandle",
+        "PercpuHashMap",
         "key_slot",
         "key_slot1",
         "key_slot2",
@@ -422,6 +433,62 @@ SDK_SIGNATURES = {
         "MAP_TYPE_PERCPU_ARRAY": "MAP_TYPE_PERCPU_ARRAY = 6",
         "MAP_TYPE_PERCPU_HASH": "MAP_TYPE_PERCPU_HASH = 5",
         "MAP_VALUE_SIZE": "MAP_VALUE_SIZE = 8",
+        "MapValue": (
+            "@fieldwise_init struct MapValue[V: "
+            "TrivialRegisterPassable](TrivialRegisterPassable):"
+        ),
+        "MapValue.__bool__": (
+            "@inline(.always) def __bool__(self) -> Bool:"
+        ),
+        "MapValue.__getitem__": (
+            "@inline(.always) def __getitem__(self) -> "
+            "ref[MutAnyOrigin] Self.V:"
+        ),
+        "Map": (
+            "struct Map[ name: StaticString, kind: StaticString, "
+            "K: TrivialRegisterPassable, V: "
+            "TrivialRegisterPassable, max_entries: Int, ]:"
+        ),
+        "Map.lookup": (
+            "@staticmethod @inline(.always) def lookup(key: "
+            "Self.K) -> MapValue[Self.V]:"
+        ),
+        "Map.update": (
+            "@staticmethod @inline(.always) def update(key: "
+            "Self.K, value: Self.V, flags: UInt64 = 0) -> Int64:"
+        ),
+        "Map.delete": (
+            "@staticmethod @inline(.always) def delete(key: "
+            "Self.K) -> Int64:"
+        ),
+        "ArrayMap": (
+            "ArrayMap[ name: StaticString, V: "
+            "TrivialRegisterPassable, max_entries: Int ] = "
+            "Map[name, \"array\", UInt32, V, max_entries]"
+        ),
+        "PercpuArrayMap": (
+            "PercpuArrayMap[ name: StaticString, V: "
+            "TrivialRegisterPassable, max_entries: Int ] = "
+            "Map[name, \"percpu_array\", UInt32, V, max_entries]"
+        ),
+        "HashMap": (
+            "HashMap[ name: StaticString, K: "
+            "TrivialRegisterPassable, V: TrivialRegisterPassable, "
+            "max_entries: Int, ] = Map[name, \"hash\", K, V, "
+            "max_entries]"
+        ),
+        "LruHashMap": (
+            "LruHashMap[ name: StaticString, K: "
+            "TrivialRegisterPassable, V: TrivialRegisterPassable, "
+            "max_entries: Int, ] = Map[name, \"lru_hash\", K, V, "
+            "max_entries]"
+        ),
+        "PercpuHashMap": (
+            "PercpuHashMap[ name: StaticString, K: "
+            "TrivialRegisterPassable, V: TrivialRegisterPassable, "
+            "max_entries: Int, ] = Map[name, \"percpu_hash\", K, V, "
+            "max_entries]"
+        ),
         "HashHandle": (
             "@fieldwise_init struct HashHandle(ImplicitlyCopyable):"
         ),
@@ -618,7 +685,8 @@ def parse_sdk_module(path: str) -> ParsedModule:
     headers (with their attached ``@`` decorators), indented
     ``def`` methods attributed to their enclosing struct as
     ``"Struct.method"``, and top-level ``comptime NAME = VALUE``
-    bindings. Comment, import, blank, and body lines are skipped.
+    bindings, whose names may take parameters. Comment, import,
+    blank, and body lines are skipped.
     Multi-line headers are joined through their closing ``:`` and
     normalized by collapsing every whitespace run to one space, so
     the result is deterministic for one declaration spelling.
@@ -649,8 +717,15 @@ def parse_sdk_module(path: str) -> ParsedModule:
         if stripped.startswith("comptime ") and indent == 0:
             match = _COMPTIME_RE.match(stripped)
             if match is None:
-                pinned = _normalize(stripped[len("comptime "):])
-                name = pinned.split(" ", 1)[0]
+                # A parametric name: its header may span lines.
+                joined = stripped
+                while joined.count("[") > joined.count("]") and (
+                    index < len(lines)
+                ):
+                    joined += " " + lines[index].strip()
+                    index += 1
+                pinned = _normalize(joined[len("comptime "):])
+                name = re.split(r"[ \[]", pinned, maxsplit=1)[0]
             else:
                 name = match.group(1)
                 pinned = "%s = %s" % (
