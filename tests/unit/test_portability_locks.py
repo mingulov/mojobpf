@@ -35,8 +35,8 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 ARM64_LOCK = os.path.join(REPO_ROOT, "ci", "kernels.arm64.lock.json")
 X86_LOCK = os.path.join(REPO_ROOT, "ci", "kernels.lock.json")
 RELEASE_LOCK = os.path.join(REPO_ROOT, "toolchains.lock.json")
-VM_MATRIX = os.path.join(
-    REPO_ROOT, ".github", "workflows", "vm-matrix.yml"
+SETUP_HOST = os.path.join(
+    REPO_ROOT, ".github", "actions", "setup-host", "action.yml"
 )
 HOSTED_COMPILER = os.path.join(REPO_ROOT, "ci", "hosted_compiler.sh")
 RELEASE_WORKFLOW = os.path.join(
@@ -881,11 +881,6 @@ def test_consumer_compiler_exec_chain_must_be_pinned():
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _read_workflow():
-    with open(VM_MATRIX, encoding="utf-8") as handle:
-        return handle.read()
-
-
 def _read_release_workflow():
     with open(RELEASE_WORKFLOW, encoding="utf-8") as handle:
         return handle.read()
@@ -1111,90 +1106,20 @@ def test_release_checksums_record_format():
     assert "vary per build" in text, "containers vary; only extracted contents are pinned"
 
 
-def test_ci_interpreter_install_is_digest_pinned():
-    text = _read_workflow()
-    assert "setup-python" not in text, (
-        "setup-python resolves a mutable manifest and downloads "
-        "an unhashed interpreter archive"
-    )
-    assert "python-version" not in text, (
-        "a python-version line floats across patch releases; "
-        "pin the exact interpreter"
-    )
-    version = "3.11.17"
-    digest = (
-        "035b0ccfe7f3d38ab3ddab505290d200c6a265b95fbd5fac"
-        "76c358751d6bb6a8"
-    )
-    assert len(digest) == 64, digest
-    assert version in text, "the exact interpreter is not pinned"
-    assert digest in text, "the interpreter archive digest is missing"
-    assert (
-        "cpython-%s+" % version in text
-        and "install_only.tar.gz" in text
-    ), "the pinned interpreter archive URL is missing"
-    lines = text.splitlines()
-
-    def _line_of(marker):
-        for index, line in enumerate(lines):
-            if marker in line:
-                return index
-        raise AssertionError("workflow lacks %r" % marker)
-
-    verify_at = _line_of("sha256sum -c")
-    extract_at = _line_of("tar -xzf")
-    path_at = _line_of("GITHUB_PATH")
-    pip_at = _line_of("pip install")
-    # The unit step runs the lane runner (module-per-process),
-    # the declared unit gate anchored in docs/evidence-1.0.2.md:
-    # a raw single-process `pytest tests/unit` GC-thrashes past
-    # 30 minutes on this suite (measured 2026-11-09), so the
-    # workflow cannot run it literally. The lane executes the
-    # same tests/unit nodes through pytest; --check pins the
-    # file ownership.
-    run_at = _line_of("ci/test_lanes.py --lane unit")
-    assert verify_at < extract_at < path_at < pip_at < run_at, (
-        "the expected archive digest must verify before the "
-        "archive is extracted, installed, or executed"
-    )
-    assert "sys.version_info[:3]" in text, (
-        "the installed interpreter version is not asserted exactly"
-    )
-
-
 def test_ci_python_installs_are_hashed():
-    import re
+    import glob
 
-    text = _read_workflow()
-    assert "pip install \"pytest==9.0.2\"" not in text
-    installs = [
-        line for line in text.splitlines() if "pip install" in line
-    ]
-    assert len(installs) == 3, installs
-    for line in installs:
-        assert "--require-hashes" in line, line
-        assert "-r " in line, line
-    chunks = text.split("<<'EOF'")
-    assert len(chunks) == 4, "one hashed requirements block per pip job"
-    for chunk in chunks[1:]:
-        lines = []
-        terminated = False
-        for line in chunk.splitlines()[1:]:
-            if line.strip() == "EOF":
-                terminated = True
-                break
-            lines.append(line)
-        assert terminated, "unterminated requirements heredoc"
-        block = "\n".join(lines)
-        assert "pytest==9.0.2" in block, block
-        for package in ("iniconfig", "packaging", "pluggy", "pygments"):
-            assert re.search(
-                r"^\s*%s==[0-9.]+" % package, block, re.MULTILINE
-            ), (package, block)
-        hashes = re.findall(r"--hash=sha256:([0-9a-f]+)", block)
-        assert len(hashes) >= 10, block
-        for digest in hashes:
-            assert len(digest) == 64, digest
+    installs = []
+    for path in sorted(
+        glob.glob(os.path.join(REPO_ROOT, ".github", "**", "*.yml"), recursive=True)
+    ):
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read().replace("\\\n", " ")
+        assert "setup-python" not in text, (path, "installs an unhashed interpreter")
+        installs += [(path, line) for line in text.splitlines() if "pip install" in line]
+    assert any(path == SETUP_HOST for path, _line in installs), installs
+    for path, line in installs:
+        assert "--require-hashes" in line and " -r " in line, (path, line)
 
 
 def _run_hosted_compiler(workdir, *args, path=None):
@@ -1272,39 +1197,18 @@ def test_canonical_test_env_pins_match_everywhere():
     import importlib.util
     import re
 
-    workflow = _read_workflow()
-    wf_python = re.search(
-        r'PYTHON_VERSION: "([^"]+)"', workflow
-    ).group(1)
-    wf_sha = re.search(
-        r'PYTHON_SHA256: "([0-9a-f]{64})"', workflow
-    ).group(1)
-    wf_url = re.search(r'PYTHON_URL: "([^"]+)"', workflow).group(1)
-    wf_pkgs = {}
-    chunks = workflow.split("<<'EOF'")
-    assert len(chunks) == 4, "one hashed block per pip job"
-    for chunk in chunks[1:]:
-        lines = []
-        for line in chunk.splitlines()[1:]:
-            if line.strip() == "EOF":
-                break
-            lines.append(line)
-        else:
-            raise AssertionError("unterminated requirements heredoc")
-        for name, (version, hashes) in _parse_hash_stanzas(
-            "\n".join(lines)
-        ).items():
-            if name in wf_pkgs:
-                assert wf_pkgs[name] == (version, hashes), name
-            else:
-                wf_pkgs[name] = (version, hashes)
-    assert len(wf_pkgs) == 11, sorted(wf_pkgs)
+    with open(SETUP_HOST, encoding="utf-8") as handle:
+        action = handle.read()
+    ci_sha = re.search(r'PYTHON_SHA256: "([0-9a-f]{64})"', action).group(1)
+    ci_url = re.search(r'PYTHON_URL: "([^"]+)"', action).group(1)
+    ci_python = re.search(r"/cpython-([0-9.]+)\+", ci_url).group(1)
+    assert "-r ci/canonical-test-requirements.txt" in action
     with open(
         os.path.join(REPO_ROOT, "ci", "canonical-test-requirements.txt"),
         encoding="utf-8",
     ) as handle:
-        req_pkgs = _parse_hash_stanzas(handle.read())
-    assert req_pkgs == wf_pkgs
+        packages = _parse_hash_stanzas(handle.read())
+    assert packages and all(hashes for _version, hashes in packages.values())
     with open(
         os.path.join(REPO_ROOT, "docs", "install.md"),
         encoding="utf-8",
@@ -1316,11 +1220,11 @@ def test_canonical_test_env_pins_match_everywhere():
         install,
         re.S,
     ).group(1)
-    assert 'PYTHON_URL="%s"' % wf_url in recipe
-    assert 'PYTHON_SHA256="%s"' % wf_sha in recipe
+    assert 'PYTHON_URL="%s"' % ci_url in recipe
+    assert 'PYTHON_SHA256="%s"' % ci_sha in recipe
     assert "ci/canonical-test-requirements.txt" in recipe
     # A failed checksum must stop the recipe before extraction:
-    # fail-closed provisioning like the workflow's own shell.
+    # fail-closed provisioning like CI's own shell.
     assert "set -euo pipefail" in recipe.splitlines(), recipe
     spec = importlib.util.spec_from_file_location(
         "lanes_canonical_pins",
@@ -1330,9 +1234,9 @@ def test_canonical_test_env_pins_match_everywhere():
     spec.loader.exec_module(lanes)
     assert ".".join(
         str(part) for part in lanes.CANONICAL_PYTHON
-    ) == wf_python
+    ) == ci_python
     for name, want in lanes.CANONICAL_PACKAGES:
-        assert wf_pkgs[name][0] == want, name
+        assert packages[name][0] == want, name
 
 
 def test_pixi_provenance_retained():

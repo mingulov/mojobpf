@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Use from the checkout root on a fresh x86_64 ubuntu-22.04 runner:
+# Use from the checkout root on a fresh x86_64 ubuntu-24.04 runner:
 #   bash ci/hosted_compiler.sh provision
 #   bash ci/hosted_compiler.sh install
 #   bash ci/hosted_compiler.sh run COMMAND [ARG ...]

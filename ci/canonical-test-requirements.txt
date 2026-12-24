@@ -1,9 +1,7 @@
 # Canonical tester-environment pins: pytest 9.0.2 plus its Linux
 # runtime closure, setuptools (offline --no-build-isolation wheel
 # proofs), and jsonschema 4.23.0 plus its closure (unit schema
-# checks). Union of the .github/workflows/vm-matrix.yml hashed
-# blocks (unit/compiler/package jobs); a portability test pins
-# this file identical to those blocks. Install with:
+# checks). CI installs this same file. Install with:
 #   python3 -m pip install --require-hashes --only-binary=:all \
 #     -r ci/canonical-test-requirements.txt
 

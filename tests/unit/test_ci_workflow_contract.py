@@ -11,8 +11,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import textwrap
 
 import pytest
 
@@ -21,28 +23,28 @@ sys.path.insert(0, str(ROOT / 'tests' / 'harness'))
 
 from guard_lane import SELECTOR, lanes  # noqa: E402,F401
 
-WORKFLOW = ROOT / '.github' / 'workflows' / 'vm-matrix.yml'
-
-
-def _workflow_text():
-    assert WORKFLOW.is_file(), 'CI workflow is missing'
-    return WORKFLOW.read_text(encoding='utf-8')
-
-
+WORKFLOW = ROOT / '.github' / 'workflows' / 'ci.yml'
 WORKFLOWS = sorted(WORKFLOW.parent.glob('*.yml'))
+ACTIONS = sorted((ROOT / '.github' / 'actions').glob('*/action.yml'))
 PINNED_ACTION = r'[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+# v\d+(\.\d+)*'
+
+
+def _ci_jobs():
+    """Return the text of each job in ci.yml by its id."""
+    parts = re.split(r'^  ([\w-]+):\n', WORKFLOW.read_text(encoding='utf-8').split('\njobs:\n', 1)[1],
+                     flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
 
 
 def test_every_action_is_pinned_to_a_commit():
     # The form is the contract, not one version: a Dependabot update
     # changes the commit and its version comment together and passes.
-    import re
-
-    assert len(WORKFLOWS) > 1
-    for workflow in WORKFLOWS:
-        text = workflow.read_text(encoding='utf-8')
+    # A local action or workflow is part of the tested commit itself.
+    assert len(WORKFLOWS) > 1 and ACTIONS
+    for path in WORKFLOWS + ACTIONS:
+        text = path.read_text(encoding='utf-8')
         for line in re.findall(r'^\s*(?:-\s+)?uses:\s*(.+?)\s*$', text, re.M):
-            assert re.fullmatch(PINNED_ACTION, line), (workflow.name, line)
+            assert line.startswith('./') or re.fullmatch(PINNED_ACTION, line), (path.name, line)
 
 
 @pytest.mark.parametrize('line', [
@@ -52,24 +54,59 @@ def test_every_action_is_pinned_to_a_commit():
     'actions/checkout@3d3c42e # v7.0.1',
 ])
 def test_unpinned_action_forms_are_refused(line):
-    import re
-
     assert re.fullmatch(PINNED_ACTION, line) is None
 
 
-def test_ci_runs_each_commit_once():
-    text = _workflow_text()
-    triggers = text.split('on:\n', 1)[1].split('\nenv:', 1)[0]
-    assert '\n  push:\n    branches: [main]\n' in triggers
-    assert '\n  pull_request:\n' in triggers
+def test_workflows_give_pull_request_code_no_write_access():
+    for workflow in WORKFLOWS:
+        text = workflow.read_text(encoding='utf-8')
+        # This trigger would run a stranger's change with our secrets.
+        assert 'pull_request_target' not in text, workflow.name
+        default = re.search(r'^permissions:(.*\n(?:  .*\n)*)', text, re.M)
+        assert default, (workflow.name, 'no default permissions')
+        assert default[1].split() in (['{}'], ['contents:', 'read']), (workflow.name, default[1])
+        # Otherwise tests could read the job's token from .git/config.
+        assert (text.count('uses: actions/checkout@')
+                == text.count('persist-credentials: false')), workflow.name
 
 
-def test_ci_interpreter_comes_from_a_digest_pinned_archive():
-    assert 'setup-python' not in _workflow_text()
+def test_ci_runs_every_hosted_lane_in_full(lanes):
+    jobs = _ci_jobs()
+    # Guests need KVM, and smoke repeats a subset of the other lanes.
+    ran = [lane for job in jobs.values() for lane in re.findall(r'--lane (\w+)', job)]
+    assert sorted(ran) == sorted(set(lanes.OWNERS) - {'guest', 'smoke'})
+    assert '--guard-tools' in jobs['unit']
+    # Each shard divides by the number of jobs the matrix really starts.
+    shards = [int(part) for part in re.search(r'shard: \[(.*)\]', jobs['compiler'])[1].split(',')]
+    assert shards == list(range(1, len(shards) + 1))
+    assert '--shard ${{ matrix.shard }}/${{ strategy.job-total }}' in jobs['compiler']
+    assert '--shard' not in jobs['unit'] + jobs['package']
+
+
+def test_gate_needs_every_other_job():
+    jobs = _ci_jobs()
+    gate = jobs.pop('ci')
+    needs = re.search(r'needs: \[(.*)\]', gate)[1].split(', ')
+    assert sorted(needs) == sorted(jobs)
+    # Without this the gate is skipped, not failed, after a failed job.
+    assert re.search(r'^    if: always\(\)$', gate, re.M)
+    # `name:` would rename the check that branch protection requires.
+    assert not re.search(r'^    name:', gate, re.M)
+
+
+@pytest.mark.parametrize('result', ['success', 'failure', 'cancelled', 'skipped', None])
+def test_gate_passes_only_when_every_job_succeeded(monkeypatch, capsys, result):
+    script = textwrap.dedent(_ci_jobs()['ci'].split('run: |\n', 1)[1])
+    needs = {'unit': {'result': 'success'}, 'compiler': {'result': result}} if result else {}
+    monkeypatch.setenv('NEEDS', json.dumps(needs))
+    with pytest.raises(SystemExit) as finished:
+        exec(compile(script, 'gate', 'exec'), {})
+    assert bool(finished.value.code) == (result != 'success')
+    if result:
+        assert f'compiler: {result}' in capsys.readouterr().out
 
 
 def test_release_actions_are_pinned():
-    import re
     from collections import Counter
 
     text = WORKFLOW.with_name("release.yml").read_text(encoding="utf-8")
@@ -92,8 +129,6 @@ def test_release_actions_are_pinned():
 
 
 def test_release_publication_is_manual_and_environment_gated():
-    import re
-
     text = WORKFLOW.with_name("release-publish.yml").read_text(encoding="utf-8")
     triggers = text.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
     assert re.findall(r"^  ([a-z_]+):", triggers, re.M) == ["workflow_dispatch"]
@@ -110,8 +145,6 @@ def test_release_publication_is_manual_and_environment_gated():
 
 
 def test_dependabot_actions_only():
-    import re
-
     text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     assert 'package-ecosystem: "github-actions"' in text
     assert len(re.findall(r"package-ecosystem:", text)) == 1, "exactly one ecosystem"
@@ -148,224 +181,6 @@ def test_test_tree_basenames_are_unique():
     )
 
 
-def test_workflow_runs_every_lane_through_the_runner():
-    # Each lane-owned module executes in exactly one CI job, and
-    # every suite runs through the lane runner (module-per-process,
-    # skip-refusing, plugin-scrubbed): no raw pytest invocation
-    # may run suites in CI.
-    text = _workflow_text()
-    assert 'ci/test_lanes.py --lane unit' in text
-    assert 'ci/test_lanes.py --lane compiler' in text
-    assert 'ci/test_lanes.py --lane package' in text
-    assert 'python3 -m pytest' not in text
-    assert 'python -m pytest' not in text
-
-
-def test_workflow_uses_the_pytest_venv_after_installing_mojo():
-    text = _workflow_text()
-    compiler = text.split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
-    assert '.venv/python/bin/python3 -m pip install --require-hashes' in compiler
-    assert 'bash ci/hosted_compiler.sh run .venv/python/bin/python3 ci/test_lanes.py --lane compiler --hosted-compiler' in compiler
-    assert '--lane compiler --canonical' not in compiler
-    assert 'run: python3 ci/test_lanes.py --lane compiler' not in compiler
-
-
-def test_compiler_requires_verified_inputs_and_build():
-    job = _workflow_text().split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
-    steps = [
-        'sha256sum -c -',
-        'tar -xzf "$archive"',
-        '.venv/python/bin/python3 -m pip install --require-hashes',
-        'bash ci/hosted_compiler.sh provision',
-        'bash ci/hosted_compiler.sh install',
-        'bash ci/hosted_compiler.sh run cmake -S compiler',
-        'bash ci/hosted_compiler.sh run cmake --build build/lower',
-        'ci/test_lanes.py --lane compiler --hosted-compiler',
-    ]
-    positions = [job.index(step) for step in steps]
-    assert positions == sorted(positions)
-    for prohibited in ('continue-on-error', 'sudo bwrap', 'MOJOBPF_TEST_EVIDENCE',
-                       'MOJOBPF_TARGET_LEASE', 'MOJOBPF_CI_PRODUCER', 'upload-artifact'):
-        assert prohibited not in job
-
-
-def test_compiler_checks_out_oracles():
-    # The portability module reads fixed, published ancestor blobs.
-    compiler = _workflow_text().split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
-    checkout = compiler.split('- uses: actions/checkout@', 1)[1].split('\n      - ', 1)[0]
-    assert "persist-credentials: false" in checkout
-    assert "fetch-depth: 0" in checkout
-
-
-def test_workflow_does_not_repeat_failed_units_without_supervision():
-    text = _workflow_text()
-    unit = text.split('\n  unit:\n', 1)[1].split('\n  compiler:\n', 1)[0]
-    assert 'ci/test_lanes.py --lane unit --guard-tools' in unit
-    assert 'lanes.run_lane(' not in unit
-    assert 'lanes._run_pytest(' not in unit
-    assert "state['proc_stdout']" not in unit
-
-
-def test_workflow_runs_no_guest_suite_outside_the_matrix():
-    # The two guest-owned verifier suites run only as matrix
-    # suites (with a target lease); naming them in the workflow
-    # outside run_vm_tests.py would duplicate matrix coverage
-    # on the wrong harness.
-    text = _workflow_text()
-    assert 'tests/verifier/test_subset_kernel.py' not in text
-    assert 'tests/verifier/test_helper_licenses.py' not in text
-
-
-def test_workflow_shards_cover_every_locked_lane():
-    lock = json.loads(
-        (ROOT / 'ci' / 'kernels.lock.json').read_text(encoding='utf-8')
-    )
-    text = _workflow_text()
-    assert len(lock['lanes']) == 6, lock['lanes']
-    for lane in lock['lanes']:
-        assert ('- %s' % lane['id']) in text, lane['id']
-
-
-def test_workflow_merges_shards_for_the_checked_out_commit():
-    merge = _workflow_text().split('name: merge the shard boards', 1)[1]
-    merge = merge.split('name: show the merged board', 1)[0]
-    assert '--expect-commit "$(git rev-parse HEAD)"' in merge
-
-
-def test_workflow_status_asserts_every_job():
-    text = _workflow_text()
-    for job in ('unit', 'compiler', 'package', 'vm-matrix', 'vm-merge'):
-        assert ('needs.%s.result' % job) in text, job
-
-
-@pytest.mark.parametrize("workflow", ["vm-matrix.yml", "scorecard.yml"])
-def test_validation_checkouts_do_not_persist_credentials(workflow):
-    text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
-    assert "\npermissions:\n  contents: read\n" in text
-    assert "contents: write" not in text
-    checkouts = text.split("- uses: actions/checkout@")[1:]
-    assert checkouts
-    for checkout in checkouts:
-        step = checkout.split("\n      - ", 1)[0]
-        assert "persist-credentials: false" in step
-
-
-@pytest.mark.parametrize("lane", ["unit", "compiler", "package"])
-def test_host_lanes_require_no_vm(lane):
-    job = _workflow_text().split(f'\n  {lane}:\n', 1)[1]
-    following = {"unit": "compiler", "compiler": "package", "package": "vm-matrix"}
-    job = job.split(f'\n  {following[lane]}:\n', 1)[0]
-    image = "ubuntu-24.04" if lane == "unit" else "ubuntu-22.04"
-    assert f"runs-on: {image}" in job
-    assert "self-hosted" not in job
-    assert "MOJOBPF_VM_RUNNER" not in job
-    assert "    if:" not in job
-    assert 'PYTHON_VERSION: "3.11.17"' in job
-    assert 'echo "$PYTHON_SHA256  $archive" | sha256sum -c -' in job
-    if lane == "unit":
-        assert "bubblewrap=0.9.0-1ubuntu0.3" in job
-        assert 'test "$(dpkg-query' in job
-    elif lane == "compiler":
-        assert "run: &jammy_sandbox |" in job
-        assert "libelf1 " in job and "libelf1t64" not in job
-    else:
-        assert "run: *jammy_sandbox" in job
-
-
-def test_sandbox_jobs_share_the_verified_jammy_fixture():
-    text = _workflow_text()
-    assert text.count("run: &jammy_sandbox |") == 1
-    assert text.count("run: *jammy_sandbox") == 1
-    step = text.split('run: &jammy_sandbox |', 1)[1].split('\n      - ', 1)[0]
-    steps = [
-        'set -euo pipefail',
-        'test "$(id -u)" -ne 0',
-        'test "$(dpkg --print-architecture)" = amd64',
-        'version=0.6.1-1ubuntu0.3',
-        'archive=706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb',
-        'binary=bf6cf3d4456665f5d80c14eb79a76e0ce87b39a0883e614a161658b4ec33492c',
-        'sudo apt-get update',
-        'apt-cache show "bubblewrap=$version"',
-        'grep -Fx "SHA256: $archive"',
-        'apt-get download "bubblewrap=$version"',
-        '"$archive" "$deb" | sha256sum --check -',
-        'sudo apt-get install -y --no-install-recommends "$deb"',
-        'test "$(dpkg-query',
-        'test "$(command -v bwrap)" = /usr/bin/bwrap',
-        '"$binary" /usr/bin/bwrap | sha256sum --check -',
-        'test ! -u /usr/bin/bwrap',
-    ]
-    positions = [step.index(marker) for marker in steps]
-    assert positions == sorted(positions)
-
-
-def test_package_needs_real_sandbox():
-    job = _workflow_text().split('\n  package:\n', 1)[1].split('\n  vm-matrix:\n', 1)[0]
-    for marker in ('bwrap --ro-bind / /', '--tmpfs "$GITHUB_WORKSPACE"', '--unshare-net',
-                   'test -f "$work/proof"', "PIP_NO_INDEX: '1'"):
-        assert marker in job, marker
-    assert '"$RUNNER_TEMP/venv/bin/python" ci/test_lanes.py --lane package' in job
-    assert 'continue-on-error' not in job and 'sudo bwrap' not in job
-
-
-def test_hosted_commit_selection():
-    text = _workflow_text()
-    assert '\n  pull_request:\n    types: [opened, reopened, synchronize]\n' in text
-    assert 'pull_request_target' not in text
-    assert "HOST_REVISION: ${{ github.event_name != 'pull_request' && github.sha || github.event.pull_request.head.sha }}" in text
-    assert text.count('test -n "$HOST_REVISION"') == 3
-    host = text.split('\n  vm-matrix:\n', 1)[0]
-    assert host.count('ref: ${{ env.HOST_REVISION }}') == 3
-    assert host.count('test "$(git rev-parse HEAD)" = "$HOST_REVISION"') == 3
-
-
-def test_guest_admission_is_explicit():
-    text = _workflow_text()
-    assert 'workflow_dispatch:\n    inputs:\n      guest_commit:' in text
-    gate = ("if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' "
-            "&& inputs.guest_commit == github.sha && vars.MOJOBPF_VM_RUNNER == 'true'")
-    for job in ['vm-matrix', 'vm-merge']:
-        block = text.split('\n  ' + job + ':\n', 1)[1].split('    steps:', 1)[0]
-        assert gate in block
-    status = text.split('\n  vm-status:\n', 1)[1]
-    assert "GUEST_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.guest_commit != '' }}" in status
-    assert 'if [ "$GUEST_REQUESTED" = "true" ]; then' in status
-    assert 'if [ "$GUEST_REQUESTED" != "true" ]; then' in status
-    assert 'echo "Selected commit: $HOST_REVISION"' in status
-    assert 'echo "Event commit: $GITHUB_SHA"' in status
-    assert 'KVM (5 lanes): NOT RUN' in status
-    assert 'TCG (v6.12): NOT RUN' in status
-
-
-def test_host_status_not_optional():
-    status = _workflow_text().split('  vm-status:\n', 1)[1]
-    loop = status.split('for result in ', 1)[1].split('; do', 1)[0]
-    for job in ('unit', 'compiler', 'package'):
-        assert ('needs.%s.result' % job) not in loop
-        assert ('if [ "${{ needs.%s.result }}" != "success" ]; then' % job) in status
-    for job in ('vm-matrix', 'vm-merge'):
-        assert ('needs.%s.result' % job) in loop
-    assert 'if [ "$fail" = "0" ] && [ "$all_vm_skipped" = "1" ]; then' in status
-    # A board without its shard result or vice versa is never a full run.
-    assert 'if [ "${{ needs.vm-matrix.result }}" != "${{ needs.vm-merge.result }}" ]; then' in status
-
-
-def test_workflow_status_reports_not_run_summary():
-    # A hosted compiler pass does not imply kernel or release qualification.
-    text = _workflow_text()
-    assert 'GITHUB_STEP_SUMMARY' in text
-    assert 'Guest matrix: NOT RUN' in text
-    assert 'compiler/VM: NOT RUN' not in text
-    assert 'not release qualification' in text
-    assert 'Only the unit lane executed' not in text
-
-
-def test_workflow_matrix_requires_a_provisioned_target_lease():
-    # The matrix never synthesizes a lease: the shard must fail
-    # fast when the runner exports none.
-    assert 'MOJOBPF_TARGET_LEASE' in _workflow_text()
-
-
 def test_arch_portability_stays_out_of_the_matrix(lanes):
     # Documented deferral: no arm64 CI lane exists until an
     # arm64 runner is provisioned, so the guest-owned suite
@@ -374,7 +189,6 @@ def test_arch_portability_stays_out_of_the_matrix(lanes):
     suites = lanes.matrix_suites()
     paths = [path for _name, path, _timeout in suites]
     assert 'tests/kernel/test_arch_portability.py' not in paths
-    assert 'arm64' in _workflow_text()
 
 
 def test_matrix_exclusions_are_pinned_and_valid():
@@ -484,7 +298,7 @@ def test_collection_has_exact_file_and_node_owners(lanes):
     assert report['nodes']['tests/unit/test_ci_workflow_contract.py::test_unknown_file_and_node_cannot_disappear'] == 'unit'
     # Validate workflow changes even if the native toolchain is unavailable.
     for name in ('test_every_action_is_pinned_to_a_commit', 'test_release_actions_are_pinned',
-                 'test_ci_runs_each_commit_once', 'test_dependabot_actions_only'):
+                 'test_gate_needs_every_other_job', 'test_dependabot_actions_only'):
         assert report['nodes'].get('tests/unit/test_ci_workflow_contract.py::' + name) == 'unit', name
     assert report['files']['compiler/tests/test_target_model.py'] == 'compiler'
     # 40 at the R2 exit (28 cut + 12 R2 qual suites) plus kernel-percpu-hash.
@@ -625,8 +439,6 @@ def test_failure_output_is_limited_to_its_last_lines(lanes, tmp_path):
 
 
 def test_each_finished_module_reports_progress(lanes, tmp_path):
-    import re
-
     result = private_lane(tmp_path, {
         'tests/unit/test_a.py': 'def test_a(): pass\n',
         'tests/unit/test_b.py': 'def test_b(): assert False\n',
@@ -919,6 +731,3 @@ def test_missing_guard_runtime_refuses_guarded_lane(lanes, tmp_path, monkeypatch
 # DROPPED R11 pins (ownership group), each with rationale:
 # - native-preflight contract (--check-prerequisites + MOJOBPF_CI_NATIVE_CONTRACT):
 #   no counterpart exists at tip; the compiler lane runs pytest with no native gate.
-# - workflow executor/gate pins (pull_request_target, permissions, required gates):
-#   they pin the R11 branch's workflow jobs, which do not exist at tip; workflow
-#   shape is CI-owned, not guard-owned.

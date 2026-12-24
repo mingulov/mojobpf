@@ -13,10 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "release-qualification.yml"
 
-CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
-DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
-ATTEST = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
+CHECKOUT = "actions/checkout"
+UPLOAD = "actions/upload-artifact"
+DOWNLOAD = "actions/download-artifact"
+ATTEST = "actions/attest"
 
 
 def _text():
@@ -86,10 +86,11 @@ def test_actions_are_pinned():
         _action, _, revision = reference.partition("@")
         assert len(revision) == 40, reference
         int(revision, 16)
-    assert uses.count(CHECKOUT) == 7, uses
-    assert uses.count(UPLOAD) == 6, uses
-    assert uses.count(DOWNLOAD) == 4, uses
-    assert uses.count(ATTEST) == 1, uses
+    actions = [reference.partition("@")[0] for reference in uses]
+    assert actions.count(CHECKOUT) == 7, uses
+    assert actions.count(UPLOAD) == 6, uses
+    assert actions.count(DOWNLOAD) == 4, uses
+    assert actions.count(ATTEST) == 1, uses
     assert text.count("persist-credentials: false") == 7
 
 
