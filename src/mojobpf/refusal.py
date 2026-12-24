@@ -147,6 +147,7 @@ _NAMED_INSTRUCTION = re.compile(
     r"(?:back-edge from|detected at|unreachable|out of range from) insn (\d+)"
 )
 _TAKEN_AT = re.compile(r"alloc_insn=(\d+)")
+_BAD_OBJECT = (ElfError, IndexError, StopIteration, struct.error)
 _WORDS_LIMIT = 400
 _LAST_LINES = 8
 
@@ -158,7 +159,7 @@ def _printable(line: str) -> str:
 
 def quoted_log(log: str) -> list[str]:
     """The lines of a log, marked so that none can pass for our own."""
-    return ["  | " + _printable(line) for line in log.splitlines()]
+    return [("  | " + _printable(line)).rstrip() for line in log.splitlines()]
 
 
 def _function_at(image: bytes, program: str, at: int) -> str | None:
@@ -166,17 +167,14 @@ def _function_at(image: bytes, program: str, at: int) -> str | None:
 
     libbpf puts each called function behind the program, once, in the order
     in which it meets the calls, and follows the calls of a function before
-    it goes on.
+    it goes on. Raises one of :data:`_BAD_OBJECT` for an odd object.
     """
-    try:
-        elf = parse_elf(image, program)
-        section = next(
-            elf.sections[symbol.shndx].name for symbol in elf.symbols
-            if symbol.name == program and symbol.type == STT_FUNC
-        )
-        code = Program(elf, section)
-    except (ElfError, IndexError, StopIteration, struct.error):
-        return None
+    elf = parse_elf(image, program)
+    section = next(
+        elf.sections[symbol.shndx].name for symbol in elf.symbols
+        if symbol.name == program and symbol.type == STT_FUNC
+    )
+    code = Program(elf, section)
     starts = [start for start, _ in code.functions] + [len(code.code)]
     ends = {
         start: next((end for end in starts if end > start), start)
@@ -236,6 +234,12 @@ def read_refusal(log: str, image: bytes) -> dict:
     named = _NAMED_INSTRUCTION.search(said or "")
     if named and int(named.group(1)) != number:
         number, code = int(named.group(1)), None
+    function = None
+    if program and number is not None:
+        try:
+            function = _function_at(image, program, number)
+        except _BAD_OBJECT:
+            pass
     taken = _TAKEN_AT.search(said or "")
     reason = next(
         (row for row in REASONS if re.search(row.pattern, said or "")), None
@@ -245,10 +249,7 @@ def read_refusal(log: str, image: bytes) -> dict:
         "meaning": reason.meaning if reason else None,
         "remedy": reason.remedy if reason else None,
         "program": program,
-        "function": (
-            _function_at(image, program, number)
-            if program and number is not None else None
-        ),
+        "function": function,
         "instruction": number,
         "instruction_text": code,
         "taken_at": int(taken.group(1)) if taken else None,

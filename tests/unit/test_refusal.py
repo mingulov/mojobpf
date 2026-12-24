@@ -382,5 +382,9 @@ def test_the_function_is_found_where_libbpf_puts_it(at, function):
 
 def test_a_broken_object_costs_only_the_function():
     log = wrapped("1: (95) exit\nR0 !read_ok\n")
-    for image in (b"", b"\x7fELF", _object()[:200]):
+    # The last one says that the program starts far outside its section.
+    size = struct.pack("<QQ", 0, 24)
+    moved = _object().replace(size, struct.pack("<QQ", 1 << 40, 24))
+    assert moved != _object()
+    for image in (b"", b"\x7fELF", _object()[:200], moved):
         assert refusal.read_refusal(log, image)["function"] is None

@@ -88,6 +88,7 @@ from .elf_reader import (
     parse_elf_sections,
     section_bytes,
 )
+from .refusal import quoted_log, read_refusal, refusal_lines
 from .safeio import LOCK_LIMIT, OBJECT_LIMIT, read_capped
 
 # ``parse_elf`` stays imported (unused here) so verification and
@@ -154,6 +155,9 @@ LOCKED_ADMISSION_MODE = "locked"
 # wrapper never test-runs, so it owns its own small numbers).
 GUEST_PREFLIGHT_UNAVAILABLE = 10
 GUEST_LOAD_FAILED = 11
+
+# How much of the load log a result carries. A longer log goes to a file.
+LOG_EXCERPT_CHARS = 4000
 
 # Load-failure classification patterns. These mirror the kernel
 # test-run harness (contract revision 2) verbatim so one message
@@ -245,6 +249,17 @@ def _not_started_note(output: str, exit_code: int | None) -> str:
     return "the guest did not start (vng exit %s): %s" % (
         exit_code, last_output_lines(output) or "vng printed nothing"
     )
+
+
+def _save_log(log: str) -> str | None:
+    """Keep a log that is too long for the result; return its path."""
+    try:
+        handle, path = tempfile.mkstemp(prefix="mojobpf-load-", suffix=".log")
+        with open(handle, "w", encoding="utf-8") as stream:
+            stream.write(log + "\n")
+    except OSError:
+        return None
+    return path
 
 
 def classify_load_output(stdout: str, stderr: str, timed_out: bool) -> str:
@@ -489,7 +504,18 @@ echo "load_exit=$LOAD_EXIT"
 if [ -e "$PIN" ]; then PIN_CREATED=1; else PIN_CREATED=0; fi
 echo "pin_created=$PIN_CREATED"
 echo "=== BEGIN load-log ==="
-quote <"$WORK/load.out"
+# The host reads 1 MiB in all, and the log of a long loop has many times
+# that. The start names the program, the end has the reason.
+LOG_LINES=$(wc -l <"$WORK/load.out")
+if [ "$LOG_LINES" -gt 1100 ]; then
+  {{
+    head -n 100 "$WORK/load.out"
+    echo "[... $((LOG_LINES - 1100)) lines left out ...]"
+    tail -n 1000 "$WORK/load.out"
+  }} | quote
+else
+  quote <"$WORK/load.out"
+fi
 echo "=== END load-log ==="
 sha256sum {object_name} {script_name}
 if [ "$LOAD_EXIT" -ne 0 ] || [ "$PIN_CREATED" != "1" ]; then
@@ -2514,7 +2540,13 @@ def verify_bytes(
                     "trace_event": trace_event,
                     "unavailable_reason": None,
                 },
-                "load": {"attempted": False, "exit": None, "log_excerpt": None},
+                "load": {
+                    "attempted": False,
+                    "exit": None,
+                    "log_excerpt": None,
+                    "log_path": None,
+                    "refusal": None,
+                },
                 "unload": {
                     "attempted": False,
                     "ok": None,
@@ -2912,12 +2944,18 @@ def verify_bytes(
             except ValueError:
                 load_exit = -1
             result["load"]["exit"] = load_exit
-            result["load"]["log_excerpt"] = load_log[-4000:]
+            result["load"]["log_excerpt"] = load_log[-LOG_EXCERPT_CHARS:]
             if load_exit != 0:
                 classification = classify_load_output(load_log, "", False)
                 result["status"] = "load-failed"
                 result["stage"] = "load"
                 result["classification"] = classification
+                if len(load_log) > LOG_EXCERPT_CHARS:
+                    result["load"]["log_path"] = _save_log(load_log)
+                if classification == "verifier":
+                    result["load"]["refusal"] = read_refusal(
+                        load_log, captured
+                    )
                 _discard_owned(
                     result, stage, runner["farm"], keep_evidence,
                     stage_pin=stage_pin,
@@ -3205,8 +3243,14 @@ def _parse_colon_value(output: str, key: str) -> str | None:
 
 
 def format_summary(result: dict) -> str:
-    """Return the human-readable one-block summary of a result."""
-    lines = [
+    """Return the human-readable summary of a result.
+
+    A refusal by the verifier stands first, the log of a failed load last.
+    """
+    load = result.get("load", {})
+    refusal = load.get("refusal")
+    lines = refusal_lines(refusal) + [""] if refusal else []
+    lines += [
         "%s: status=%s stage=%s" % (
             TOOL_NAME, result.get("status"), result.get("stage"),
         ),
@@ -3249,7 +3293,6 @@ def format_summary(result: dict) -> str:
             guest.get("prog_type"), guest.get("prog_type_supported"),
         )
     )
-    load = result.get("load", {})
     lines.append(
         "load: attempted=%s exit=%s" % (
             load.get("attempted"), load.get("exit"),
@@ -3277,6 +3320,15 @@ def format_summary(result: dict) -> str:
     if note:
         lines.append("note: %s" % note)
     lines.append("guest commands: load/unload only; no attach, no test-run")
+    if result.get("status") == "load-failed" and load.get("log_path"):
+        lines.append("log of the load: %s" % load["log_path"])
+    elif result.get("status") == "load-failed" and load.get("log_excerpt"):
+        log = load["log_excerpt"]
+        lines.append(
+            "log of the load, only its end:"
+            if len(log) == LOG_EXCERPT_CHARS else "log of the load:"
+        )
+        lines += quoted_log(log)
     return "\n".join(lines) + "\n"
 
 
@@ -3291,41 +3343,36 @@ def verification_diagnostic(result: dict) -> Diagnostic | None:
 
     ``load-failed`` with classification ``verifier`` yields
     ``MBPF502``; any other ``load-failed`` yields ``MBPF501``
-    (loader). Every other outcome yields ``None``. The diagnostic
-    classifies at a stable level; the raw loader log stays in the
-    result document and evidence, never inside the code.
+    (loader). Every other outcome yields ``None``. The code is
+    stable; the words of the verifier are in the explanation.
     """
     if result.get("status") != "load-failed":
         return None
     where = result.get("object", {}).get("path")
+    load = result.get("load", {})
+    see_log = (
+        "see the log in %s" % load["log_path"] if load.get("log_path")
+        else "see the log of the load (load.log_excerpt with --json)"
+    )
     if result.get("classification") == "verifier":
+        refusal = load.get("refusal") or {}
         return Diagnostic(
             code=CODE_VERIFIER_REJECTED,
             stage=STAGE_VERIFY_LOAD,
             severity="error",
-            explanation=(
-                "the kernel verifier rejected the program; "
-                "the raw verifier log is preserved in the "
-                "result document"
-            ),
+            explanation="the kernel refused the program: %s"
+            % (refusal.get("words") or "the log gives no reason"),
             location=where,
-            remedy=(
-                "narrow the program to the supported subset "
-                "and re-run mojobpf verify"
-            ),
+            remedy=refusal.get("remedy") or see_log,
         )
     return Diagnostic(
         code=CODE_LOADER_FAILED,
         stage=STAGE_VERIFY_LOAD,
         severity="error",
-        explanation=(
-            "the loader failed to load the object "
-            "(not a verifier rejection); "
-            "the raw loader log is preserved in the "
-            "result document"
-        ),
+        explanation="bpftool could not load the object; the kernel "
+        "verifier did not refuse it",
         location=where,
-        remedy="inspect the object and the load log, then re-run",
+        remedy=see_log,
     )
 
 

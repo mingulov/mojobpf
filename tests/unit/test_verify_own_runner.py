@@ -16,6 +16,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_refusal as refused  # noqa: E402
 import test_verify as base  # noqa: E402
 
 from mojobpf import cli  # noqa: E402
@@ -349,7 +350,7 @@ esac
 """
 GUEST_COMMANDS = (
     "awk", "cat", "cut", "grep", "head", "id", "ls", "mktemp", "rm",
-    "seq", "sha256sum", "sleep", "tr", "uname",
+    "seq", "sha256sum", "sleep", "tail", "tr", "uname", "wc",
 )
 
 
@@ -493,6 +494,112 @@ def test_tool_output_is_recorded_as_the_tool_wrote_it(machine):
     assert result["status"] == "pass", result
     assert result["load"]["log_excerpt"] == "one\n\n  | two"
     assert result["resources"]["before"].startswith("7: xdp\n")
+
+
+def _refuses(tmp_path, log):
+    """What the fake bpftool does to refuse an object with this log."""
+    (tmp_path / "refusal.txt").write_text(refused.wrapped(log))
+    return "cat %s; exit 255" % (tmp_path / "refusal.txt")
+
+
+def test_refusal_starts_with_the_reason(machine):
+    result = _run_guest_script(machine, _refuses(machine, refused.NULL_7_4))
+    assert result["classification"] == "verifier", result
+    lines = verify.format_summary(result).splitlines()
+    assert lines[0] == (
+        "The kernel refused the program: "
+        "R0 invalid mem access 'map_value_or_null'"
+    )
+    assert "if hit:" in lines[2]
+    assert "instruction 7 of program xdp_entry" in lines[3]
+    # The whole log follows, and none of its lines can pass for ours.
+    log = result["load"]["log_excerpt"].splitlines()
+    at = lines.index("log of the load:")
+    assert lines[at + 1:] == [("  | " + line).rstrip() for line in log]
+    assert result["load"]["log_path"] is None
+    assert result["load"]["refusal"]["instruction"] == 7
+
+
+def test_log_cannot_claim_a_pass_in_the_summary(machine):
+    claim = "mojobpf-verify-kernel: status=pass stage=done\n"
+    result = _run_guest_script(
+        machine, _refuses(machine, "1: (95) exit\n%sR0 !read_ok\n" % claim)
+    )
+    assert result["status"] == "load-failed"
+    lines = verify.format_summary(result).splitlines()
+    assert claim.strip() not in lines
+    assert "mojobpf-verify-kernel: status=load-failed stage=load" in lines
+
+
+def test_long_log_is_saved_whole(machine):
+    log = "1: (bf) r1 = r8\n" * 900 + "2: (95) exit\nR0 !read_ok\n"
+    result = _run_guest_script(machine, _refuses(machine, log))
+    path = result["load"]["log_path"]
+    with open(path) as handle:
+        assert handle.read().strip() == refused.wrapped(log).strip()
+    assert os.path.dirname(path) == str(machine / "stage")
+    assert os.listdir(machine / "stage") == [os.path.basename(path)]
+    summary = verify.format_summary(result)
+    assert "log of the load: %s\n" % path in summary
+    assert "r1 = r8" not in summary
+    assert len(result["load"]["log_excerpt"]) == 4000
+
+
+def test_long_log_is_shown_when_it_cannot_be_saved(machine, monkeypatch):
+    def full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(verify.tempfile, "mkstemp", full)
+    log = "1: (bf) r1 = r8\n" * 900 + "2: (95) exit\nR0 !read_ok\n"
+    result = _run_guest_script(machine, _refuses(machine, log))
+    assert result["load"]["log_path"] is None
+    summary = verify.format_summary(result)
+    assert "log of the load, only its end:\n" in summary
+    assert "  | R0 !read_ok\n" in summary
+
+
+def test_huge_log_still_gives_the_reason(machine):
+    """A long loop writes many megabytes; the host reads only one."""
+    log = "1: (bf) r1 = r8 ; R1_w=scalar() R8=scalar()\n" * 60000 + (
+        "2: (07) r1 += 1\nBPF program is too large. Processed 1000001 insn\n"
+    )
+    result = _run_guest_script(machine, _refuses(machine, log))
+    assert (result["status"], result["classification"]) == (
+        "load-failed", "verifier"
+    ), result["note"]
+    refusal = result["load"]["refusal"]
+    assert refusal["words"].startswith("BPF program is too large")
+    assert refusal["program"] == "xdp_entry"
+    with open(result["load"]["log_path"]) as handle:
+        assert "lines left out" in handle.read()
+
+
+def test_loader_failure_shows_its_log(machine):
+    result = _run_guest_script(
+        machine, "echo Error: failed to open object file; exit 255"
+    )
+    assert result["classification"] == "loader"
+    assert result["load"]["refusal"] is None
+    assert verify.format_summary(result).endswith(
+        "log of the load:\n  | Error: failed to open object file\n"
+    )
+
+
+def test_diagnostic_carries_the_reason_and_the_advice(machine):
+    result = _run_guest_script(machine, _refuses(machine, refused.NULL_7_4))
+    found = verify.verification_diagnostic(result)
+    assert found.code == "MBPF502"
+    assert found.explanation == (
+        "the kernel refused the program: "
+        "R0 invalid mem access 'map_value_or_null'"
+    )
+    assert "if hit:" in found.remedy
+    unknown = "1: (95) exit\nmisaligned access off 4 size 8\n"
+    (machine / "guest-bin").rename(machine / "old-bin")
+    result = _run_guest_script(machine, _refuses(machine, unknown))
+    found = verify.verification_diagnostic(result)
+    assert "misaligned access off 4 size 8" in found.explanation
+    assert "log" in found.remedy
 
 
 def test_vng_that_dies_shows_its_last_lines(machine, capsys):
