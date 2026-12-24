@@ -526,7 +526,8 @@ def test_doctor_strict_gates_presence_by_default():
 def test_doctor_strict_qualifies_pins_with_lockfile():
     parent = tempfile.mkdtemp(prefix="agree-strictlock-")
     bindir = _strict_bindir(parent)
-    lockfile = write_lockfile(parent, bindir)
+    lockfile = os.path.join(parent, "local.lock.json")
+    assert _lock(lockfile, bindir)[0] == cli_module.EXIT_OK
     code, out, _ = run_cli(
         ["doctor", "--strict", "--lockfile", lockfile], path=bindir
     )
