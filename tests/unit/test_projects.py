@@ -20,20 +20,18 @@ RESULTS = "".join(
 BEGIN, END = "=== begin s.sh ===\n", "=== end s.sh ===\n"
 
 
-def _boot(code, output):
-    return projects.boot("/stage", "s.sh", "v6.12", lambda argv: (
-        code, output
-    ))
+def _accept(code, output):
+    return projects.accept_guest("/stage", "s.sh", code, output)
 
 
 def test_guest_must_reach_the_end_and_exit_with_zero():
     good = BEGIN + RESULTS + END
-    assert _boot(0, good) == good
+    assert _accept(0, good) == good
     with pytest.raises(AssertionError, match="guest exit 1"):
-        _boot(1, good)
+        _accept(1, good)
     for code, output in ((0, BEGIN + RESULTS), (1, "no kernel")):
         with pytest.raises(guest_proc.GuestMissing, match="guest exit"):
-            _boot(code, output)
+            _accept(code, output)
 
 
 def test_every_project_reports_exactly_once():
