@@ -44,8 +44,9 @@ The message names every problem and what to do. In short:
 
 * **CI is still running, or failed for an outside reason:** wait or re-run
   it, then re-run the failed release job.
-* **CI has no run for the commit:** only the last commit of each push to
-  `main` is tested. Release one of those.
+* **CI has no run for the commit, or a cancelled one:** `main` tests the
+  last commit of each push, and drops a waiting run when a newer commit
+  arrives. Release a commit that was tested.
 * **The kernel report is missing or expired:** re-run all jobs of that CI
   run. GitHub allows this for 30 days, and keeps the report for 90.
 * **The tag, a version or the notes are wrong:** never move a pushed tag.
