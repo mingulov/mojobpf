@@ -328,6 +328,21 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   always fails on arrays.
 * `value[] += 1` is not atomic. Use a per-CPU map when several CPUs
   count at once and the total must be exact.
+* Short loops with a constant number of rounds are unrolled, as clang
+  does. A longer loop over packet bytes needs a length check in every
+  round: Linux 7.4 (seen on 7.4-rc4) can refuse a loop that relies on one
+  check in front of it. Compute the address once and use it for the check
+  and for the read:
+
+  ```mojo
+  for i in range(200):
+      var byte = packet_addr(frame, UInt64(i))
+      if addr_short(byte, frame, 1):
+          break
+      total += UInt64(load_u8(packet_base(byte), 0))
+  ```
+
+  (`tests/compile/test_general_programs.py::test_long_loop_with_a_check_in_every_round`)
 * A program may use up to 64 maps, any entry name, and any program
   type and section of its profile. The manifest needs no `[[maps]]`
   table. If it lists one, its facts must match the source
