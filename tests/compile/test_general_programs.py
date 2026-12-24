@@ -125,7 +125,7 @@ def execute(path, section):
     """Run over a few packets. The interpreter faults when the program uses
     a register or stack byte that it never set. Linux 6.6 must accept the
     program's loops."""
-    machine = Machine(path, section=section)
+    machine = Machine(path, section=section, forget_operands=True)
     assert machine.refused_back_edge() is None
     for packet in packets(40):
         machine.run(packet, None if section == "xdp" else bytes(192))
@@ -167,7 +167,7 @@ def packets(count, seed=7):
 
 def compare(path, model, names, *, count=400):
     """Run both sides over the same packets; return the machine."""
-    machine = Machine(path)
+    machine = Machine(path, forget_operands=True)
     state = {name: {} for name in names}
     for packet in packets(count):
         assert machine.run(packet) == model(state, packet) & 0xFFFFFFFF, (

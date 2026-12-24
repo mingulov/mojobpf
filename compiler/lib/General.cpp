@@ -9,7 +9,8 @@
 //                      that is not on its list
 //   defineOperations   gives each operation on that list the result BPF gives,
 //                      for all operands, and drops all promises about values
-//   clearStack         gives every byte of every local variable the value zero
+//   clearStack         gives every byte of every local variable the value zero,
+//                      each time its lifetime starts
 //
 // freezeResults is a second line of defense: should an undefined value still
 // arise, it is written or returned as some number and cannot make the write
@@ -1110,16 +1111,62 @@ private:
     return Error::success();
   }
 
+  // The SDK copies a struct for every map operation. Such a copy needs its
+  // stack only from its first write to the call. Return that first write (or
+  // the call) and the call, or nothing if A is any other variable.
+  //
+  // The rule: every access is a write to fixed bytes, all in the block of the
+  // one map operation and before it. Then nothing reads the copy afterwards,
+  // and in a loop each round writes the same bytes, so it is the same whether
+  // the rest is zeroed once or in every round.
+  std::pair<Instruction *, CallInst *> operandCopy(const AllocaInst &A) const {
+    CallInst *Call = nullptr;
+    SmallVector<Instruction *, 8> Writes;
+    SmallVector<const Use *, 8> Uses(make_pointer_range(A.uses()));
+    while (!Uses.empty()) {
+      const Use &U = *Uses.pop_back_val();
+      auto *I = cast<Instruction>(U.getUser());
+      if (I->isLifetimeStartOrEnd()) continue;
+      if (auto *G = dyn_cast<GetElementPtrInst>(I); G && G->hasAllConstantIndices()) {
+        append_range(Uses, make_pointer_range(G->uses()));
+        continue;
+      }
+      auto *C = dyn_cast<CallInst>(I);
+      if (C && any_of(MapCalls, [&](const MapCall &X) { return X.Call == C; })) {
+        if (Call && Call != C) return {};
+        Call = C;
+      } else if ((isa<StoreInst>(I) && U.getOperandNo() == StoreInst::getPointerOperandIndex()) ||
+                 (isa<MemIntrinsic>(I) && U.getOperandNo() == 0)) {
+        Writes.push_back(I);
+      } else {
+        return {};
+      }
+    }
+    if (!Call) return {};
+    Instruction *First = Call;
+    for (Instruction *I : Writes) {
+      if (I->getParent() != Call->getParent() || !I->comesBefore(Call)) return {};
+      if (I->comesBefore(First)) First = I;
+    }
+    return {First, Call};
+  }
+
+  // Copies for map operations can share their stack, so count the largest.
+  // Only the backend knows the final frame.
   Error checkFrames() {
     for (Function *F : functions()) {
-      uint64_t Total = 0, Largest = 0;
+      uint64_t Total = 0, Largest = 0, Shared = 0;
       const AllocaInst *Biggest = nullptr;
       for (const Instruction &I : instructions(*F))
         if (auto *A = dyn_cast<AllocaInst>(&I)) {
           uint64_t Size = A->getAllocationSize(M.getDataLayout())->getFixedValue();
-          Total = SaturatingAdd(Total, Size);
+          if (operandCopy(*A).second)
+            Shared = std::max(Shared, Size);
+          else
+            Total = SaturatingAdd(Total, Size);
           if (Size > Largest) Largest = Size, Biggest = A;
         }
+      Total = SaturatingAdd(Total, Shared);
       if (Total <= MaxFrame) continue;
       return refuse("MBPF310", "local variables need " + Twine(Total) +
                     " bytes of stack; BPF has 512",
@@ -1198,7 +1245,8 @@ private:
     }
     for (Function *F : functions()) {
       freezeResults(*F);
-      clearStack(*F, Locals[F]);
+      // Zeros in a loop would count towards the size up to which it is unrolled.
+      if (clearStack(*F, Locals[F])) removeDeadStores(*F);
       unrollLoops(*F);
       if (!Locals[F].empty()) removeDeadStores(*F);
       // The backend would pick what an old register holds.
@@ -1360,19 +1408,28 @@ private:
   }
 
   // Old stack bytes can hold kernel addresses, and the kernel lets privileged
-  // programs read them. Zero every variable that is still in memory.
-  void clearStack(Function &F, ArrayRef<AllocaInst *> Locals) {
-    // A lifetime would make the zeros undefined again where it starts.
+  // programs read them. Zero every variable that is still in memory: the copy
+  // for a map operation where it is made, so that the backend can give several
+  // of them the same place, and all others at the start. Return whether there
+  // are such copies.
+  bool clearStack(Function &F, ArrayRef<AllocaInst *> Locals) {
+    // The frontend's lifetimes would make the zeros undefined again.
     for (Instruction &I : make_early_inc_range(instructions(F)))
       if (I.isLifetimeStartOrEnd()) I.eraseFromParent();
+    bool AnyCopy = false;
     for (AllocaInst *A : Locals) {
       uint64_t Size = A->getAllocationSize(M.getDataLayout())->getFixedValue();
       if (!Size) continue;
       // Whole registers keep the block within the backend's 128 stores.
       if (Size >= 8) A->setAlignment(std::max(A->getAlign(), Align(8)));
-      IRBuilder<> B(A->getNextNode());
+      auto [First, Call] = operandCopy(*A);
+      IRBuilder<> B(Call ? First : A->getNextNode());
+      if (Call) B.CreateLifetimeStart(A);
       B.CreateMemSet(A, B.getInt8(0), Size, A->getAlign());
+      if (Call) IRBuilder<>(Call->getNextNode()).CreateLifetimeEnd(A);
+      AnyCopy |= Call != nullptr;
     }
+    return AnyCopy;
   }
 
   // Unroll short loops with a constant number of rounds, by the same pass and
@@ -1460,7 +1517,7 @@ private:
   // overlap it.
   void lowerMapCalls() {
     std::map<std::pair<StringRef, unsigned>, AllocaInst *> Cells;
-    for (const MapCall &C : MapCalls) {
+    for (MapCall &C : MapCalls) {
       IRBuilder<> B(C.Call);
       auto InCell = [&](StringRef Role, Value *V) -> Value * {
         if (V->getType()->isPointerTy()) return V;
@@ -1490,6 +1547,7 @@ private:
       New->takeName(C.Call);
       C.Call->replaceAllUsesWith(New);
       C.Call->eraseFromParent();
+      C.Call = New;
     }
   }
 };

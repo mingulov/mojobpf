@@ -346,6 +346,60 @@ return Int32(flows.update(flow, Last(Stats(1, packet_len(frame)), head)))
     compare(path, model, ("flows6",))
 
 
+def test_many_operations_on_a_large_key(tmp_path):
+    # 15 copies of 40 bytes would not fit 512 bytes. They share one place.
+    path = built(tmp_path, program(
+        FLOW + """
+
+@fieldwise_init
+struct Flow6(TrivialRegisterPassable):
+    var source: StaticTuple[UInt32, 4]
+    var destination: StaticTuple[UInt32, 4]
+    var ports: UInt32
+    var protocol: UInt32
+
+
+comptime flows = HashMap["flows", Flow6, UInt64, 4096]
+""",
+        GUARD.format(need=34) + """\
+var source = StaticTuple[UInt32, 4](
+    load_u32_le(data, 0), load_u32_le(data, 4), 0, 1
+)
+var destination = StaticTuple[UInt32, 4](fill=load_u32_le(data, 8))
+var flow = Flow6(source, destination, 0, UInt32(load_u8(data, 23)))
+"""
+        + "".join(
+            "flow.ports = %d\n_ = flows.update(flow, packet_len(frame))\n"
+            % port for port in range(12)
+        )
+        + """\
+_ = flows.delete(flow)
+flow.ports = 3
+_ = flows.delete(flow)
+flow.ports = 5
+var found = flows.lookup(flow)
+if found:
+    found[] += 1
+return 2
+""",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        for port in range(12):
+            key = number(
+                "8s2I16sII", packet[:8], 0, 1, packet[8:12] * 4, port,
+                packet[23],
+            )
+            if port not in (3, 11):
+                state["flows"][key] = len(packet) + (port == 5)
+        return PASS
+
+    assert facts(path) == {"flows": (1, 40, 8, 4096)}
+    compare(path, model, ("flows",), count=200)
+
+
 def test_struct_key_built_and_chosen_in_helpers(tmp_path):
     path = built(tmp_path, program(
         FLOW + """
