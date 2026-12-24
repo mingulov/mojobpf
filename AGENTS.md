@@ -8,7 +8,7 @@ Use **MojoBPF** for the project and `mojobpf` for the repository and CLI. The fi
 
 The product compiles actual Mojo-authored Linux eBPF programs into conventional `EM_BPF` ELF objects loadable by unmodified supported libbpf/bpftool. The kernel-side algorithm must originate in Mojo. Source-to-C translation, hidden C implementations, custom interpreters and runtime stubs do not meet this contract.
 
-This tree ships a 6-verb CLI (`mojobpf build/check/doctor/inspect/verify/test`), a versioned Mojo SDK surface, 8 supported target profiles, and 12 examples. Update public status and supported capabilities only as real functionality is verified; supported means observed in the release test runs, never merely untested.
+This tree ships a CLI (`mojobpf build/check/doctor/inspect/lock/verify/test`), a versioned Mojo SDK surface, 8 supported target profiles, and 12 examples. Update public status and supported capabilities only as real functionality is verified; supported means observed in the release test runs, never merely untested.
 
 ## Work and layout
 
