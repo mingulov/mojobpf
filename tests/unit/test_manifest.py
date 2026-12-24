@@ -25,7 +25,6 @@ from mojobpf.manifest import (  # noqa: E402
     SUPPORTED_PROFILE_IDS,
     ManifestError,
     ProfileError,
-    fixed_map_problem,
     lookup_profile,
     parse_manifest,
 )
@@ -177,9 +176,6 @@ def test_profile_registry_holds_supported_profiles():
         ("xdp", "xdp"),
         ("tracepoint", "tracepoint/syscalls/sys_enter_getpid"),
     )
-    assert profile.allowed_map_types == ("array", "percpu_array", "ringbuf")
-    assert profile.allowed_key_types == ("u32",)
-    assert profile.allowed_value_types == ("u64",)
     assert profile.helper_ids == (1, 2, 3, 5, 8, 14, 130)
     assert profile.btf_scope == "map-only"
     assert profile.entry_return == "i32"
@@ -194,9 +190,6 @@ def test_core_profile_extends_base_with_core_vocabulary():
     assert profile.byte_order == base.byte_order
     assert profile.cpu == base.cpu
     assert profile.allowed_pairs == base.allowed_pairs
-    assert profile.allowed_map_types == base.allowed_map_types
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == ("u64", "bytes4096")
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == "map-and-core"
     assert profile.entry_return == base.entry_return
@@ -211,11 +204,6 @@ def test_hash_profile_extends_base_with_hash_vocabulary():
     assert profile.byte_order == base.byte_order
     assert profile.cpu == base.cpu
     assert profile.allowed_pairs == base.allowed_pairs
-    assert profile.allowed_map_types == (
-        "array", "percpu_array", "ringbuf", "hash",
-    )
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == base.allowed_value_types
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -230,11 +218,6 @@ def test_lru_profile_extends_base_with_lru_vocabulary():
     assert profile.byte_order == base.byte_order
     assert profile.cpu == base.cpu
     assert profile.allowed_pairs == base.allowed_pairs
-    assert profile.allowed_map_types == (
-        "array", "percpu_array", "ringbuf", "lru_hash",
-    )
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == base.allowed_value_types
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -261,9 +244,6 @@ def test_reserve_profile_extends_base_with_reserve_helpers():
     assert profile.byte_order == base.byte_order
     assert profile.cpu == base.cpu
     assert profile.allowed_pairs == base.allowed_pairs
-    assert profile.allowed_map_types == base.allowed_map_types
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == base.allowed_value_types
     assert profile.helper_ids == (
         1, 2, 3, 5, 8, 14, 130, 131, 132, 133,
     )
@@ -281,9 +261,6 @@ def test_subprog_profile_extends_base_with_subprog_flag():
     assert profile.byte_order == base.byte_order
     assert profile.cpu == base.cpu
     assert profile.allowed_pairs == base.allowed_pairs
-    assert profile.allowed_map_types == base.allowed_map_types
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == base.allowed_value_types
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -301,9 +278,6 @@ def test_uprobe_profile_extends_base_with_uprobe_pair():
     assert profile.allowed_pairs == (
         base.allowed_pairs + (("uprobe", "uprobe"),)
     )
-    assert profile.allowed_map_types == base.allowed_map_types
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == base.allowed_value_types
     assert profile.helper_ids == base.helper_ids
     assert profile.btf_scope == base.btf_scope
     assert profile.entry_return == base.entry_return
@@ -359,9 +333,6 @@ def test_net_profile_extends_base_with_net_pairs():
         base.allowed_pairs
         + (("socket", "socket"), ("tc", "classifier"))
     )
-    assert profile.allowed_map_types == base.allowed_map_types
-    assert profile.allowed_key_types == base.allowed_key_types
-    assert profile.allowed_value_types == base.allowed_value_types
     assert profile.helper_ids == (1, 2, 3, 5, 8, 9, 14, 26, 130)
     assert set(profile.helper_ids) == set(base.helper_ids) | {9, 26}
     assert profile.btf_scope == base.btf_scope
@@ -504,102 +475,6 @@ def test_uprobe_plus_xdp_program_refused():
     assert "single uprobe program" in diagnostic.explanation
 
 
-def test_hash_manifest_parses_under_hash_profile():
-    text = mutate(
-        'profile = "linux-bpfel-v3"',
-        'profile = "linux-bpfel-v3-hash"\n',
-    )
-    text = mutate_in(text, 'map_type = "array"', 'map_type = "hash"\n')
-    manifest_path, _tmpdir = write_project(text)
-    manifest = parse_manifest(manifest_path)
-    assert manifest.target.profile == "linux-bpfel-v3-hash"
-    assert len(manifest.maps) == 1
-    mapping = manifest.maps[0]
-    assert mapping.map_type == "hash"
-    assert mapping.key_type == "u32"
-    assert mapping.value_type == "u64"
-    assert mapping.max_entries == 1
-
-
-def _hash_text():
-    text = mutate(
-        'profile = "linux-bpfel-v3"',
-        'profile = "linux-bpfel-v3-hash"\n',
-    )
-    return mutate_in(text, 'map_type = "array"', 'map_type = "hash"\n')
-
-
-def test_hash_profile_refuses_non_hash_kinds():
-    for refused in ("lru_hash", "array_of_maps", "prog_array"):
-        text = mutate_in(
-            _hash_text(), 'map_type = "hash"',
-            'map_type = "%s"\n' % refused,
-        )
-        diagnostic = expect_code(text, "MBPF205")
-        assert refused in diagnostic.explanation
-
-
-def test_hash_profile_refuses_bad_key_value_sizes():
-    text = mutate_in(
-        _hash_text(), 'key_type = "u32"', 'key_type = "u16"\n'
-    )
-    diagnostic = expect_code(text, "MBPF205")
-    assert "u16" in diagnostic.explanation
-    text = mutate_in(
-        _hash_text(), 'value_type = "u64"', 'value_type = "u32"\n'
-    )
-    diagnostic = expect_code(text, "MBPF205")
-    assert "u32" in diagnostic.explanation
-
-
-def test_lru_manifest_parses_under_lru_profile():
-    text = mutate(
-        'profile = "linux-bpfel-v3"',
-        'profile = "linux-bpfel-v3-lru"\n',
-    )
-    text = mutate_in(text, 'map_type = "array"', 'map_type = "lru_hash"\n')
-    manifest_path, _tmpdir = write_project(text)
-    manifest = parse_manifest(manifest_path)
-    assert manifest.target.profile == "linux-bpfel-v3-lru"
-    assert len(manifest.maps) == 1
-    mapping = manifest.maps[0]
-    assert mapping.map_type == "lru_hash"
-    assert mapping.key_type == "u32"
-    assert mapping.value_type == "u64"
-    assert mapping.max_entries == 1
-
-
-def _lru_text():
-    text = mutate(
-        'profile = "linux-bpfel-v3"',
-        'profile = "linux-bpfel-v3-lru"\n',
-    )
-    return mutate_in(text, 'map_type = "array"', 'map_type = "lru_hash"\n')
-
-
-def test_lru_profile_refuses_non_lru_kinds():
-    for refused in ("hash", "array_of_maps", "prog_array"):
-        text = mutate_in(
-            _lru_text(), 'map_type = "lru_hash"',
-            'map_type = "%s"\n' % refused,
-        )
-        diagnostic = expect_code(text, "MBPF205")
-        assert refused in diagnostic.explanation
-
-
-def test_lru_profile_refuses_bad_key_value_sizes():
-    text = mutate_in(
-        _lru_text(), 'key_type = "u32"', 'key_type = "u16"\n'
-    )
-    diagnostic = expect_code(text, "MBPF205")
-    assert "u16" in diagnostic.explanation
-    text = mutate_in(
-        _lru_text(), 'value_type = "u64"', 'value_type = "u32"\n'
-    )
-    diagnostic = expect_code(text, "MBPF205")
-    assert "u32" in diagnostic.explanation
-
-
 def test_percpu_hash_manifest_refused_under_percpu_hash_profile():
     # The profile id refuses at parse (MBPF101): per-CPU hash is
     # retained in-tree but unclaimed, so no manifest may select it.
@@ -644,12 +519,6 @@ def test_percpu_hash_profile_refuses_before_kind_checks():
     ):
         diagnostic = expect_code(text, "MBPF101")
         assert "linux-bpfel-v3-percpu-hash" in diagnostic.explanation
-
-
-def test_percpu_hash_map_type_refused():
-    text = mutate('map_type = "array"', 'map_type = "percpu_hash"\n')
-    diagnostic = expect_code(text, "MBPF205")
-    assert "percpu_hash" in diagnostic.explanation
 
 
 def test_unknown_schema_version_fails():
@@ -706,50 +575,6 @@ def test_any_entry_count_of_32_bits_parses():
         assert parse_manifest(manifest_path).maps[0].max_entries == count
 
 
-def test_bad_key_width_fails():
-    text = mutate('key_type = "u32"', 'key_type = "u16"\n')
-    expect_code(text, "MBPF205")
-
-
-def test_bad_value_width_fails():
-    text = mutate('value_type = "u64"', 'value_type = "u32"\n')
-    expect_code(text, "MBPF205")
-
-
-def test_supported_map_types_parse():
-    for kind in ("array", "percpu_array"):
-        text = mutate(
-            'map_type = "array"', 'map_type = "%s"\n' % kind
-        )
-        manifest_path, _tmpdir = write_project(text)
-        manifest = parse_manifest(manifest_path)
-        assert manifest.maps[0].map_type == kind, kind
-
-
-def test_hash_map_type_refused():
-    text = mutate('map_type = "array"', 'map_type = "hash"\n')
-    diagnostic = expect_code(text, "MBPF205")
-    assert "hash" in diagnostic.explanation
-
-
-def test_lru_map_type_refused():
-    text = mutate('map_type = "array"', 'map_type = "lru_hash"\n')
-    diagnostic = expect_code(text, "MBPF205")
-    assert "lru_hash" in diagnostic.explanation
-
-
-def test_map_in_map_type_refused():
-    text = mutate('map_type = "array"', 'map_type = "array_of_maps"\n')
-    diagnostic = expect_code(text, "MBPF205")
-    assert "array_of_maps" in diagnostic.explanation
-
-
-def test_prog_array_map_type_refused():
-    text = mutate('map_type = "array"', 'map_type = "prog_array"\n')
-    diagnostic = expect_code(text, "MBPF205")
-    assert "prog_array" in diagnostic.explanation
-
-
 def _ringbuf_text(size, key_type="none", value_type="none"):
     text = mutate('map_type = "array"', 'map_type = "ringbuf"\n')
     text = mutate_in(text, 'key_type = "u32"', 'key_type = "%s"\n' % key_type)
@@ -757,6 +582,39 @@ def _ringbuf_text(size, key_type="none", value_type="none"):
         text, 'value_type = "u64"', 'value_type = "%s"\n' % value_type
     )
     return mutate_in(text, "max_entries = 1", "max_entries = %d\n" % size)
+
+
+def _map_text(kind, key, value):
+    text = mutate('map_type = "array"', 'map_type = "%s"\n' % kind)
+    text = mutate_in(text, 'key_type = "u32"', 'key_type = "%s"\n' % key)
+    return mutate_in(
+        text, 'value_type = "u64"', 'value_type = "%s"\n' % value)
+
+
+def test_every_kind_takes_integers_of_any_size():
+    for facts in (
+        ("array", "u32", "u64"), ("percpu_array", "u32", "u8"),
+        ("hash", "u16", "i32"), ("lru_hash", "i64", "u64"),
+        ("percpu_hash", "u8", "i16"),
+    ):
+        manifest_path, _tmpdir = write_project(_map_text(*facts))
+        (entry,) = parse_manifest(manifest_path).maps
+        assert (entry.map_type, entry.key_type, entry.value_type) == facts
+
+
+def test_a_map_table_outside_the_kinds_and_sizes_is_refused():
+    for facts, wrong, known in (
+        (("array_of_maps", "u32", "u64"), "array_of_maps", "percpu_array"),
+        (("hash", "u128", "u64"), "u128", "u64"),
+        (("hash", "bytes4096", "u64"), "bytes4096", "u64"),
+        (("hash", "u32", "f32"), "f32", "u32"),
+        (("hash", "none", "u64"), "none", "u32"),
+        (("ringbuf", "u32", "none"), "u32", "none"),
+        (("ringbuf", "none", "u64"), "u64", "none"),
+    ):
+        diagnostic = expect_code(_map_text(*facts), "MBPF205")
+        for word in (repr(wrong), known, "mojobpf_map0"):
+            assert word in diagnostic.explanation, diagnostic
 
 
 def test_ringbuf_sizes():
@@ -767,18 +625,6 @@ def test_ringbuf_sizes():
         diagnostic = expect_code(_ringbuf_text(size), "MBPF205")
         assert str(size) in diagnostic.explanation
         assert "power of two" in diagnostic.remedy
-
-
-def test_ringbuf_key_vocabulary_refused():
-    diagnostic = expect_code(_ringbuf_text(4096, key_type="u32"), "MBPF205")
-    assert "of a ringbuf map" in diagnostic.explanation
-
-
-def test_ringbuf_value_vocabulary_refused():
-    diagnostic = expect_code(
-        _ringbuf_text(131072, value_type="u64"), "MBPF205"
-    )
-    assert "of a ringbuf map" in diagnostic.explanation
 
 
 def test_conflicting_section_and_program_type_fails():
@@ -1090,87 +936,6 @@ def test_parse_rejects_control_char_license():
         'kernel_license = "Apache-2.0\\u0007 WITH LLVM-exception"\n',
     )
     expect_code(text, "MBPF209")
-
-
-# --- maps declared in the source ---------------------------------------
-
-SOURCE_MAP = (
-    'from mojobpf.maps import HashMap\n'
-    'comptime seen = HashMap["seen", UInt16, UInt32, 1000]\n'
-)
-SOURCE_MAP_TABLE = """
-[[maps]]
-name = "seen"
-map_type = "hash"
-key_type = "u16"
-value_type = "u32"
-max_entries = 1000
-"""
-NO_MAPS = VALID_MANIFEST[:VALID_MANIFEST.index("[[maps]]")]
-
-
-def write_source_map_project(manifest_text, source=SOURCE_MAP, **modules):
-    manifest_path, tmpdir = write_project(manifest_text)
-    texts = {"xdp": source, **modules}
-    for name, text in texts.items():
-        with open(
-            os.path.join(tmpdir, "src", name + ".mojo"), "w",
-            encoding="utf-8",
-        ) as handle:
-            handle.write(text)
-    return manifest_path
-
-
-def test_source_maps_may_be_listed_with_their_facts():
-    path = write_source_map_project(NO_MAPS + SOURCE_MAP_TABLE)
-    (entry,) = parse_manifest(path).maps
-    assert (entry.name, entry.max_entries) == ("seen", 1000)
-
-
-def test_source_maps_have_no_count_limit_of_two():
-    tables = "".join(
-        SOURCE_MAP_TABLE.replace('"seen"', '"seen%d"' % index)
-        for index in range(5)
-    )
-    path = write_source_map_project(NO_MAPS + tables)
-    assert len(parse_manifest(path).maps) == 5
-
-
-def test_source_maps_in_an_imported_module():
-    path = write_source_map_project(
-        NO_MAPS + SOURCE_MAP_TABLE, source="from shared import seen\n",
-        shared=SOURCE_MAP,
-    )
-    assert len(parse_manifest(path).maps) == 1
-
-
-def test_wide_map_tables_need_a_source_declaration():
-    expect_code(NO_MAPS + SOURCE_MAP_TABLE, "MBPF205")
-
-
-def test_listed_source_map_facts_are_bounded():
-    for anchor, line, word in (
-        ('map_type = "hash"', 'map_type = "queue"\n', "percpu_array"),
-        ('key_type = "u16"', 'key_type = "u128"\n', "u64"),
-    ):
-        path = write_source_map_project(
-            NO_MAPS + mutate_in(SOURCE_MAP_TABLE, anchor, line)
-        )
-        try:
-            parse_manifest(path)
-        except ManifestError as exc:
-            assert exc.diagnostic.code == "MBPF205", exc.diagnostic
-            assert word in exc.diagnostic.explanation, exc.diagnostic
-            assert "[[maps]]" in exc.diagnostic.remedy, exc.diagnostic
-        else:
-            raise AssertionError("accepted %s" % line)
-
-
-def test_fixed_map_rules_can_be_applied_later():
-    path = write_source_map_project(NO_MAPS + SOURCE_MAP_TABLE)
-    assert fixed_map_problem(parse_manifest(path)).code == "MBPF205"
-    path, _ = write_project(VALID_MANIFEST)
-    assert fixed_map_problem(parse_manifest(path)) is None
 
 
 def _direct_run():

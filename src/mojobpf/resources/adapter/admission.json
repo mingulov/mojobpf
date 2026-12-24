@@ -16,17 +16,6 @@
           "tracepoint/syscalls/sys_enter_getpid"
         ]
       ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
-      ],
       "helper_ids": [
         1,
         2,
@@ -57,18 +46,6 @@
           "tracepoint",
           "tracepoint/syscalls/sys_enter_getpid"
         ]
-      ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64",
-        "bytes4096"
       ],
       "helper_ids": [
         1,
@@ -101,18 +78,6 @@
           "tracepoint/syscalls/sys_enter_getpid"
         ]
       ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf",
-        "hash"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
-      ],
       "helper_ids": [
         1,
         2,
@@ -143,18 +108,6 @@
           "tracepoint",
           "tracepoint/syscalls/sys_enter_getpid"
         ]
-      ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf",
-        "lru_hash"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
       ],
       "helper_ids": [
         1,
@@ -195,17 +148,6 @@
           "classifier"
         ]
       ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
-      ],
       "helper_ids": [
         1,
         2,
@@ -238,17 +180,6 @@
           "tracepoint",
           "tracepoint/syscalls/sys_enter_getpid"
         ]
-      ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
       ],
       "helper_ids": [
         1,
@@ -284,17 +215,6 @@
           "tracepoint/syscalls/sys_enter_getpid"
         ]
       ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
-      ],
       "helper_ids": [
         1,
         2,
@@ -329,17 +249,6 @@
           "uprobe",
           "uprobe"
         ]
-      ],
-      "allowed_map_types": [
-        "array",
-        "percpu_array",
-        "ringbuf"
-      ],
-      "allowed_key_types": [
-        "u32"
-      ],
-      "allowed_value_types": [
-        "u64"
       ],
       "helper_ids": [
         1,

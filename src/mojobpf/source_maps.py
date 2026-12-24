@@ -9,20 +9,13 @@ compares them with the finished object and with the manifest. It does
 not use anything the lowering reports, so a lowering mistake cannot
 hide itself.
 
-Before the frontend has run, only the source text can tell whether
-the wider rules for such programs apply. :func:`sources_declare_maps`
-answers that with a word search. It is a hint: a wrong "yes" is
-corrected after the frontend, when the 1.0.x rules are applied to
-every program without such a map operation.
-
 Standard library only.
 """
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .diagnostics import Diagnostic, MojobpfError, SEVERITY_ERROR
@@ -31,8 +24,6 @@ from .inspect import (
     object_map_specs,
     object_map_value_sizes,
 )
-from .safeio import MOJO_LIMIT, read_capped
-from .sdk import sdk_dir
 
 STAGE_SOURCE_MAPS = "build.backend"
 
@@ -51,19 +42,6 @@ INTEGER_SIZES = {
     for size in (1, 2, 4, 8)
 }
 
-_DECLARATION_WORDS = re.compile(
-    r"\b(?:Map|ArrayMap|HashMap|LruHashMap|PercpuArrayMap|PercpuHashMap)\b"
-    r"|__mojobpf_map_"
-)
-_DECLARATION = re.compile(
-    r"\b(?:Map|ArrayMap|HashMap|LruHashMap|PercpuArrayMap|PercpuHashMap)"
-    r"\s*\["
-)
-_DOCSTRING = re.compile(r'""".*?"""', re.DOTALL)
-# What the 1.0.x map handles and operations leave in the output.
-_FIXED_MAP_OPERATION = re.compile(
-    r"mojobpf_map\d|__mojobpf_(?:lookup|update|delete_elem|ringbuf_\w+)_v1"
-)
 # Any map operation, even one with facts the lowering will refuse. The
 # adapter service selects the general lowering by the same pattern.
 _ANY_OPERATION = re.compile(
@@ -87,90 +65,19 @@ class SourceMap:
     max_entries: int
 
 
-def _source_texts(
-    manifest_path: str, sources: Iterable[str]
-) -> Iterator[tuple[str, str]]:
-    """The path and text of each source, then of each imported module."""
-    # The inputs module itself imports the manifest module.
-    from .inputs import InputError, discover_imports, resolve_under_root
-
-    project = os.path.dirname(os.path.abspath(manifest_path))
-    try:
-        paths = [
-            path
-            for path in (os.path.join(project, name) for name in sources)
-            if resolve_under_root(path, os.path.realpath(project))
-        ]
-    except ValueError:  # a NUL byte, refused by the manifest parser
-        return
-
-    def texts(names: Iterable[str]) -> Iterator[tuple[str, str]]:
-        for name in names:
-            try:
-                data = read_capped(name, limit=MOJO_LIMIT, kind="Mojo source")
-            except (OSError, ValueError):
-                continue
-            yield name, data.decode("utf-8", "replace")
-
-    yield from texts(paths)
-    try:
-        imports = discover_imports(
-            tuple(paths), project_dir=project, sdk_dir=sdk_dir()
-        )
-    except (InputError, OSError, ValueError):
-        return
-    yield from texts(imports)
-
-
-def sources_declare_maps(
-    manifest_path: str, sources: Iterable[str]
-) -> bool:
-    """Whether a source or a module it imports names a map type."""
-    return any(
-        _DECLARATION_WORDS.search(text)
-        for _, text in _source_texts(manifest_path, sources)
-    )
-
-
-def unused_declaration(
-    manifest_path: str, source: str, ir_text: str
-) -> Diagnostic | None:
-    """Explain why a program with a map declaration got the 1.0.x rules.
-
-    ``ir_text`` is the frontend's output, which has no operation on a
-    source-declared map. The answer is ``None`` when the program uses
-    the 1.0.x maps, or when no source line declares a map.
-    """
-    if _FIXED_MAP_OPERATION.search(ir_text):
-        return None
-    for path, text in _source_texts(manifest_path, [source]):
-        # Blank out docstrings, keeping the line numbers.
-        code = _DOCSTRING.sub(lambda m: "\n" * m[0].count("\n"), text)
-        for number, line in enumerate(code.splitlines(), 1):
-            if _DECLARATION.search(line.partition("#")[0]):
-                return Diagnostic(
-                    code="MBPF338",
-                    stage="build.frontend",
-                    severity=SEVERITY_ERROR,
-                    explanation="the program declares maps but never uses "
-                    "one, so the rules for programs without them apply",
-                    location="%s:%d: %s" % (path, number, line),
-                    remedy="call lookup, update or delete on a declared "
-                    "map, or remove the declarations",
-                )
-    return None
-
-
 def manifest_map_problem(entry) -> str | None:
-    """Why a ``[[maps]]`` entry cannot describe a source-declared map."""
-    if entry.map_type not in MAP_KINDS:
-        return "map_type %r is not one of: %s" % (
-            entry.map_type, ", ".join(MAP_KINDS),
+    """Why a ``[[maps]]`` entry describes no map this version can build."""
+    if entry.map_type == "ringbuf":  # a ring buffer has no key or value
+        types = (("key_type", ("none",)), ("value_type", ("none",)))
+    else:
+        types = (
+            ("key_type", tuple(INTEGER_SIZES)),
+            ("value_type", (*INTEGER_SIZES, "bytes4096")),
         )
-    for field in ("key_type", "value_type"):
-        if getattr(entry, field) not in INTEGER_SIZES:
-            return "%s %r is not one of: %s" % (
-                field, getattr(entry, field), ", ".join(INTEGER_SIZES),
+    for field, allowed in (("map_type", tuple(OBJECT_KINDS)), *types):
+        if getattr(entry, field) not in allowed:
+            return "%s %r of map %r is not one of: %s" % (
+                field, getattr(entry, field), entry.name, ", ".join(allowed),
             )
     return None
 

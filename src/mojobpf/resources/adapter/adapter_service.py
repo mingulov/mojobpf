@@ -100,9 +100,6 @@ _PROFILE_FIELD_NAMES = (
     "byte_order",
     "cpu",
     "allowed_pairs",
-    "allowed_map_types",
-    "allowed_key_types",
-    "allowed_value_types",
     "helper_ids",
     "btf_scope",
     "entry_return",
@@ -189,9 +186,6 @@ def _validate_admission_entry(profile_id, entry):
     _text("profile_id")
     _text("byte_order")
     _text("cpu")
-    _strs("allowed_map_types")
-    _strs("allowed_key_types")
-    _strs("allowed_value_types")
     _ints("helper_ids")
     _text("btf_scope")
     _text("entry_return")
@@ -389,7 +383,11 @@ MAP_TYPE_NUMBERS = {
     "hash": 1, "array": 2, "percpu_hash": 5, "percpu_array": 6,
     "lru_hash": 9, "ringbuf": 27,
 }
-MAP_ITEM_BYTES = {"none": 0, "u32": 4, "u64": 8, "bytes4096": 4096}
+MAP_ITEM_BYTES = {
+    "none": 0, "bytes4096": 4096,
+    **{"%s%d" % (sign, 8 * size): size
+       for sign in "ui" for size in (1, 2, 4, 8)},
+}
 
 
 def _handle_maps(text, manifest):
@@ -465,7 +463,7 @@ def _author_general_spec(text, manifest_path, profile_id):
 
 
 def _run_lowering(lower, spec, input_ir, output_dir):
-    """Run ``mojobpf-lower``; return (adapted_path, refusal).
+    """Run ``mojobpf-lower``; return (adapted_path, warnings, refusal).
 
     ``--mode general --input <ll> --spec <json> --output <ll> --report
     <json>`` with exit 0 and a report of that mode. A refusal of the
@@ -493,21 +491,21 @@ def _run_lowering(lower, spec, input_ir, output_dir):
             env=_spawn_env(),
         )
     except subprocess.TimeoutExpired:
-        return None, RouteRefused(
+        return None, [], RouteRefused(
             "the lowering timed out after %ds" % LOWER_TIMEOUT_S,
             "retry with a responsive lowering binary",
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, RouteRefused(
+        return None, [], RouteRefused(
             "the lowering failed to run: %s" % exc,
             "check the mojobpf-lower binary",
         )
     if proc.returncode == 4:
         reported = _reported_refusal(report_path)
         if reported is not None:
-            return None, reported
+            return None, [], reported
     if proc.returncode != 0:
-        return None, RouteRefused(
+        return None, [], RouteRefused(
             "the lowering refused %s (exit %d): %s"
             % (spec.get("entry"), proc.returncode,
                _bounded((proc.stderr or proc.stdout or "").strip())),
@@ -517,21 +515,38 @@ def _run_lowering(lower, spec, input_ir, output_dir):
         with open(report_path, encoding="utf-8") as handle:
             report = json.load(handle)
     except (OSError, ValueError, RecursionError) as exc:
-        return None, RouteRefused(
+        return None, [], RouteRefused(
             "the lowering emitted no report: %s" % exc,
             "check the mojobpf-lower binary",
         )
     if not isinstance(report, dict) or report.get("mode") != "general":
-        return None, RouteRefused(
+        return None, [], RouteRefused(
             "the lowering's report is not a general report",
             "check the mojobpf-lower binary",
         )
     if not os.path.isfile(output_path):
-        return None, RouteRefused(
+        return None, [], RouteRefused(
             "the lowering produced no output IR",
             "check the mojobpf-lower binary",
         )
-    return output_path, None
+    try:
+        warnings = [_reported(item, "warning") for item in report["warnings"]]
+    except (KeyError, TypeError, ValueError):
+        return None, [], RouteRefused(
+            "the lowering's report has no usable list of warnings",
+            "use the mojobpf-lower that belongs to this version of mojobpf",
+        )
+    return output_path, warnings, None
+
+
+def _reported(item, severity):
+    """One finding of the lowering's report."""
+    if not CODE_RE.match(item["code"]):
+        raise ValueError("not a diagnostic code")
+    return _diagnostic(
+        item["code"], item["stage"], _bounded(item["explanation"]),
+        location=item["location"], remedy=item["remedy"], severity=severity,
+    )
 
 
 def _reported_refusal(report_path):
@@ -539,12 +554,7 @@ def _reported_refusal(report_path):
     try:
         with open(report_path, encoding="utf-8") as handle:
             (item,) = json.load(handle)["diagnostics"]
-        if not CODE_RE.match(item["code"]):
-            return None
-        return LoweringRefused(_diagnostic(
-            item["code"], item["stage"], _bounded(item["explanation"]),
-            location=item["location"], remedy=item["remedy"],
-        ))
+        return LoweringRefused(_reported(item, "error"))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -564,13 +574,13 @@ def _general_response(text, request):
     if refusal is None:
         lower, refusal = _resolve_lower()
     if refusal is None:
-        adapted_path, refusal = _run_lowering(
+        adapted_path, warnings, refusal = _run_lowering(
             lower, spec, input_ir, request["output_dir"]
         )
     if refusal is not None:
         return failed(refusal.to_diagnostic(location=input_ir))
     return _response(
-        True, {"adapted_ir": adapted_path, "route": "general"}, []
+        True, {"adapted_ir": adapted_path, "route": "general"}, warnings
     )
 
 

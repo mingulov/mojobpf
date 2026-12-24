@@ -54,7 +54,7 @@ from .diagnostics import (
 )
 from .models import is_int
 from .safeio import MANIFEST_LIMIT, read_capped
-from .source_maps import manifest_map_problem, sources_declare_maps
+from .source_maps import manifest_map_problem
 
 MANIFEST_SCHEMA_VERSION = 1
 
@@ -431,12 +431,6 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
             "wider builds need a reviewed route",
         )
 
-    # The profile's map types do not apply to maps declared in the source. The question is only asked when a rule fails.
-    def declared_in_source() -> bool:
-        return sources_declare_maps(
-            where, [program.source for program in programs]
-        )
-
     maps: list[MapEntry] = []
     seen_maps: set[str] = set()
     for index, item in enumerate(maps_raw):
@@ -484,6 +478,15 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
             value_type=value_type,
             max_entries=max_entries,
         )
+        problem = manifest_map_problem(entry)
+        if problem is not None:
+            raise _fail(
+                "MBPF205",
+                problem,
+                "%s: %s" % (where, slot),
+                "correct the [[maps]] entry; maps declared in the source "
+                "need none",
+            )
         if not _entries_are_valid(entry):
             raise _fail(
                 "MBPF205",
@@ -493,19 +496,6 @@ def parse_manifest(path: str | Path) -> ProjectManifest:
                 "bytes: a power of two and a multiple of %d"
                 % (MAX_MAP_ENTRIES, PAGE_SIZE),
             )
-        refusal = _map_refusal(profile, entry, where, slot)
-        if refusal is not None:
-            if not declared_in_source():
-                raise refusal
-            problem = manifest_map_problem(entry)
-            if problem is not None:
-                raise _fail(
-                    "MBPF205",
-                    problem,
-                    "%s: %s" % (where, slot),
-                    "state the facts the source declares, or remove the "
-                    "[[maps]] entry: maps declared in the source need none",
-                )
         maps.append(entry)
 
     base = manifest_path.parent.resolve()
@@ -581,50 +571,6 @@ def _entries_are_valid(entry: MapEntry) -> bool:
     if entry.map_type == "ringbuf" and (size & (size - 1) or size % PAGE_SIZE):
         return False
     return 1 <= size <= MAX_MAP_ENTRIES
-
-
-def _map_refusal(
-    profile: TargetProfile, entry: MapEntry, where: str, slot: str
-) -> ManifestError | None:
-    """Apply the profile's map types to a map of the SDK's handles."""
-    if entry.map_type == "ringbuf":
-        # A ring buffer has neither key nor value.
-        keys = values = ("none",)
-    else:
-        keys, values = profile.allowed_key_types, profile.allowed_value_types
-    for field, allowed in (
-        ("map_type", profile.allowed_map_types),
-        ("key_type", keys),
-        ("value_type", values),
-    ):
-        if getattr(entry, field) not in allowed:
-            return _fail(
-                "MBPF205",
-                "%s %r of a %s map is not supported by profile %r"
-                % (field, getattr(entry, field), entry.map_type,
-                   profile.profile_id),
-                "%s: %s" % (where, slot),
-                "use %s in {%s}, or declare the map in the Mojo source"
-                % (field, ", ".join(allowed)),
-            )
-    return None
-
-
-def fixed_map_problem(manifest: ProjectManifest) -> Diagnostic | None:
-    """Why the maps of ``manifest`` do not fit the SDK's handles.
-
-    :func:`parse_manifest` lets wider map entries pass when a source
-    seems to declare its own maps. The driver calls this for each
-    program that turns out not to.
-    """
-    profile = lookup_profile(manifest.target.profile)
-    for index, entry in enumerate(manifest.maps):
-        refusal = _map_refusal(
-            profile, entry, manifest.manifest_path, "maps[%d]" % index
-        )
-        if refusal is not None:
-            return refusal.diagnostic
-    return None
 
 
 def _require_table(data: dict, where: str, key: str) -> dict:

@@ -213,7 +213,6 @@ from .inspect import (
 )
 from .manifest import (
     ManifestError,
-    fixed_map_problem,
     parse_manifest,
 )
 from .models import (
@@ -239,7 +238,6 @@ from .source_maps import (
     manifest_maps,
     manifest_problem,
     object_problem,
-    unused_declaration,
     unused_map_problem,
 )
 from .toolchain import (
@@ -1883,7 +1881,7 @@ def _enrich_audit_diagnostics(
 ) -> None:
     """Rewrite audit locations to source file:line excerpts.
 
-    Runs only after the adapter already failed: re-emits this
+    Runs only after the lowering reported something: re-emits this
     program's source with line tables, verifies the re-emit against
     the audited IR positionally, and rewrites each ``MBPF3xx``
     "line N" location to ``<file>:<line>: <excerpt>``. Findings
@@ -2241,14 +2239,21 @@ def _build_stages(
                 diagnostics, commands, provenance, work_dir=kept
             )
 
-        source_ir, problem = _frontend_rules_outcome(
-            manifest, index, raw_path
-        )
-        if source_ir is not None:
-            drift = frontend_dialect_problem(source_ir, *dialect_facts)
-            if drift is None and has_unfamiliar_attributes(source_ir):
-                drift = probed_drift()
-            problem = drift or problem
+        try:
+            source_ir = read_capped(
+                raw_path, limit=IR_LIMIT, kind="frontend IR"
+            ).decode("utf-8")
+        except (OSError, ValueError) as exc:
+            problem = _step_failure(
+                STAGE_BUILD_FRONTEND,
+                "cannot read the frontend's output: %s" % exc,
+                raw_path,
+                "retry the build",
+            )
+        else:
+            problem = frontend_dialect_problem(source_ir, *dialect_facts)
+            if problem is None and has_unfamiliar_attributes(source_ir):
+                problem = probed_drift()
         if problem is not None:
             diagnostics.append(problem)
             kept = _finish_workdir(request, workdir)
@@ -2256,6 +2261,7 @@ def _build_stages(
                 diagnostics, commands, provenance, work_dir=kept
             )
 
+        reported = len(diagnostics)
         adapted = _run_adapter(
             request, manifest, workdir, entry, raw_path, adapter_dir,
             diagnostics, commands,
@@ -2289,18 +2295,10 @@ def _build_stages(
                 snapshot=snapshot,
             )
 
+        # A warning of the lowering names a line of its input, too.
+        if len(diagnostics) > reported:
+            name_source_lines()
         if adapted is None:
-            unused = None if has_source_maps(source_ir) else (
-                _unused_declaration(manifest, index, source_ir)
-            )
-            if unused is not None:
-                diagnostics[:] = [
-                    *(d for d in diagnostics
-                      if d.severity != SEVERITY_ERROR),
-                    unused,
-                ]
-            else:
-                name_source_lines()
             kept = _finish_workdir(request, workdir)
             return _fail_result(
                 diagnostics, commands, provenance, work_dir=kept
@@ -2382,42 +2380,6 @@ def _build_stages(
     return _publish_generation(
         request, manifest, seal, workdir, staged, provenance,
         diagnostics, commands, tuple(routes),
-    )
-
-
-def _frontend_rules_outcome(
-    manifest, index: int, raw_path: str
-) -> tuple[str | None, Diagnostic | None]:
-    """Settle which manifest rules bind one compiled program.
-
-    Returns the frontend's output and the refusal, if any. Before the
-    frontend ran, the source text was only a hint that the program
-    declares its own maps; its output is certain.
-    """
-    try:
-        text = read_capped(
-            raw_path, limit=IR_LIMIT, kind="frontend IR"
-        ).decode("utf-8")
-    except (OSError, ValueError) as exc:
-        return None, _step_failure(
-            STAGE_BUILD_FRONTEND,
-            "cannot read the frontend's output: %s" % exc,
-            raw_path,
-            "retry the build",
-        )
-    if has_source_maps(text):
-        return text, None
-    problem = fixed_map_problem(manifest)
-    if problem is not None:
-        problem = _unused_declaration(manifest, index, text) or problem
-    return text, problem
-
-
-def _unused_declaration(
-    manifest, index: int, ir_text: str
-) -> Diagnostic | None:
-    return unused_declaration(
-        manifest.manifest_path, manifest.programs[index].source, ir_text
     )
 
 
@@ -2745,6 +2707,11 @@ def _std_pair_present(messages):
     )
 
 
+# What Mojo says about two maps of one name with different key or value types,
+# with a place inside its own library.
+_TWO_SIGNATURES = "existing function with conflicting signature"
+
+
 def _step_remedy(step, stderr):
     """Return the step-failure remedy, naming env activation on std loss.
 
@@ -2780,6 +2747,11 @@ def _step_remedy(step, stderr):
                     "share/max) and retry; bare-PATH mojo "
                     "cannot find its standard library"
                 )
+        if _TWO_SIGNATURES in stderr:
+            return (
+                "one map name has two declarations with different types: "
+                "declare each map once and import it where it is used"
+            )
     return "fix the reported error; --save-temps keeps the full tool log"
 
 

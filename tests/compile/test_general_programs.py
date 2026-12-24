@@ -954,13 +954,20 @@ return 2
 
 def test_missing_null_check_still_builds(tmp_path):
     # The kernel refuses this program, and so does the interpreter; the build
-    # does not.
-    path = built(tmp_path, program(
-        'comptime hits = ArrayMap["hits", UInt64, 1]',
-        "hits.lookup(0)[] += 1\nreturn 2\n",
-    ), runs=False)
+    # does not: it warns.
+    source = program('comptime hits = ArrayMap["hits", UInt64, 1]',
+                     "hits.lookup(0)[] += 1\nreturn 2\n")
+    result = build(tmp_path, source)
+    assert result.success, result.diagnostics
+    (warning,) = result.diagnostics
+    assert (warning.code, warning.severity) == ("MBPF340", "warning"), warning
+    assert "'hits'" in warning.explanation, warning
+    path, number, excerpt = warning.location.split(":", 2)
+    assert path == str(tmp_path / "project" / "prog.mojo"), warning
+    assert source.splitlines()[int(number) - 1] == excerpt[1:], warning
+    assert "hits.lookup(0)[] += 1" in excerpt, warning
     with pytest.raises(Fault, match="before its test for null"):
-        execute(path, "xdp")
+        execute(tmp_path / "out" / "general.bpf.o", "xdp")
 
 
 def test_no_inline_function_under_the_subprogram_profile(tmp_path):
@@ -1609,15 +1616,19 @@ def test_map_table_must_match_the_source(tmp_path, table, words):
     assert "[[maps]]" in diagnostic.remedy, diagnostic
 
 
-@pytest.mark.parametrize("entry,maps", [
-    ("anything", ""), ("xdp_entry", map_table("hits")),
-], ids=["free-entry", "listed"])
-def test_a_declared_map_that_no_operation_uses(tmp_path, entry, maps):
-    check_refusal(
-        tmp_path, program(HITS, "return 2\n", entry=entry), "MBPF338",
-        HITS, ("declares maps but never uses one",), "remove",
-        entry=entry, maps=maps, stage="build.frontend",
-    )
+def test_one_map_with_an_integer_key_and_a_struct_key(tmp_path):
+    # Mojo refuses this itself, with a place in its own library.
+    diagnostic = refused(tmp_path, program("""\
+@fieldwise_init
+struct Port(TrivialRegisterPassable):
+    var number: UInt32
+
+
+comptime a = HashMap["m", UInt32, UInt64, 4]
+comptime b = HashMap["m", Port, UInt64, 4]
+""", "_ = a.delete(1)\n_ = b.delete(Port(1))\nreturn 2\n"))
+    assert diagnostic.stage == "build.frontend", diagnostic
+    assert "declare each map once" in diagnostic.remedy, diagnostic
 
 
 def test_an_unused_map_is_not_in_the_object(tmp_path):
