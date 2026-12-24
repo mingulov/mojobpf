@@ -44,6 +44,8 @@ namespace {
 // Kernel limits: BPF_OBJ_NAME_LEN minus the NUL, MAX_USED_MAPS and
 // MAX_BPF_STACK.
 constexpr unsigned MaxMapName = 15, MaxMaps = 64, MaxFrame = 512;
+// The largest struct or array, in scalars, that is split into values.
+constexpr unsigned MaxLeaves = 64;
 constexpr StringLiteral MapPrefix = "__mojobpf_map_";
 
 // --- diagnostics ---------------------------------------------------------
@@ -255,7 +257,91 @@ void hoistFixedAllocas(Function &F) {
       A->moveBefore(Entry.getFirstInsertionPt());
 }
 
-void simplify(Module &M) {
+// The position of every scalar in a struct or array.
+void collectLeaves(Type *T, SmallVector<unsigned, 4> &Path,
+                   SmallVectorImpl<SmallVector<unsigned, 4>> &Leaves) {
+  if (!T->isAggregateType()) {
+    Leaves.push_back(Path);
+    return;
+  }
+  uint64_t Count = T->isStructTy() ? T->getStructNumElements() : T->getArrayNumElements();
+  for (uint64_t I = 0; I < Count && Leaves.size() <= MaxLeaves; ++I) {
+    Path.push_back(I);
+    collectLeaves(ExtractValueInst::getIndexedType(T, I), Path, Leaves);
+    Path.pop_back();
+  }
+}
+
+// A function that returns a struct from two places leaves a phi or select of
+// the whole struct. Choose each of its scalars instead.
+void splitAggregateChoices(Function &F) {
+  SmallVector<Instruction *, 4> Choices;
+  for (Instruction &I : instructions(F))
+    if (isa<PHINode, SelectInst>(I) && I.getType()->isAggregateType()) Choices.push_back(&I);
+  for (Instruction *I : Choices) {
+    auto *Phi = dyn_cast<PHINode>(I);
+    // The result of an invoke has no place for the split; it is refused later.
+    if (Phi && any_of(Phi->incoming_values(), [](Value *V) {
+          auto *From = dyn_cast<Instruction>(V);
+          return From && From->isTerminator();
+        }))
+      continue;
+    SmallVector<unsigned, 4> Path;
+    SmallVector<SmallVector<unsigned, 4>, 8> Leaves;
+    collectLeaves(I->getType(), Path, Leaves);
+    if (Leaves.size() > MaxLeaves) continue;
+    IRBuilder<> Here(I), After(I);
+    if (Phi) After.SetInsertPoint(I->getParent(), I->getParent()->getFirstInsertionPt());
+    After.SetCurrentDebugLocation(I->getDebugLoc());
+    Value *Whole = PoisonValue::get(I->getType());
+    for (ArrayRef<unsigned> Leaf : Leaves) {
+      Value *Part;
+      if (Phi) {
+        auto *Choice = Here.CreatePHI(ExtractValueInst::getIndexedType(I->getType(), Leaf),
+                                      Phi->getNumIncomingValues());
+        // One block may enter over several edges, always with one value.
+        SmallDenseMap<BasicBlock *, Value *> Known;
+        for (auto [Value, From] : zip(Phi->incoming_values(), Phi->blocks())) {
+          auto *&Given = Known[From];
+          if (!Given) Given = IRBuilder<>(From->getTerminator()).CreateExtractValue(Value, Leaf);
+          Choice->addIncoming(Given, From);
+        }
+        Part = Choice;
+      } else {
+        auto *Select = cast<SelectInst>(I);
+        Part = Here.CreateSelect(Select->getCondition(),
+                                 Here.CreateExtractValue(Select->getTrueValue(), Leaf),
+                                 Here.CreateExtractValue(Select->getFalseValue(), Leaf));
+      }
+      Whole = After.CreateInsertValue(Whole, Part, Leaf);
+    }
+    I->replaceAllUsesWith(Whole);
+    I->eraseFromParent();
+  }
+}
+
+// Use the scalars that were put into a struct instead of taking them out.
+void foldAggregates(Function &F) {
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *Taken = dyn_cast<ExtractValueInst>(&I);
+      Value *Known = Taken ? FindInsertedValue(Taken->getAggregateOperand(), Taken->getIndices(),
+                                               Taken->getIterator())
+                           : nullptr;
+      if (!Known || Known == Taken) continue;
+      Taken->replaceAllUsesWith(Known);
+      Taken->eraseFromParent();
+      Changed = true;
+    }
+  }
+  SmallVector<WeakTrackingVH, 16> Unused;
+  for (Instruction &I : instructions(F))
+    if (isa<InsertValueInst, ExtractValueInst, PHINode>(I)) Unused.push_back(&I);
+  RecursivelyDeleteTriviallyDeadInstructionsPermissive(Unused);
+}
+
+void runPasses(Function &F, FunctionPassManager &FPM) {
   LoopAnalysisManager LAM;
   FunctionAnalysisManager FAM;
   CGSCCAnalysisManager CAM;
@@ -266,6 +352,10 @@ void simplify(Module &M) {
   PB.registerFunctionAnalyses(FAM);
   PB.registerLoopAnalyses(LAM);
   PB.crossRegisterProxies(LAM, FAM, CAM, MAM);
+  FPM.run(F, FAM);
+}
+
+void simplify(Module &M) {
   FunctionPassManager FPM;
   ScalarizerPassOptions Lanes;
   Lanes.ScalarizeLoadStore = true;
@@ -276,7 +366,10 @@ void simplify(Module &M) {
     if (F.isDeclaration()) continue;
     splitOneLaneCasts(F);
     hoistFixedAllocas(F);
-    FPM.run(F, FAM);
+    splitAggregateChoices(F);
+    foldAggregates(F);
+    runPasses(F, FPM);
+    foldAggregates(F);
   }
 }
 
