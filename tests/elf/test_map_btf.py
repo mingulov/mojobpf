@@ -8,8 +8,7 @@ executable section holding exactly one function (``xdp_entry``), the
 exact license bytes, exactly one ``call 1`` (lookup) and one ``call
 2`` (update), two map relocations against the ``.maps`` symbol, a
 32-byte all-zero ``.maps`` section, and map BTF describing a one-entry
-array map with u32 keys and u64 values. The BTF blob is parsed with a
-minimal pure-Python reader and cross-checked against ``bpftool btf
+array map with u32 keys and u64 values. The BTF is read with ``bpftool btf
 dump``.
 
 Also covers the compile-time negative:

@@ -7,6 +7,7 @@ example in the same directory. ``manifest`` writes one for a program that
 has none.
 """
 
+import atexit
 import functools
 import json
 import os
@@ -139,11 +140,18 @@ def build(source, workdir, name, text, *, keep_ir=False):
     return path
 
 
+def _workdir(prefix):
+    """A folder that is deleted when the tests end."""
+    path = tempfile.mkdtemp(prefix=prefix)
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
+
+
 @functools.lru_cache(maxsize=None)
 def build_parts(source, text):
     """Build once; return the frontend's output, the lowered program, the
     object and its path."""
-    workdir = tempfile.mkdtemp(prefix="mojobpf-parts-")
+    workdir = _workdir("mojobpf-parts-")
     path = build(source, workdir, "program", text, keep_ir=True)
     return (
         _read(os.path.join(workdir, "program.ll")).decode(),
@@ -189,7 +197,7 @@ def map_facts(path):
 
 def refusal(source, text):
     """Build a program that must be refused; return what the user reads."""
-    workdir = tempfile.mkdtemp(prefix="mojobpf-refused-")
+    workdir = _workdir("mojobpf-refused-")
     _, done = _run(source, workdir, "program", text)
     objects = [
         file for _, _, files in os.walk(workdir) for file in files

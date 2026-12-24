@@ -47,9 +47,6 @@ TC_SOURCE = os.path.join(
 STORE_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "tc_store.mojo"
 )
-LOADMAP_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "tc_loadmap.mojo"
-)
 
 # Independent direct-path pins for the committed classifiers,
 # observed from genuine pipeline builds whose layout and profile
@@ -94,10 +91,9 @@ def check_tools(*tools):
 
 def build_object(source):
     """Build one source; return (raw_ir, lowered, image, object_path)."""
-    if source in (STORE_SOURCE, LOADMAP_SOURCE):
-        maps = [("array", 2)] if source == LOADMAP_SOURCE else []
+    if source == STORE_SOURCE:
         text = driver.manifest(
-            source, *maps, kind="tc", profile="linux-bpfel-v3-net"
+            source, kind="tc", profile="linux-bpfel-v3-net"
         )
     else:
         text = driver.beside(source)
