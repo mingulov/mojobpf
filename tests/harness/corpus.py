@@ -47,6 +47,8 @@ class Program:
     filled: dict = field(default_factory=dict)
     # LRU maps that evict, each with the map that keeps every entry.
     evicting: dict = field(default_factory=dict)
+    # What runs it: "xdp", "tc", "tracepoint", or "numbers" for an XDP
+    # program that takes two numbers instead of a frame.
     kind: str = "xdp"
     ranges: tuple = ()
     # First run every packet this many times on all CPUs at once. The
@@ -56,9 +58,18 @@ class Program:
 
 ENOENT, E2BIG, EEXIST, EINVAL = -2, -7, -17, -22
 
+
+def _numbers(cells):
+    """A program that calculates and has one digest per operation."""
+    return Program(
+        250, {"results": range(cells)}, kind="numbers", ranges=((1, 1),)
+    )
+
+
 PROGRAMS = {
     "array_errors": Program({1, 0, E2BIG, EEXIST, EINVAL}),
     "batch_changes": Program({1, 10, 11, 12, 13}),
+    "bit_operations": _numbers(40),
     "bitmap": Program({1, 2, 3}),
     "byte_votes": Program({1, 2, 3}, {"winners": range(8)}),
     "called_function": Program(
@@ -70,7 +81,9 @@ PROGRAMS = {
     "checked_in_function": Program({1, 2, 3}),
     "chosen_byte": Program({1, 2, 3}),
     "closed_flows": Program({1, 2, 3, 4, 5, 6}),
+    "comparisons": _numbers(40),
     "connections": Program({1, 2, 3, 4, 5, 6}),
+    "conversions": _numbers(84),
     "counted_long_loop": Program(
         {2, 3}, {"digits": range(16), "lengths": [0]}
     ),
@@ -93,6 +106,7 @@ PROGRAMS = {
         100, ranges=((1, 1), (2, 999999), (1000000, 1999999))
     ),
     "many_maps": Program({1, 0, 2, 3, 4}),
+    "odd_offsets": _numbers(26),
     "percpu_counters": Program({1, 2, 3}, {"packets": range(4)}),
     "percpu_table": Program({1, 2, 3, 4}),
     "port_usage": Program({1, 2, 3, 4}),
@@ -102,11 +116,14 @@ PROGRAMS = {
     "saturating_u8": Program({1, 2, 3}),
     "search_loop": Program({1, 2} | set(range(10, 22))),
     "sequence_gap": Program({1, 2, 3, 4}),
+    "shift_counts": _numbers(48),
     "shift_history": Program({2, 3}, {"history": range(8)}),
     "signed_balance": Program({1, 2, 3}, {"quarter": range(8)}),
     "signed_extremes": Program({1, 2, 3, 4}, {"extremes": [0, 1]}),
+    "signed_numbers": _numbers(64),
     "size_spread": Program({1, 2, 3, 4}),
     "sort_on_stack": Program(40, ranges=((1, 1),)),
+    "spilled_numbers": _numbers(4),
     "state_machine": Program({1, 4, 10, 11, 12}),
     "table_scan": Program({1, 2, 3}),
     "tc_filter": Program({0, 2}, {"decisions": range(3)}, kind="tc"),
@@ -114,6 +131,7 @@ PROGRAMS = {
         set(), {"halves": [0, 1]}, kind="tracepoint"
     ),
     "two_pointers": Program({1, 2, 3}, {"cells": range(8)}),
+    "unsigned_numbers": _numbers(64),
     "value_as_key": Program({1, 3, 4}, {"classes": range(8)}),
     "vlan_offset": Program({1, 2, 3}),
     "wrapping_u16": Program({1, 2, 3}),
@@ -177,12 +195,41 @@ def _checksum(header):
     return ~total & 0xFFFF
 
 
+# Zero, the limits of every width, signed and unsigned, and a few between.
+EDGES = (
+    0, 1, 2, 7, -1, -2, -7, 1 << 7, -1 << 7, (1 << 7) - 1, 255, 1 << 15,
+    -1 << 15, (1 << 15) - 1, (1 << 16) - 1, 1 << 31, -1 << 31,
+    (1 << 31) - 1, (1 << 32) - 1, 1 << 63, (1 << 63) - 1,
+)
+
+
+def number_packets():
+    """Packets with two 64-bit numbers in front, always the same ones.
+
+    Every pair of ``EDGES``, then random numbers of all lengths. Random
+    bytes follow. The last packets are too short for both numbers.
+    """
+    rng = random.Random(20261225)
+    pairs = [(a, b) for a in EDGES for b in EDGES]
+    for _ in range(250):
+        pairs.append([
+            rng.getrandbits(rng.choice((4, 8, 16, 32, 64))) for _ in "ab"
+        ])
+    data = [
+        struct.pack("<QQ", a & (1 << 64) - 1, b & (1 << 64) - 1)
+        + rng.randbytes(48) for a, b in pairs
+    ]
+    return data + [item[:size] for size, item in zip((14, 15), data)]
+
+
 def packets_for(kind):
     """The packets that a program of this kind can be run on.
 
     Newer kernels refuse to test-run a traffic control program on a
     frame without a whole IP header, 20 bytes or 40 for IPv6.
     """
+    if kind == "numbers":
+        return number_packets()
     if kind != "tc":
         return packets()
     return [

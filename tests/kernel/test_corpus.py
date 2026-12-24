@@ -178,7 +178,7 @@ def guest_plan():
     return {
         "packets": {
             kind: [data.hex() for data in corpus.packets_for(kind)]
-            for kind in ("xdp", "tc")
+            for kind in ("xdp", "tc", "numbers")
         },
         "objects": objects,
     }
