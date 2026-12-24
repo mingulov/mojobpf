@@ -1132,3 +1132,48 @@ def test_refused_program_names_code_line_and_remedy(tmp_path, case):
         tmp_path, program(declarations, body + END), code, line, words,
         remedy,
     )
+
+
+# --- the first programs a reader sees -----------------------------------
+
+def ipv4_protocol(packet):
+    """The protocol number of an IPv4 frame, or None."""
+    if len(packet) >= 34 and packet[12:14] == b"\x08\x00":
+        return packet[23]
+    return None
+
+
+def test_readme_program(tmp_path):
+    text = (ROOT / "README.md").read_text()
+    source = text.split("```mojo\n", 1)[1].split("```", 1)[0]
+    assert len(source.splitlines()) < 25
+    path = built(tmp_path, source, entry="count")
+
+    def model(state, packet):
+        protocol = ipv4_protocol(packet)
+        if protocol is not None:
+            cells = state["proto_packets"]
+            cells[protocol] = cells.get(protocol, 0) + 1
+        return PASS
+
+    compare(path, model, ("proto_packets",))
+
+
+def test_protocol_counter_example(tmp_path):
+    example = ROOT / "examples" / "protocol_counter"
+    source = (example / "protocol_counter.mojo").read_text()
+    path = built(tmp_path, source, entry="count_protocols")
+
+    def model(state, packet):
+        protocol = ipv4_protocol(packet)
+        if protocol is not None:
+            packets, octets = divmod(
+                state["protocols"].get(protocol, 0), 1 << 64
+            )[::-1]
+            state["protocols"][protocol] = number(
+                "QQ", packets + 1, octets + len(packet)
+            )
+        return PASS
+
+    machine = compare(path, model, ("protocols",))
+    assert machine.nonzero("protocols")

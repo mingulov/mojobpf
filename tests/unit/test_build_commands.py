@@ -7301,6 +7301,7 @@ PINNED_EXAMPLES = (
     "hash_counter",
     "packet_classifier",
     "packet_counter",
+    "protocol_counter",
     "ringbuf_reserve",
     "socket_classifier",
     "subprog_call",
