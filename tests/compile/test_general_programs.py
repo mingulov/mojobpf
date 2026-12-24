@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
 
-from bpf_interp import KTIME, PID_TGID, Machine  # noqa: E402
+from bpf_interp import KTIME, PID_TGID, Fault, Machine  # noqa: E402
 from mojobpf.build import BuildRequest, build_project  # noqa: E402
 from mojobpf.inspect import (  # noqa: E402
     object_map_key_sizes,
@@ -880,11 +880,14 @@ return 2
 
 
 def test_missing_null_check_still_builds(tmp_path):
-    # The kernel verifier refuses this program; the build does not.
-    built(tmp_path, program(
+    # The kernel refuses this program, and so does the interpreter; the build
+    # does not.
+    path = built(tmp_path, program(
         'comptime hits = ArrayMap["hits", UInt64, 1]',
         "hits.lookup(0)[] += 1\nreturn 2\n",
-    ))
+    ), runs=False)
+    with pytest.raises(Fault, match="before its test for null"):
+        execute(path, "xdp")
 
 
 def test_no_inline_function_under_the_subprogram_profile(tmp_path):
