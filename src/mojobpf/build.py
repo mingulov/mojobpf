@@ -179,11 +179,13 @@ from .capabilities import (
     ProfileError,
     lookup_profile,
 )
+from .control_flow import read_program
 from .diagnostics import (
     Diagnostic,
     SEVERITY_ERROR,
     SEVERITY_WARNING,
 )
+from .elf_reader import ElfError
 from .evidence import (
     EvidenceError,
     SealedInputs,
@@ -454,10 +456,10 @@ ADAPTER_SIBLING_FILES = (
 # How the LLVM BPF backend reports a frame past 512 bytes.
 BACKEND_STACK_MARKER = "BPF stack limit"
 
-# The general lowering puts the head of every loop before its body, because
-# Linux 6.6 refuses a loop that runs on into its head. The backend must not
-# reorder the blocks again.
-GENERAL_BACKEND_FLAGS = ("-disable-block-placement",)
+# Linux 6.6 refuses a loop that runs on into its head. The backend makes one
+# now and then; with these options it keeps the order of its input, in which
+# the general lowering puts the head of every loop first.
+KEEP_BLOCK_ORDER = ("-disable-block-placement", "-disable-branch-fold")
 
 # MIR fixed-frame assertion for map-mode objects: no fixed frame
 # objects after prologue/epilogue lowering. Managed stack slots
@@ -2933,31 +2935,39 @@ def _build_stages(
             kept = _finish_workdir(request, workdir)
             return _fail_result(diagnostics, commands, provenance, work_dir=kept)
 
-        record, _, stderr, saw_marker = _run_step(
-            [
-                tool_paths["llc"],
-                "-mtriple=bpfel",
-                "-mcpu=v3",
-                "-filetype=obj",
-                *(GENERAL_BACKEND_FLAGS if adapter_route == "general" else ()),
-                adapted_path,
-                "-o",
-                staged_obj,
-            ],
-            STAGE_BUILD_BACKEND,
-            request.timeout_s,
-            os.path.join(workdir, "%s.backend.log" % entry),
-            workdir,
-            STDERR_ERROR_MARKER,
-            execution=tool_executions["llc"],
-            env_extra=spawn_extra,
-            env_unset=spawn_unset,
-        )
-        commands.append(_display_record(record, snapshot))
-        failure = _step_outcome(
-            record, staged_obj, "backend", STDERR_ERROR_MARKER, stderr,
-            saw_marker,
-        )
+        for flags in ((), KEEP_BLOCK_ORDER):
+            record, _, stderr, saw_marker = _run_step(
+                [
+                    tool_paths["llc"],
+                    "-mtriple=bpfel",
+                    "-mcpu=v3",
+                    "-filetype=obj",
+                    *flags,
+                    adapted_path,
+                    "-o",
+                    staged_obj,
+                ],
+                STAGE_BUILD_BACKEND,
+                request.timeout_s,
+                os.path.join(workdir, "%s.backend.log" % entry),
+                workdir,
+                STDERR_ERROR_MARKER,
+                execution=tool_executions["llc"],
+                env_extra=spawn_extra,
+                env_unset=spawn_unset,
+            )
+            commands.append(_display_record(record, snapshot))
+            failure = _step_outcome(
+                record, staged_obj, "backend", STDERR_ERROR_MARKER, stderr,
+                saw_marker,
+            )
+            loop = None if failure else _loop_linux_6_6_refuses(
+                staged_obj, program.section
+            )
+            if loop is None:
+                break
+        else:
+            diagnostics.append(loop)
         if (
             failure is not None and adapter_route == "general"
             and BACKEND_STACK_MARKER in stderr
@@ -3083,6 +3093,33 @@ def _frame_limit_failure(program) -> Diagnostic:
         remedy="keep large data in a map, for example a per-CPU array "
         "with one entry, and keep fewer values in use at once; short loops "
         "are unrolled, which can need more stack for such values",
+    )
+
+
+def _loop_linux_6_6_refuses(staged_obj: str, section: str) -> Diagnostic | None:
+    """Warn about a loop that Linux 6.6 would refuse in this object."""
+    try:
+        code = read_program(
+            read_capped(staged_obj, limit=OBJECT_LIMIT, kind="object"),
+            staged_obj, section,
+        )
+    except (ElfError, OSError, ValueError):
+        return None  # the inspection that follows says what is wrong
+    edge = code.refused_back_edge()
+    if edge is None:
+        return None
+    return Diagnostic(
+        code="MBPF339",
+        stage=STAGE_BUILD_BACKEND,
+        severity=SEVERITY_WARNING,
+        explanation=(
+            "a loop in function %r runs on from instruction %d into its "
+            "start at %d; Linux 6.6 refuses this loop, 6.12 and later "
+            "accept it" % (code.function_at(edge[1]), *edge)
+        ),
+        location=None,
+        remedy="write the loop with \"for\" over a constant range, or use "
+        "the object on Linux 6.12 or later only",
     )
 
 

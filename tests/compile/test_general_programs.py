@@ -11,6 +11,7 @@ remedy. Nothing here loads a program into a kernel.
 Requires the working Mojo compiler, ``mojobpf-lower`` and LLVM ``llc``.
 """
 
+import json
 import random
 import sys
 from pathlib import Path
@@ -487,8 +488,8 @@ return 2
 
 
 def test_only_jumps_close_a_loop(tmp_path):
-    # The lookup and the result set before "break" once made LLVM put the end
-    # of the loop in front of its head. `built` checks for that.
+    # The lookup and the result set before "break" make LLVM put the end of
+    # the loop in front of its head. `built` checks that it does not stay.
     path = built(tmp_path, program(
         'comptime digits = ArrayMap["digits", UInt64, 16]',
         """\
@@ -512,6 +513,50 @@ return result
         return 3 if len(packet) >= 200 else 2
 
     compare(path, model, ("digits",))
+
+
+WAIT = program(
+    'comptime m = HashMap["m", UInt64, UInt64, 64]',
+    """\
+var n = packet_len(XdpCtx.from_ctx(ctx))
+_ = m.update(3, 3)
+if n < 60:
+    var i = UInt64(0)
+    while i < 50 and not m.lookup(i):
+        i += 1
+    return 2
+_ = m.update(3, 4)
+return 2
+""",
+)
+
+
+def test_backend_runs_again_for_a_loop_that_linux_6_6_refuses(tmp_path):
+    result = build(tmp_path, WAIT)
+    assert result.success and result.diagnostics == ()
+    evidence = json.loads(
+        (tmp_path / "out" / "general.evidence.json").read_text())
+    runs = [
+        " ".join(c["argv"]) for c in evidence["commands"]
+        if "-filetype=obj" in c["argv"]
+    ]
+    assert len(runs) == 2 and "-disable" not in runs[0]
+    assert "-disable-block-placement -disable-branch-fold" in runs[1]
+    path = tmp_path / "out" / "general.bpf.o"
+    compare(path, lambda s, p: s["m"].update({3: 3 + (len(p) >= 60)}) or PASS,
+            ("m",))
+    assert Machine(path).refused_back_edge() is None
+
+
+def test_a_loop_that_linux_6_6_refuses_is_named(tmp_path, monkeypatch):
+    # No program is known that keeps such a loop, so spoil the second run.
+    monkeypatch.setattr("mojobpf.build.KEEP_BLOCK_ORDER", ())
+    result = build(tmp_path, WAIT)
+    assert result.success and len(result.artifacts) == 2
+    (warning,) = result.diagnostics
+    assert (warning.code, warning.severity) == ("MBPF339", "warning")
+    for word in ("'program'", "Linux 6.6 refuses", "6.12"):
+        assert word in warning.explanation, warning
 
 
 def test_long_loop_with_a_check_in_every_round(tmp_path):

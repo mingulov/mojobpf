@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
 from bpf_interp import KTIME, Machine  # noqa: E402
+from mojobpf.build import KEEP_BLOCK_ORDER  # noqa: E402
 from mojobpf.capabilities import SUPPORTED_PROFILES  # noqa: E402
 from mojobpf.inspect import object_map_specs  # noqa: E402
 
@@ -91,14 +92,17 @@ def accepted(tmp_path, text, request=None):
     assert report["ok"] is True and report["diagnostics"] == []
     assert report["output_digest"] == digest(output)
     built = tmp_path / "out.o"
-    checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3",
-             "-filetype=obj", "-disable-block-placement", output,
-             "-o", built])
-    # The interpreter faults when the program uses a register or stack byte
-    # that it never set. Linux 6.6 must accept the program's loops.
     section = (request or spec())["section"]
-    machine = Machine(built, section=section)
+    # Like the driver: a second run if Linux 6.6 would refuse a loop.
+    for flags in ((), KEEP_BLOCK_ORDER):
+        checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3",
+                 "-filetype=obj", *flags, output, "-o", built])
+        machine = Machine(built, section=section)
+        if machine.refused_back_edge() is None:
+            break
     assert machine.refused_back_edge() is None
+    # The interpreter faults when the program uses a register or stack byte
+    # that it never set.
     for name, (_, key_size, value_size, _) in machine.facts.items():
         machine.insert(name, (1).to_bytes(key_size, "little"),
                        bytes(value_size))
