@@ -1498,7 +1498,7 @@ def capture_command(fixture, ref, argv, inputs, outputs):
 
 def adapter_fixture(adapter, *, slots=3, source=b"synthetic algorithm input\n", case_id=None):
     fixture = producer_fixture(slots, source=source, case_id=case_id)
-    producer, route = ("c", "reference") if adapter == "reference-command-capture-v1" else ("mojo", "legacy" if adapter == "driver-evidence-v4" else "parsed")
+    producer, route = ("c", "reference") if adapter == "reference-command-capture-v1" else ("mojo", "legacy")
     catalog = json.loads(fixture["catalog_raw"])
     catalog["cases"][0].update(producer=producer, route=route)
     fixture["catalog_raw"] = canonical_json(catalog)
@@ -1514,86 +1514,85 @@ def adapter_fixture(adapter, *, slots=3, source=b"synthetic algorithm input\n", 
     else:
         fixture["files"]["sdk"] = ("sdk", b"synthetic captured SDK input\n")
         provenance["sdk_refs"] = ["sdk"]
-        if adapter == "driver-evidence-v4":
-            license_name = "Apache-2.0 WITH LLVM-exception"
-            fixture["image"] = control(MOV * (slots - 1) + EXIT, extra=[("license", 1, 0, license_name.encode() + b"\0")])
-            fixture["files"]["object"] = ("object", fixture["image"])
-            provenance["object_sha256"] = sha(fixture["image"])
-            catalog["cases"][0]["object_sha256"] = sha(fixture["image"])
-            fixture["catalog_raw"] = canonical_json(catalog)
-            provenance["catalog_sha256"] = sha(fixture["catalog_raw"])
-            manifest = canonical_json({"artifact": {"source_license": license_name, "kernel_license": license_name}})
-            fixture["files"]["manifest"] = ("manifest", manifest)
-            fixture["files"]["adapter-source"] = ("adapter_source", b"synthetic captured legacy adapter\n")
-            provenance["manifest_ref"] = "manifest"
-            _, backend_path, _ = add_tool_capture(fixture, "llc", "backend")
-            capture_command(fixture, "compile", [compiler_path, "build", "-O2", "source", "-o", "ir"],
-                            [("source", "source"), ("sdk", "sdk")], [])
-            capture_command(fixture, "backend", [backend_path, "-O2", "ir", "-o", "control.bpf.o"], [], [("object", "control.bpf.o")])
-            hashed = lambda ref: {"path": ref, "sha256": sha(fixture["files"][ref][1]), "size": len(fixture["files"][ref][1])}
-            tools = [json.loads(fixture["files"][ref][1]) for ref in provenance["tool_capture_refs"]]
-            sidecar = {"schema_version": 4, "artifact": "control", "profile_id": "linux-bpfel-v3", "success": True,
-                "inputs": {"source": [hashed("source")], "imports": [], "sdk": [hashed("sdk")], "manifest": hashed("manifest"),
-                    "compiler": [tool["tool_id"] + " " + tool["version_text"] + " " + tool["executable_sha256"] for tool in tools],
-                    "flags": provenance["flags"], "profile_id": "linux-bpfel-v3", "profile_sha256": sha(fixture["files"]["profile"][1]),
-                    "adapter": ["adapter-source " + sha(fixture["files"]["adapter-source"][1])], "tool_version": "0.2.0", "sdk_version": "0.1"},
-                "outputs": [{"path": "control.bpf.o", "sha256": sha(fixture["image"]), "size": len(fixture["image"])}],
-                "transforms": ["synthetic legacy capture"], "source_license": license_name, "kernel_license": license_name,
-                "license_mapping_version": 1, "tool_version": "0.2.0", "sdk_version": "0.1", "commands": [], "environment": []}
-            fixture["files"]["sidecar"] = ("driver_evidence", canonical_json(sidecar))
-            provenance["adapter"].update(artifact_name="control", output_names=["control.bpf.o"],
-                                         evidence_refs={"sidecar": "sidecar", "published_outputs": {"control.bpf.o": "object"}})
-        else:
-            _, lower_path, _ = add_tool_capture(fixture, "lower", "lowerer")
-            _, backend_path, _ = add_tool_capture(fixture, "llc", "backend")
-            fixture["files"]["adapter-source"] = ("adapter_source", b"synthetic captured parsed lowerer source\n")
-            fixture["files"]["frontend"] = ("frontend_ir", b"synthetic frontend IR capture\n")
-            fixture["files"]["lowered"] = ("lowered_ir", b"synthetic backend IR capture\n")
-            capture = {"source": "source.mojo", "source_sha256": sha(fixture["files"]["source"][1]),
-                "sdk_import_closure": {"sdk": sha(fixture["files"]["sdk"][1])}, "producer_sha256": executable,
-                "emit": "llvm", "producer_optimization": "default (no explicit optimization option)"}
-            fixture["files"]["source-capture"] = ("source_capture", canonical_json(capture))
-            spec = {"schema_version": 1, "model_id": "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1", "profile_id": "linux-bpfel-v3",
-                "entry": "main", "program_type": "xdp", "section": "xdp", "kernel_license": "Apache-2.0 WITH LLVM-exception", "map": None}
-            fixture["image"] = control(MOV * (slots - 1) + EXIT, extra=[("license", 1, 0, spec["kernel_license"].encode() + b"\0")])
-            fixture["files"]["object"] = ("object", fixture["image"])
-            provenance["object_sha256"] = sha(fixture["image"])
-            catalog["cases"][0]["object_sha256"] = sha(fixture["image"])
-            fixture["catalog_raw"] = canonical_json(catalog)
-            provenance["catalog_sha256"] = sha(fixture["catalog_raw"])
-            fixture["files"]["spec"] = ("lower_spec", canonical_json(spec))
-            report = {"schema_version": 1, "model_id": spec["model_id"], "ok": True, "mode": "lower", "runtime_qualified": False,
-                "input_digest": sha(fixture["files"]["frontend"][1]), "spec_digest": sha(fixture["files"]["spec"][1]),
-                "output_digest": sha(fixture["files"]["lowered"][1]), "diagnostics": [],
-                "proof_obligations": [{"id": "producer_reader", "status": "reader-verified", "runtime_qualified": False},
-                    *[{"id": name, "status": "admitted-semantic-subset", "runtime_qualified": False} for name in
-                      ("integer_semantics", "endian_pointer_index", "gep_alignment", "struct_entry_abi", "attributes",
-                       "pointer_provenance", "scratch_contracts", "calls_runtime", "debug_metadata")],
-                    {"id": "target_transition", "status": "lowered-verified-host-only", "runtime_qualified": False}],
-                "target_facts": {"entry_abi": {"symbol": "main"}, "target_triple": "bpfel-unknown-none", "target_cpu": "v3", "little_endian": True},
-                "transformations": [{"kind": "target", "triple": "bpfel-unknown-none", "cpu": "v3", "section": "xdp"}]}
-            fixture["files"]["lower-report"] = ("lower_report", canonical_json(report))
-            provenance["adapter"].update(frontend_emit="llvm", evidence_refs={"source_capture": "source-capture", "frontend_command": "frontend-command",
-                "frontend_ir": "frontend", "lower_command": "lower-command", "lower_report": "lower-report", "lower_spec": "spec",
-                "lowered_ir": "lowered", "backend_command": "backend-command", "object": "object"})
-            capture_command(fixture, "frontend-command", [compiler_path, "build", "--emit", "llvm", "-I", "/captured/sdk", "-o", "/captured/work/frontend.ll", "/captured/project/source.mojo"],
-                            [("source", "/captured/project/source.mojo"), ("sdk", "sdk")], [("frontend", "/captured/work/frontend.ll")])
-            capture_command(fixture, "lower-command", [lower_path, "--mode", "lower", "--input", "/captured/work/frontend.ll", "--spec", "/captured/work/spec.json",
-                "--report", "/captured/work/lower.report.json", "--output", "/captured/work/lowered.ll", "--emit", "llvm"],
-                [("frontend", "/captured/work/frontend.ll"), ("spec", "/captured/work/spec.json")], [("lower-report", "/captured/work/lower.report.json"), ("lowered", "/captured/work/lowered.ll")])
-            capture_command(fixture, "backend-command", [backend_path, "-mtriple=bpfel", "-mcpu=v3", "-O2", "-filetype=obj", "/captured/work/lowered.ll", "-o", "/captured/work/object.o"],
-                            [("lowered", "/captured/work/lowered.ll")], [("object", "/captured/work/object.o")])
-            provenance["flags"] = ["-mtriple=bpfel", "-mcpu=v3", "-O2", "-filetype=obj"]
+        license_name = "Apache-2.0 WITH LLVM-exception"
+        fixture["image"] = control(MOV * (slots - 1) + EXIT, extra=[("license", 1, 0, license_name.encode() + b"\0")])
+        fixture["files"]["object"] = ("object", fixture["image"])
+        provenance["object_sha256"] = sha(fixture["image"])
+        catalog["cases"][0]["object_sha256"] = sha(fixture["image"])
+        fixture["catalog_raw"] = canonical_json(catalog)
+        provenance["catalog_sha256"] = sha(fixture["catalog_raw"])
+        manifest = canonical_json({"artifact": {"source_license": license_name, "kernel_license": license_name}})
+        fixture["files"]["manifest"] = ("manifest", manifest)
+        fixture["files"]["adapter-source"] = ("adapter_source", b"synthetic captured legacy adapter\n")
+        provenance["manifest_ref"] = "manifest"
+        _, backend_path, _ = add_tool_capture(fixture, "llc", "backend")
+        capture_command(fixture, "compile", [compiler_path, "build", "-O2", "source", "-o", "ir"],
+                        [("source", "source"), ("sdk", "sdk")], [])
+        capture_command(fixture, "backend", [backend_path, "-O2", "ir", "-o", "control.bpf.o"], [], [("object", "control.bpf.o")])
+        hashed = lambda ref: {"path": ref, "sha256": sha(fixture["files"][ref][1]), "size": len(fixture["files"][ref][1])}
+        tools = [json.loads(fixture["files"][ref][1]) for ref in provenance["tool_capture_refs"]]
+        sidecar = {"schema_version": 4, "artifact": "control", "profile_id": "linux-bpfel-v3", "success": True,
+            "inputs": {"source": [hashed("source")], "imports": [], "sdk": [hashed("sdk")], "manifest": hashed("manifest"),
+                "compiler": [tool["tool_id"] + " " + tool["version_text"] + " " + tool["executable_sha256"] for tool in tools],
+                "flags": provenance["flags"], "profile_id": "linux-bpfel-v3", "profile_sha256": sha(fixture["files"]["profile"][1]),
+                "adapter": ["adapter-source " + sha(fixture["files"]["adapter-source"][1])], "tool_version": "0.2.0", "sdk_version": "0.1"},
+            "outputs": [{"path": "control.bpf.o", "sha256": sha(fixture["image"]), "size": len(fixture["image"])}],
+            "transforms": ["synthetic legacy capture"], "source_license": license_name, "kernel_license": license_name,
+            "license_mapping_version": 1, "tool_version": "0.2.0", "sdk_version": "0.1", "commands": [], "environment": []}
+        fixture["files"]["sidecar"] = ("driver_evidence", canonical_json(sidecar))
+        provenance["adapter"].update(artifact_name="control", output_names=["control.bpf.o"],
+                                     evidence_refs={"sidecar": "sidecar", "published_outputs": {"control.bpf.o": "object"}})
     return seal_fixture(fixture)
 
 
-@pytest.mark.parametrize("adapter", ["driver-evidence-v4", "parsed-native-capture-v1", "reference-command-capture-v1"])
+@pytest.mark.parametrize("adapter", ["driver-evidence-v4", "reference-command-capture-v1"])
 def test_strict_producer_adapters_validate_retained_synthetic_chains(adapter):
     fixture = adapter_fixture(adapter)
     captured = captured_fixture(fixture, fixture_authority(fixture))
     assert captured.to_dict()["complete"] and values(captured.to_dict())["reachable_slots"] == 3
     assert captured.to_dict()["artifact"]["producer"] == fixture["provenance"]["producer"]
     assert captured.to_dict()["artifact"]["route"] == fixture["provenance"]["route"]
+
+
+@pytest.mark.parametrize("change, code, message", [
+    ("before-digest", "capture-closure", "primary source path/capture"),
+    ("after-digest", "admission-identity", "historical phase input/output"),
+    ("missing-after", "phase-capture-unavailable", "before/after file capture"),
+    ("tool-claim", "admission-identity", "normalized tool executable_sha256"),
+    ("uncaptured-import", "phase-capture-unavailable", "lacks producing phase capture"),
+])
+def test_reference_adapter_rejects_each_discontinuous_capture(change, code, message):
+    mod = admitted_collector()
+    fixture = adapter_fixture("reference-command-capture-v1")
+    command = json.loads(fixture["files"]["compile"][1])
+    if change == "before-digest":
+        command["files"][0]["sha256"] = sha(fixture["files"]["profile"][1])
+    elif change == "after-digest":
+        command["files"][-1]["sha256"] = sha(fixture["files"]["source"][1])
+    elif change == "missing-after":
+        command["files"].pop()
+    elif change == "tool-claim":
+        record = json.loads(fixture["files"]["tool-clang"][1])
+        record["claim_map"][0]["json_pointer"] = "/dist"
+        fixture["files"]["tool-clang"] = ("tool_capture", canonical_json(record))
+    else:
+        fixture["files"]["import"] = ("import", b"import that no command read\n")
+        fixture["provenance"]["import_refs"] = ["import"]
+    fixture["files"]["compile"] = ("command", canonical_json(command))
+    seal_fixture(fixture)
+    with pytest.raises(mod.CollectionError) as error:
+        bind_fixture(fixture, fixture_authority(fixture))
+    assert error.value.code == code and message in str(error.value)
+
+
+def test_adapter_kind_without_a_producer_is_unavailable():
+    mod = admitted_collector()
+    fixture = adapter_fixture("reference-command-capture-v1")
+    fixture["provenance"]["adapter"]["kind"] = "parsed-native-capture-v1"
+    seal_fixture(fixture)
+    with pytest.raises(mod.CollectionError) as error:
+        bind_fixture(fixture, fixture_authority(fixture))
+    assert error.value.code == "adapter-unavailable" and error.value.exit_code == 3
 
 
 @pytest.mark.parametrize("change", ["source", "sdk", "compiler", "flags", "adapter", "profile", "outputs", "version", "license"])
@@ -1618,54 +1617,6 @@ def test_v4_adapter_refuses_each_detached_capture_class(change):
     else:
         sidecar["kernel_license"] = "GPL"
     fixture["files"]["sidecar"] = ("driver_evidence", canonical_json(sidecar))
-    seal_fixture(fixture)
-    with pytest.raises(mod.CollectionError) as error:
-        bind_fixture(fixture, fixture_authority(fixture))
-    assert error.value.code != "adapter-unavailable"
-
-
-@pytest.mark.parametrize("change", ["source-capture", "frontend", "spec", "lowered", "report", "backend", "tool", "route", "pressure", "before-after", "command-order"])
-def test_native_adapter_rejects_each_discontinuous_phase(change):
-    mod = admitted_collector()
-    fixture = adapter_fixture("parsed-native-capture-v1")
-    if change in ("frontend", "lowered"):
-        role, image = fixture["files"][change]
-        fixture["files"][change] = (role, image + b"changed")
-    elif change == "source-capture":
-        record = json.loads(fixture["files"]["source-capture"][1])
-        record["source_sha256"] = "f" * 64
-        fixture["files"]["source-capture"] = ("source_capture", canonical_json(record))
-    elif change == "spec":
-        record = json.loads(fixture["files"]["spec"][1])
-        record["entry"] = "another"
-        fixture["files"]["spec"] = ("lower_spec", canonical_json(record))
-    elif change == "report":
-        record = json.loads(fixture["files"]["lower-report"][1])
-        record["runtime_qualified"] = True
-        fixture["files"]["lower-report"] = ("lower_report", canonical_json(record))
-    elif change in ("backend", "before-after"):
-        record = json.loads(fixture["files"]["backend-command"][1])
-        if change == "backend":
-            record["argv"][2] = "-mcpu=v4"
-        else:
-            record["files"][1]["sha256"] = "f" * 64
-        fixture["files"]["backend-command"] = ("command", canonical_json(record))
-    elif change == "tool":
-        record = json.loads(fixture["files"]["tool-mojo"][1])
-        record["claim_map"][0]["json_pointer"] = "/dist"
-        fixture["files"]["tool-mojo"] = ("tool_capture", canonical_json(record))
-    elif change == "route":
-        fixture["provenance"]["route"] = "legacy"
-        catalog = json.loads(fixture["catalog_raw"])
-        catalog["cases"][0]["route"] = "legacy"
-        fixture["catalog_raw"] = canonical_json(catalog)
-        fixture["provenance"]["catalog_sha256"] = sha(fixture["catalog_raw"])
-    elif change == "pressure":
-        record = json.loads(fixture["files"]["source-capture"][1])
-        record["source"] = "/captured/work/frontend.ll"
-        fixture["files"]["source-capture"] = ("source_capture", canonical_json(record))
-    else:
-        fixture["provenance"]["command_refs"].reverse()
     seal_fixture(fixture)
     with pytest.raises(mod.CollectionError) as error:
         bind_fixture(fixture, fixture_authority(fixture))
@@ -1868,17 +1819,6 @@ def test_budget_complete_candidate_source_tool_route_reseal_fails_original_conte
     assert authority_snapshot(fixture["authority"]) == snapshot
 
 
-def test_native_capture_resolves_relative_sdk_paths_in_historical_cwd():
-    fixture = adapter_fixture("parsed-native-capture-v1")
-    record = json.loads(fixture["files"]["frontend-command"][1])
-    for file in record["files"]:
-        if file["path"] == "sdk":
-            file["path"] = "/captured/project/sdk"
-    fixture["files"]["frontend-command"] = ("command", canonical_json(record))
-    seal_fixture(fixture)
-    assert captured_fixture(fixture, fixture_authority(fixture)).to_dict()["complete"]
-
-
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
 def test_json_deep_records_are_bounded_across_encodings(encoding):
     mod = admitted_collector()
@@ -1903,43 +1843,6 @@ def test_inventories_refuse_hidden_dependent_records(scope, payload, encoding):
     with pytest.raises(mod.CollectionError) as error:
         mod._inventory(inventory, {"hidden": raw}, scope=scope)
     assert error.value.code == "inventory-backedge" and error.value.exit_code == 4
-
-
-@pytest.mark.parametrize("change", ["proof-string", "proof-runtime", "proof-bool", "proof-missing", "proof-duplicate", "transition", "transformation-string", "transformation-target", "endian-bool", "import-closure"])
-def test_native_adapter_rejects_nested_or_incomplete_proof_evidence(change):
-    mod = admitted_collector()
-    fixture = adapter_fixture("parsed-native-capture-v1")
-    record = json.loads(fixture["files"]["lower-report"][1])
-    if change == "proof-string":
-        record["proof_obligations"] = ["claimed proof"]
-    elif change in ("proof-runtime", "proof-bool"):
-        record["proof_obligations"][0]["runtime_qualified"] = True if change == "proof-runtime" else 0
-    elif change == "proof-missing":
-        record["proof_obligations"] = record["proof_obligations"][:1]
-    elif change == "proof-duplicate":
-        record["proof_obligations"].append(copy.deepcopy(record["proof_obligations"][0]))
-    elif change == "transition":
-        record["proof_obligations"][-1]["status"] = "not-performed"
-    elif change == "transformation-string":
-        record["transformations"] = ["claimed target transform"]
-    elif change == "transformation-target":
-        record["transformations"][0]["cpu"] = "v2"
-    elif change == "endian-bool":
-        record["target_facts"]["little_endian"] = 1
-    else:
-        fixture["files"]["import"] = ("import", b"uncaptured native import phase\n")
-        fixture["provenance"]["import_refs"] = ["import"]
-    fixture["files"]["lower-report"] = ("lower_report", canonical_json(record))
-    # Reseal every affected command-output digest, isolating the nested check.
-    command = json.loads(fixture["files"]["lower-command"][1])
-    for file in command["files"]:
-        if file["path"] == "/captured/work/lower.report.json":
-            file["sha256"] = sha(fixture["files"]["lower-report"][1])
-    fixture["files"]["lower-command"] = ("command", canonical_json(command))
-    seal_fixture(fixture)
-    with pytest.raises(mod.CollectionError) as error:
-        bind_fixture(fixture, fixture_authority(fixture))
-    assert error.value.exit_code in (2, 3, 4)
 
 
 def test_complete_target_plan_observation_reseal_cannot_replace_invocation_authority():
@@ -2233,41 +2136,13 @@ def test_unserializable_large_integer_budget_is_a_structured_refusal():
     assert error.value.exit_code == 3 and error.value.code == "input-limit"
 
 
-@pytest.mark.parametrize("adapter, ref, basename", [("parsed-native-capture-v1", "frontend-command", "source.mojo"),
-                                                   ("reference-command-capture-v1", "compile", "source.c")])
-def test_original_source_argv_can_be_relative_to_retained_command_cwd(adapter, ref, basename):
-    fixture = adapter_fixture(adapter)
-    command = json.loads(fixture["files"][ref][1])
-    command["argv"][command["argv"].index("/captured/project/" + basename)] = basename
-    fixture["files"][ref] = ("command", canonical_json(command))
+def test_original_source_argv_can_be_relative_to_retained_command_cwd():
+    fixture = adapter_fixture("reference-command-capture-v1")
+    command = json.loads(fixture["files"]["compile"][1])
+    command["argv"][command["argv"].index("/captured/project/source.c")] = "source.c"
+    fixture["files"]["compile"] = ("command", canonical_json(command))
     seal_fixture(fixture)
     assert captured_fixture(fixture, fixture_authority(fixture)).to_dict()["complete"]
-
-
-@pytest.mark.parametrize("change", ["map", "program"])
-def test_native_selected_request_cannot_claim_unsupported_contract(change):
-    mod = admitted_collector()
-    fixture = adapter_fixture("parsed-native-capture-v1")
-    spec = json.loads(fixture["files"]["spec"][1])
-    if change == "map":
-        spec["map"] = {"symbol": "mojobpf_map0", "type": 2, "key_bits": 32, "value_bits": 64, "max_entries": 2, "flags": 0}
-    else:
-        spec["program_type"] = "socket"
-    fixture["files"]["spec"] = ("lower_spec", canonical_json(spec))
-    report = json.loads(fixture["files"]["lower-report"][1])
-    report["spec_digest"] = sha(fixture["files"]["spec"][1])
-    fixture["files"]["lower-report"] = ("lower_report", canonical_json(report))
-    command = json.loads(fixture["files"]["lower-command"][1])
-    for file in command["files"]:
-        if file["path"].endswith("/spec.json"):
-            file["sha256"] = sha(fixture["files"]["spec"][1])
-        elif file["path"].endswith("/lower.report.json"):
-            file["sha256"] = sha(fixture["files"]["lower-report"][1])
-    fixture["files"]["lower-command"] = ("command", canonical_json(command))
-    seal_fixture(fixture)
-    with pytest.raises(mod.CollectionError) as error:
-        bind_fixture(fixture, fixture_authority(fixture))
-    assert error.value.exit_code == 4
 
 
 def test_imported_report_complete_flag_cannot_be_normalized_before_identity():
@@ -2312,18 +2187,6 @@ def test_opaque_review_kind_container_has_structured_cli_refusal(tmp_path):
     attempt = json.loads((output / "attempt.json").read_bytes())
     assert attempt["exit_code"] == 2 and not attempt["complete"]
     assert (output / "report.json").is_file()
-
-
-def test_mixed_native_closure_values_have_structured_refusal():
-    mod = admitted_collector()
-    fixture = adapter_fixture("parsed-native-capture-v1")
-    capture = json.loads(fixture["files"]["source-capture"][1])
-    capture["sdk_import_closure"]["malformed"] = None
-    fixture["files"]["source-capture"] = ("source_capture", canonical_json(capture))
-    seal_fixture(fixture)
-    with pytest.raises(mod.CollectionError) as error:
-        bind_fixture(fixture, fixture_authority(fixture))
-    assert error.value.exit_code == 2 and error.value.code == "schema-digest"
 
 
 def test_unadmitted_inventory_substitution_preserves_original_pin_and_attempt(tmp_path):
@@ -2461,19 +2324,6 @@ def test_opaque_review_with_unknown_string_kind_remains_valid():
     fixture["files"]["review"] = ("review", canonical_json({"kind": "human-review", "text": "opaque review"}))
     seal_fixture(fixture)
     assert captured_fixture(fixture, fixture_authority(fixture)).to_dict()["complete"]
-
-
-@pytest.mark.parametrize("digest", [None, False, 1, [], {}])
-def test_native_closure_digest_types_are_checked_before_ordering(digest):
-    mod = admitted_collector()
-    fixture = adapter_fixture("parsed-native-capture-v1")
-    capture = json.loads(fixture["files"]["source-capture"][1])
-    capture["sdk_import_closure"]["extra"] = digest
-    fixture["files"]["source-capture"] = ("source_capture", canonical_json(capture))
-    seal_fixture(fixture)
-    with pytest.raises(mod.CollectionError) as error:
-        bind_fixture(fixture, fixture_authority(fixture))
-    assert error.value.exit_code == 2 and error.value.code == "schema-digest"
 
 
 def reference_selector_fixture(target, cpu, extra=()):

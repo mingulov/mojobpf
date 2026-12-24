@@ -766,8 +766,8 @@ def _validator(record, authority, name):
     _identity(record["validator"]["source_sha256"], authority.validator_source_sha256, "admitted validator source")
 
 
-CAPTURE_ROLES = frozenset("source import sdk manifest profile adapter_source corpus oracle tool_capture dependency_manifest command frontend_ir lowered_ir lower_report lower_spec object driver_evidence review dirty_manifest target_observation comparison_policy source_capture".split())
-BLOB_ROLES = frozenset("source import sdk adapter_source frontend_ir lowered_ir object".split())
+CAPTURE_ROLES = frozenset("source import sdk manifest profile adapter_source corpus oracle tool_capture dependency_manifest command object driver_evidence review dirty_manifest target_observation comparison_policy".split())
+BLOB_ROLES = frozenset("source import sdk adapter_source object".split())
 FORBIDDEN_INVENTORY_KINDS = frozenset({"object-provenance-v1", "cost-producer-admission-v1", "object-cost", "report-admission-v1",
                                     "cost-target-admission-v1", "cost-budget-approval-v1", "cost-export-status", "cost-budget-assessment-v1"})
 
@@ -863,9 +863,6 @@ PRODUCER_ADMISSION_FIELDS = tuple("evidence_class provenance_sha256 inventory_sh
 ADAPTER_MAPS = {
     "synthetic-accounting-v1": {},
     "driver-evidence-v4": {"sidecar": {"driver_evidence"}, "published_outputs": None},
-    "parsed-native-capture-v1": {"source_capture": {"source_capture"}, "frontend_command": {"command"},
-        "frontend_ir": {"frontend_ir"}, "lower_command": {"command"}, "lower_report": {"lower_report"},
-        "lower_spec": {"lower_spec"}, "lowered_ir": {"lowered_ir"}, "backend_command": {"command"}, "object": {"object"}},
     "reference-command-capture-v1": {"compile_command": {"command"}, "primary_source": {"source"}, "object": {"object"}},
 }
 
@@ -945,7 +942,6 @@ def validate_producer_evidence(provenance_raw, inventory_raw, blobs, admission_r
 
 TOOL_FIELDS = tuple("tool_id role executable_sha256 distribution_sha256 version_text llvm_lineage origin_location dependency_manifest_ref origin_record_refs claim_map".split())
 COMMAND_FIELDS = tuple("argv exit_code cwd files environment stdout stderr".split())
-NATIVE_MODEL = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 
 
 def _json_pointer(record, pointer):
@@ -1116,162 +1112,6 @@ def _phase_closure(command, refs, blobs):
             _error("phase-capture-unavailable", "declared source/import/SDK input lacks producing phase capture", "unavailable", 3)
         for path in paths:
             _phase_file(command, path, digest, input=True)
-
-
-def _native_lower_evidence(report, spec):
-    obligations = report["proof_obligations"]
-    names = {"producer_reader", "integer_semantics", "endian_pointer_index", "gep_alignment", "struct_entry_abi", "attributes",
-             "pointer_provenance", "scratch_contracts", "calls_runtime", "debug_metadata", "target_transition"}
-    if not isinstance(obligations, list):
-        _error("schema-shape", "native proof obligations must be an array")
-    seen = set()
-    for row in obligations:
-        _keys(row, ("id", "status", "runtime_qualified"), ("producer_binding", "native_control", "backend_guest_proof"), what="native proof obligation")
-        name = _text(row["id"], "native proof ID")
-        if name not in names or name in seen:
-            _error("capture-closure", "unknown/duplicate native proof obligation", "evidence", 4)
-        seen.add(name)
-        status = {"producer_reader": "reader-verified", "target_transition": "lowered-verified-host-only"}.get(name, "admitted-semantic-subset")
-        _identity(row["status"], status, "native proof status")
-        if type(row["runtime_qualified"]) is not bool or row["runtime_qualified"]:
-            _error("schema-value", "native proofs require exact runtime_qualified=false")
-        for key in ("producer_binding", "native_control", "backend_guest_proof"):
-            if key in row:
-                _text(row[key], "native proof " + key)
-    _identity(seen, names, "complete native proof obligations")
-    transformations = report["transformations"]
-    if not isinstance(transformations, list) or not transformations:
-        _error("capture-closure", "native transformation evidence is missing", "evidence", 4)
-    targets = []
-    for row in transformations:
-        if not isinstance(row, dict):
-            _error("schema-shape", "native transformation must be an object")
-        kind = _text(row.get("kind"), "native transformation kind")
-        if kind == "target":
-            _keys(row, ("kind", "triple", "cpu", "section"), ("layout",), what="native target transformation")
-            for key, expected in (("triple", "bpfel-unknown-none"), ("cpu", "v3"), ("section", spec["section"])):
-                _identity(row[key], expected, "native target transformation " + key)
-            if "layout" in row:
-                _text(row["layout"], "native target layout")
-            targets.append(row)
-        elif kind in ("key", "value", "map", "helper", "value-map", "map-metadata"):
-            fields = {"key": ("source", "source_ordinal", "target", "literal"), "value": ("source", "source_ordinal", "target", "literal"),
-                "map": ("source", "source_ordinal", "target", "literal"), "helper": ("source", "source_ordinal", "callee", "helper_id"),
-                "value-map": ("source", "target", "value_kind"), "map-metadata": ("symbol", "size", "alignment", "language", "source_lines", "producer_authenticated")}[kind]
-            _keys(row, ("kind", *fields), what="native transformation")
-            for key in fields:
-                if key in ("source_ordinal", "helper_id", "size", "alignment"):
-                    _integer(row[key], "native transformation " + key)
-                elif key == "literal":
-                    if type(row[key]) is not int:
-                        _error("schema-number", "native transformation literal must be an integer")
-                elif key in ("source_lines", "producer_authenticated"):
-                    if type(row[key]) is not bool or row[key]:
-                        _error("schema-value", "native map metadata cannot claim source/authentication proof")
-                else:
-                    _text(row[key], "native transformation " + key)
-        else:
-            _error("native-capture-unavailable", "unsupported native transformation format", "unavailable", 3)
-    _identity(len(targets), 1, "one native target transformation")
-
-
-def _native_adapter(provenance, index, blobs, image, tools, commands):
-    _identity(provenance["producer"], "mojo", "parsed native producer")
-    _identity(provenance["route"], "parsed", "parsed native route")
-    adapter, refs = provenance["adapter"], provenance["adapter"]["evidence_refs"]
-    _identity(adapter["output_names"], [], "parsed native published output names")
-    _identity(adapter["artifact_name"], None, "parsed native artifact name")
-    _identity(blobs[refs["object"]], image, "parsed native object")
-    phases = [refs[name] for name in ("frontend_command", "lower_command", "backend_command")]
-    if len(set(phases)) != 3 or any(ref not in commands for ref in phases):
-        _error("capture-closure", "native phases are missing or ambiguous", "evidence", 4)
-    _identity(sorted(phases, key=provenance["command_refs"].index), phases, "native execution order")
-    frontend, frontend_ref, producer = commands[phases[0]]
-    lower, _, lowerer = commands[phases[1]]
-    backend, backend_ref, backend_tool = commands[phases[2]]
-    for tool, role in ((producer, "producer"), (lowerer, "lowerer"), (backend_tool, "backend")):
-        _identity(tool["role"], role, "native executed-tool role")
-    if "mojo" not in producer["version_text"].lower():
-        _error("producer-identity", "parsed source capture requires the admitted Mojo producer", "evidence", 4)
-    if frontend_ref not in provenance["llvm_lineage_refs"] or backend_ref not in provenance["llvm_lineage_refs"]:
-        _error("capture-closure", "native frontend/backend LLVM lineages are missing", "evidence", 4)
-    capture = _json(blobs[refs["source_capture"]], "native source capture")
-    _keys(capture, ("source", "source_sha256", "sdk_import_closure", "producer_sha256", "emit", "producer_optimization"), what="native source capture")
-    _text(capture["source"], "historical primary source")
-    source_path = str(PurePosixPath(capture["source"]) if PurePosixPath(capture["source"]).is_absolute() else PurePosixPath(frontend["cwd"]) / capture["source"])
-    _identity(capture["source_sha256"], _sha(blobs[provenance["primary_source_ref"]]), "native primary source bytes")
-    _identity(capture["producer_sha256"], producer["executable_sha256"], "native producer executable")
-    _identity(capture["emit"], adapter["frontend_emit"], "native source emit mode")
-    _identity(_command_flag(frontend, "--emit"), capture["emit"], "original frontend emit mode")
-    if source_path not in [_historical_path(frontend, token) for token in frontend["argv"]] or frontend["argv"][1:2] != ["build"]:
-        _error("producer-identity", "original Mojo command does not consume the primary source", "evidence", 4)
-    _phase_file(frontend, source_path, capture["source_sha256"], input=True)
-    _phase_closure(frontend, provenance["source_refs"] + provenance["import_refs"] + provenance["sdk_refs"], blobs)
-    closure = capture["sdk_import_closure"]
-    if not isinstance(closure, dict) or not provenance["sdk_refs"]:
-        _error("capture-closure", "native SDK/import source closure is missing", "evidence", 4)
-    for path, digest in closure.items():
-        _text(path, "historical SDK path")
-        _digest(digest, "historical SDK digest")
-    _identity(sorted(closure.values()), sorted(_sha(blobs[ref]) for ref in provenance["sdk_refs"] + provenance["import_refs"]), "native SDK/import closure")
-    for path, digest in closure.items():
-        _phase_file(frontend, path, digest, input=True)
-    frontend_opts = [token for token in frontend["argv"] if re.fullmatch(r"-O[0-3sz]", token)]
-    want_optimization = frontend_opts[-1] if frontend_opts else "default (no explicit optimization option)"
-    _identity(capture["producer_optimization"], want_optimization, "native frontend optimization capture")
-    frontend_path = _command_flag(frontend, "-o")
-    _phase_file(frontend, frontend_path, _sha(blobs[refs["frontend_ir"]]), input=False)
-    spec = _json(blobs[refs["lower_spec"]], "native request")
-    _keys(spec, ("schema_version", "model_id", "profile_id", "entry", "program_type", "section", "kernel_license", "map"), what="native request")
-    if type(spec["schema_version"]) is not int or spec["schema_version"] != 1:
-        _error("schema-version", "unsupported native request version")
-    for key, expected in (("model_id", NATIVE_MODEL), ("profile_id", provenance["profile"]),
-                          ("entry", adapter["entry"]["symbol"]), ("section", adapter["entry"]["section"]), ("kernel_license", _object_license(image))):
-        _identity(spec[key], expected, "native request " + key)
-    _identity(spec["program_type"], "xdp", "native selected program type")
-    _identity(spec["profile_id"], "linux-bpfel-v3", "native selected model profile")
-    if spec["map"] is not None:
-        _keys(spec["map"], ("symbol", "type", "key_bits", "value_bits", "max_entries", "flags"), what="native map request")
-        _text(spec["map"]["symbol"], "native map symbol")
-        for key in ("type", "key_bits", "value_bits", "max_entries", "flags"):
-            _integer(spec["map"][key], "native map " + key)
-        _identity(spec["map"], {"symbol": "mojobpf_map0", "type": 2, "key_bits": 32, "value_bits": 64, "max_entries": 1, "flags": 0},
-                  "native selected array-map contract")
-    report = _json(blobs[refs["lower_report"]], "native lower report")
-    _keys(report, ("schema_version", "model_id", "ok", "mode", "runtime_qualified", "input_digest", "spec_digest", "output_digest",
-                   "diagnostics", "proof_obligations", "target_facts", "transformations"), what="native lower report")
-    if type(report["schema_version"]) is not int or report["schema_version"] != 1:
-        _error("schema-version", "unsupported native lower report version")
-    for key, expected in (("model_id", spec["model_id"]), ("ok", True), ("mode", "lower"), ("runtime_qualified", False),
-                          ("input_digest", _sha(blobs[refs["frontend_ir"]])), ("spec_digest", _sha(blobs[refs["lower_spec"]])),
-                          ("output_digest", _sha(blobs[refs["lowered_ir"]])), ("diagnostics", [])):
-        if key in ("ok", "runtime_qualified") and type(report[key]) is not bool:
-            _error("schema-value", "native status fields require exact booleans")
-        _identity(report[key], expected, "native lower report " + key)
-    _native_lower_evidence(report, spec)
-    facts = report["target_facts"]
-    if not isinstance(facts, dict) or not isinstance(facts.get("entry_abi"), dict):
-        _error("schema-shape", "native target facts/entry ABI must be objects")
-    if type(facts.get("little_endian")) is not bool:
-        _error("schema-value", "native little_endian must be an exact boolean")
-    for actual, expected in ((facts.get("entry_abi", {}).get("symbol"), spec["entry"]), (facts.get("target_triple"), "bpfel-unknown-none"),
-                             (facts.get("target_cpu"), "v3"), (facts.get("little_endian"), True)):
-        _identity(actual, expected, "native target facts")
-    _identity(_command_flag(lower, "--mode"), "lower", "native lower mode")
-    _identity(_command_flag(lower, "--input"), frontend_path, "native frontend/lower path continuity")
-    _phase_file(lower, frontend_path, report["input_digest"], input=True)
-    _phase_file(lower, _command_flag(lower, "--spec"), report["spec_digest"], input=True)
-    _phase_file(lower, _command_flag(lower, "--report"), _sha(blobs[refs["lower_report"]]), input=False)
-    lowered_path = _command_flag(lower, "--output")
-    _phase_file(lower, lowered_path, report["output_digest"], input=False)
-    _identity(_command_flag(lower, "--emit"), "llvm", "native backend input emit mode")
-    if len(backend["argv"]) != 8:
-        _error("native-command-unavailable", "unsupported native backend command format", "unavailable", 3)
-    _identity(backend["argv"][1:5], ["-mtriple=bpfel", "-mcpu=v3", "-O2", "-filetype=obj"], "native backend target/CPU/optimization")
-    _identity(backend["argv"][5], lowered_path, "native lower/backend path continuity")
-    _phase_file(backend, lowered_path, report["output_digest"], input=True)
-    _phase_file(backend, _command_flag(backend, "-o"), _sha(image), input=False)
-    _flags_in_order(provenance["flags"], backend["argv"])
 
 
 def _driver_adapter(provenance, index, blobs, image, tools, commands):
@@ -1833,9 +1673,7 @@ def _validate_adapter(provenance, index, blobs, image):
     tools = _tools(provenance, index, blobs)
     commands = _commands(provenance, index, blobs, tools)
     kind = provenance["adapter"]["kind"]
-    if kind == "parsed-native-capture-v1":
-        _native_adapter(provenance, index, blobs, image, tools, commands)
-    elif kind == "driver-evidence-v4":
+    if kind == "driver-evidence-v4":
         _driver_adapter(provenance, index, blobs, image, tools, commands)
     elif kind == "reference-command-capture-v1":
         _reference_adapter(provenance, index, blobs, image, tools, commands)
