@@ -419,14 +419,28 @@ const ContextLayout *findContext(StringRef ProgramType, StringRef Section) {
 // the intermediate "number - packet pointer" of such a difference. Whatever is
 // computed from the context stays Context, because loads from it are special.
 // Address is every other address, any part of one, and whatever this analysis
-// does not understand. Only what is known to be a number is Number.
-enum Origin : uint8_t { Number = 1, Packet = 2, Negated = 4, Context = 8, Address = 16 };
+// does not understand. Only what is known to be a number is Number. Field is
+// an Address too: a context field that a function read through a parameter
+// which is not always the context. It only selects a better message.
+enum Origin : uint8_t {
+  Number = 1, Packet = 2, Negated = 4, Context = 8, Address = 16, Field = 32
+};
 
 class AddressFlow {
 public:
   AddressFlow(Function &Entry, Function *Sub, const ContextLayout &Layout)
       : Entry(Entry), Sub(Sub), Layout(Layout), DL(Entry.getParent()->getDataLayout()) {
     Origins[Entry.getArg(0)] = Context;
+    ContextPointers.insert(Entry.getArg(0));
+    // A parameter that is the entry's context in every call is as good.
+    if (Sub)
+      for (const Argument &A : Sub->args())
+        if (all_of(Sub->users(), [&](const User *U) {
+              auto *Call = dyn_cast<CallInst>(U);
+              return Call && Call->getCalledOperand() == Sub &&
+                     Call->getArgOperand(A.getArgNo()) == Entry.getArg(0);
+            }))
+          ContextPointers.insert(&A);
     propagate();
     // An empty set means that no rule reached the value. A pointer that is
     // only a number points to memory nothing is known about.
@@ -445,6 +459,7 @@ public:
     if (Unknown) propagate();
   }
   bool mayBeAddress(const Value *V) const { return of(V) != Number; }
+  bool mayBeField(const Value *V) const { return of(V) & Field; }
   bool mayBeContext(const Value *V) const { return !of(V) || (of(V) & Context); }
 
 private:
@@ -453,8 +468,9 @@ private:
   const ContextLayout &Layout;
   const DataLayout &DL;
   DenseMap<const Value *, uint8_t> Origins;
+  SmallPtrSet<const Value *, 4> ContextPointers;
 
-  // The sets only grow and each has five members, so this terminates.
+  // The sets only grow and each has six members, so this terminates.
   void propagate() {
     for (bool Changed = true; Changed;) {
       Changed = false;
@@ -477,13 +493,14 @@ private:
   }
   template <typename Rule> static uint8_t combine(uint8_t A, uint8_t B, Rule R) {
     uint8_t Out = 0;
-    for (uint8_t X = 1; X <= Address; X <<= 1)
-      for (uint8_t Y = 1; Y <= Address; Y <<= 1)
+    for (uint8_t X = 1; X <= Field; X <<= 1)
+      for (uint8_t Y = 1; Y <= Field; Y <<= 1)
         if ((A & X) && (B & Y)) Out |= R(X, Y);
     return Out;
   }
   static uint8_t other(uint8_t X, uint8_t Y) {
-    return (X | Y) == Number ? Number : (X | Y) & Context ? Context : Address;
+    uint8_t Both = X | Y;
+    return Both == Number ? Number : Both & Context ? Context : Both & Field ? Field : Address;
   }
   static uint8_t sum(uint8_t X, uint8_t Y) {
     if (X == Number) return Y;
@@ -514,7 +531,7 @@ private:
     if (!(From & Context)) return From ? Number : 0;
     APInt Offset(64, 0);
     const Value *Base = I.getPointerOperand()->stripAndAccumulateConstantOffsets(DL, Offset, true);
-    if (Base != Entry.getArg(0)) return Address;
+    if (!ContextPointers.contains(Base)) return isa<Argument>(Base) ? Field : Address;
     int64_t Begin = Offset.getSExtValue();
     int64_t End = Begin + int64_t(DL.getTypeStoreSize(I.getType()).getFixedValue());
     if (I.getType()->isIntegerTy(32) && is_contained(Layout.PacketWords, Begin)) return Packet;
@@ -924,37 +941,40 @@ private:
     const ContextLayout *Layout = findContext(Spec.ProgramType, Spec.Section);
     if (!Layout) return internal("the program type has no known context");
     AddressFlow Flow(*Entry, Sub, *Layout);
-    constexpr StringLiteral Remedy =
-        "use a length (packet_len), an offset or the bytes at the address instead";
-    auto Stored = [&](const Instruction &I) {
-      return refuse("MBPF316", "a kernel address would be stored as data", Remedy, &I);
+    // Explain the value V, which may be an address, at the instruction At.
+    auto Refuse = [&](const Twine &What, const Value *V, const Instruction *At) {
+      if (Flow.mayBeField(V))
+        return refuse("MBPF316", "a context field that a function which is not inlined read "
+                      "may be a kernel address, because not every call passes it ctx itself",
+                      "read the field in the entry and pass the number", At);
+      return refuse("MBPF316", "a kernel address would be " + What,
+                    "use a length (packet_len), an offset or the bytes at the address instead", At);
     };
     for (Function *F : functions())
       for (const Instruction &I : instructions(*F)) {
-        if (auto *S = dyn_cast<StoreInst>(&I); S && Flow.mayBeAddress(S->getValueOperand()))
-          return Stored(I);
-        if (auto *S = dyn_cast<MemSetInst>(&I); S && Flow.mayBeAddress(S->getValue()))
-          return Stored(I);
+        const Value *Written = nullptr;
+        if (auto *S = dyn_cast<StoreInst>(&I)) Written = S->getValueOperand();
+        if (auto *S = dyn_cast<MemSetInst>(&I)) Written = S->getValue();
+        if (Written && Flow.mayBeAddress(Written)) return Refuse("stored as data", Written, &I);
         // A copy out of the context could carry its packet pointers.
         if (auto *T = dyn_cast<MemTransferInst>(&I); T && Flow.mayBeContext(T->getRawSource()))
-          return Stored(I);
+          return Refuse("stored as data", T->getRawSource(), &I);
         if (auto *R = dyn_cast<ReturnInst>(&I);
             R && F == Entry && Flow.mayBeAddress(R->getReturnValue()))
-          return refuse("MBPF316", "the program would return a kernel address", Remedy, &I);
+          return Refuse("returned by the program", R->getReturnValue(), &I);
       }
     for (const MapCall &C : MapCalls)
       for (const Use &U : C.Call->args())
         if (Flow.mayBeAddress(U))
-          return refuse("MBPF316", "a kernel address would be used as a key, value or flag of map '" +
-                        Maps[C.Map].Name + "'", Remedy, C.Call);
+          return Refuse("used as a key, value or flag of map '" + Maps[C.Map].Name + "'", U,
+                        C.Call);
     // Helpers need the context and pointers to data. A number must be one, and
     // the data must not be the context, which holds addresses.
     for (auto [Call, ID] : HelperCalls)
       for (const Use &U : Call->args())
         if (U->getType()->isPointerTy() ? U.getOperandNo() != 0 && Flow.mayBeContext(U)
                                         : Flow.mayBeAddress(U))
-          return refuse("MBPF316", "a kernel address would be used as data or a number by a helper",
-                        Remedy, Call);
+          return Refuse("used as data or a number by a helper", U, Call);
     return Error::success();
   }
 
