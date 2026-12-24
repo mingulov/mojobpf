@@ -1156,7 +1156,7 @@
         "tests/harness/syscall_workload.c"
       ],
       "corpus_ref": null,
-      "oracle_ref": "tests/packaging/test_uprobe_consumer.py",
+      "oracle_ref": "tests/harness/projects.py",
       "semantic_contract": null,
       "semantic_contract_sha256": null,
       "object_sha256": null,
@@ -1198,7 +1198,7 @@
         "examples/uprobe_counter/counter.mojo"
       ],
       "corpus_ref": null,
-      "oracle_ref": "tests/packaging/test_uprobe_consumer.py",
+      "oracle_ref": "tests/harness/projects.py",
       "semantic_contract": null,
       "semantic_contract_sha256": null,
       "object_sha256": null,
@@ -1238,7 +1238,7 @@
       },
       "source_refs": [],
       "corpus_ref": null,
-      "oracle_ref": "tests/packaging/test_uprobe_consumer.py",
+      "oracle_ref": "tests/harness/projects.py",
       "semantic_contract": null,
       "semantic_contract_sha256": null,
       "object_sha256": null,

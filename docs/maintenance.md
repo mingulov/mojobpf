@@ -72,7 +72,9 @@ covered file changes.
 
 Every pull request runs the host lanes, the quickstart and the gating
 kernel suites on one kernel. Every push to `main` repeats them on all
-five pinned x86-64 kernels, including the external-consumer suites.
+five pinned x86-64 kernels. The suite for the installed package runs on
+Linux 6.12 only; the corpus suite builds the same projects from the
+checkout and runs them on every kernel.
 Only a commit with such a green run can be
 [released](https://github.com/mingulov/mojobpf/blob/main/RELEASING.md). The matrix refuses a dirty tree.
 
