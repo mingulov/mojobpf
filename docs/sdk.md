@@ -532,8 +532,8 @@ def count_sizes(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   `if n - 1 < 16`, because Linux 6.6 learns nothing from `n >= 1`.
 * The compiler does not check the index, and the kernel only checks that
   the access stays inside the whole map value, or inside the stack for a
-  local variable. With a limit that is too high, a program can load and
-  change the fields or variables next to the array.
+  local variable. With a limit that is too high, a program can load and read or
+  change the fields or variables next to the array, or old stack contents.
 * A `FixedArray` can also be the key or value type of a map, a local
   variable, or the element type of another one. Its argument `fill` sets
   all elements, and `len(array)` is the count. There is no list of values

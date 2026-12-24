@@ -107,6 +107,7 @@ le32() {{
 map_info() {{
   out="$1"
   python3 - "$out" >/tmp/xdp-mapinfo.stderr 2>&1 <<'PYEOF'
+import json
 import subprocess
 import sys
 fields = sys.argv[1]

@@ -37,6 +37,7 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CaptureTracking.h"
+#include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/Utils/Local.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/BinaryFormat/Dwarf.h"
@@ -1133,7 +1134,7 @@ private:
       if (readAssembly(*Slot).Kind == SdkAssembly::Value && isReadButNeverWritten(*Slot))
         return refuse("MBPF307", "this value_slot() is never written",
                       "keep the slot that you write in a variable and use that variable; every "
-                      "call of value_slot() gives a new slot", Slot);
+                      "call of value_slot() gives a new slot. To store 0, write it: v[] = 0", Slot);
     // Each at the front, so the first slot of the program is the last here.
     auto Variable = [&](Type *T, StringRef Name) {
       BasicBlock &Block = Entry->getEntryBlock();
@@ -1869,7 +1870,8 @@ private:
   using PointerUse = std::tuple<const Value *, const BasicBlock *, uint64_t, uint64_t>;
 
   // A place at a constant distance from a parameter of the function that is not
-  // inlined is checked against what each call passes.
+  // inlined is checked against what each call passes. An access behind a
+  // condition is left out: another argument can say how large the variable is.
   Error checkAccess(const MemoryUse &Use, const Value *P) {
     SmallPtrSet<const Value *, 8> Path;
     std::set<PointerUse> Seen;
@@ -1878,7 +1880,8 @@ private:
     APInt Offset(64, 0);
     auto *A = dyn_cast<Argument>(P->stripAndAccumulateConstantOffsets(
         M.getDataLayout(), Offset, /*AllowNonInbounds=*/true));
-    if (!A) return Error::success();
+    if (!A || !PostDominatorTree(*Sub).dominates(Use.At.getParent(), &Sub->getEntryBlock()))
+      return Error::success();
     for (const CallInst *Call : callsOfSub())
       if (auto E = checkMemory(Use, Call->getArgOperand(A->getArgNo()), Call->getParent(),
                                ConstantRange(Offset), Path, Seen))

@@ -760,7 +760,7 @@ def test_verify_load_unload_pass():
     assert record["status"] == "pass", record["status"]
     assert record["stage"] == "done", record["stage"]
     assert record["classification"] is None, record["classification"]
-    assert record["sha256"] == expected, "hash must match inputs"
+    assert record["object"]["sha256"] == expected, "hash must match inputs"
     kernel = assert_guest_lane(record, "pass control")
     assert record["guest"]["btf"] == "present", record["guest"]
     assert record["guest"]["prog_type_supported"] is True, record["guest"]
