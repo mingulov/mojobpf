@@ -379,7 +379,8 @@ length must not be 0. For 64 bytes write `max(min(length, 64), 1)` or
   of `task_struct` and one test whether a field exists. They need
   `core = true` and the profile `linux-bpfel-v3-core`. The field is read from
   a copy of a `task_struct` that the program finds in a map, so pass the
-  result of a lookup.
+  result of a lookup. Use them as often as you like
+  (`tests/compile/test_general_programs.py::test_relocated_fields_anywhere_in_a_program`).
 
 ## The 1.0 interface, still supported
 
@@ -388,7 +389,7 @@ for ring buffers. A program uses either these handles or maps declared in the
 source, not both (`MBPF337`).
 
 The maps are in the manifest's `[[maps]]` table, with `UInt32` keys,
-`UInt64` values and 1 to 4 entries:
+`UInt64` values and at most one map of each kind for a program:
 
 ```mojo
 var found = bpf_map_lookup(MapHandle.load().addr, key_slot())
@@ -409,9 +410,7 @@ _ = bpf_map_update(MapHandle.load().addr, key_slot(), slot, Int64(BPF_ANY))
 
 Each slot call makes a slot of its own
 (`compiler/tests/test_manifest_maps.py::test_each_slot_keeps_its_own_content`).
-The hash, LRU and per-CPU hash kinds in the manifest need the profile that
-allows them; `percpu_hash` has none, so declare it in the source. A complete
-program is the [XDP counter](../examples/xdp_counter/README.md).
+A complete program is the [XDP counter](../examples/xdp_counter/README.md).
 
 ## Versions
 

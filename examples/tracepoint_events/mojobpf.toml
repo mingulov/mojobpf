@@ -35,8 +35,7 @@ max_entries = 4
 
 # The healthy ring: 128 KiB holds the full deterministic workload
 # without loss. Ring-buffer maps carry no key/value vocabulary;
-# max_entries is the ring size in bytes and must equal the size
-# tag in the program source.
+# max_entries is the size of the ring in bytes.
 [[maps]]
 name = "mojobpf_map1"
 map_type = "ringbuf"

@@ -12,11 +12,8 @@ The codes are explained in [diagnostics](diagnostics.md).
 * The entry is one `@export` function with the C ABI. It takes the context
   pointer and returns `Int32`. One manifest program is one entry and gives one
   object; a manifest may list several programs.
-* A program that declares a map in the source may give the entry any name. A
-  program without such a declaration uses the fixed name of its type:
-  `xdp_entry`, `trace_entry`, `socket_entry`, `tc_entry` or `uprobe_entry`
-  (`MBPF213`,
-  `tests/compile/test_general_programs.py::test_free_entry_names_need_source_declared_maps`).
+* The entry may have any name; the manifest repeats it
+  (`tests/compile/test_general_programs.py::test_mentioned_maps_and_a_free_entry_name`).
 * The program types and sections are listed in
   [compatibility](compatibility.md#program-types).
 * Other modules of your project may hold helpers and map declarations.
