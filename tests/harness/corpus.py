@@ -67,6 +67,7 @@ PROGRAMS = {
     "checked_long_loop": Program(
         {2, 3}, {"digits": range(16), "sums": (2, 3)}
     ),
+    "checked_in_function": Program({1, 2, 3}),
     "closed_flows": Program({1, 2, 3, 4, 5, 6}),
     "connections": Program({1, 2, 3, 4, 5, 6}),
     "counted_long_loop": Program(
@@ -79,6 +80,7 @@ PROGRAMS = {
     "flow_table": Program({1, 2}, {"totals": [0]}, rounds=500),
     "full_table": Program({1, 2, 3, 4}, {"refused": [0]}),
     "header_options": Program({1, 2, 3, 4}),
+    "index_forms": Program({1, 2, 3}),
     "insert_once": Program({1, 2, 3}, {"last_error": [0]}),
     "ip_checksum": Program({1, 2, 3, 4}, {"results": [0, 1]}),
     "large_array": Program({1, 3, 4}),
@@ -119,8 +121,10 @@ PROGRAMS = {
 # These build, and the verifier must refuse them for this reason.
 REFUSED = {
     "refused_endless_loop": "infinite loop detected",
+    "refused_narrow_index": "max value is outside of the allowed memory range",
     "refused_null_check": "invalid mem access 'map_value_or_null'",
     "refused_past_guard": "invalid access to packet, off=34 size=1",
+    "refused_signed_index": "register with unbounded min value",
     "refused_wrong_check": "invalid mem access 'map_value_or_null'",
 }
 

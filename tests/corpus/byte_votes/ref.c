@@ -6,11 +6,11 @@ MAP(winners, ARRAY, 8, u32, u64);
 SEC("xdp")
 int byte_votes(struct xdp_md *ctx) {
     PACKET;
-    if (data + 40 > end)
+    if (data + 16 > end)
         return 1;
     // Eight counters of eight bits in one number.
     u64 votes = 0;
-    for (int i = 24; i < 40; i++)
+    for (int i = 0; i < 12; i++)
         votes += 1ULL << (data[i] % 8 * 8);
     u32 best = 0;
     u8 most = votes;
