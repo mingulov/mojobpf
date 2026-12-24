@@ -4160,47 +4160,11 @@ def test_accept_satisfied_denial_needs_workload():
     assert "no-op workload" in note, note
 
 
-def _lock_releases():
-    with open(
-        os.path.join(REPO_ROOT, "ci", "kernels.lock.json"),
-        encoding="utf-8",
-    ) as handle:
-        lock = json.load(handle)
-    return sorted({lane["release"] for lane in lock["lanes"]})
-
-
-def _effective_suite_denials(relpath, release):
-    """Import the suite file fresh with VNG_RELEASE=release.
-
-    Returns the effective CASE_DENIALS for that release,
-    honoring any release-conditional entries the suite
-    computes at import.
-    """
-    prev = os.environ.get("MOJOBPF_VNG_RELEASE")
-    os.environ["MOJOBPF_VNG_RELEASE"] = release
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "suite_denials_probe",
-            os.path.join(REPO_ROOT, relpath),
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return dict(module.CASE_DENIALS)
-    finally:
-        if prev is None:
-            del os.environ["MOJOBPF_VNG_RELEASE"]
-        else:
-            os.environ["MOJOBPF_VNG_RELEASE"] = prev
-
-
 def test_suite_denial_pins_sync():
     # The matrix denial pins are the independent expectation:
     # they must equal each suite's CASE_DENIALS, so changing a
     # suite's obligations without updating the pin fails loudly
-    # instead of silently redefining the verdict. Suites with
-    # lane-scoped overrides pin a different effective map per
-    # release; those are validated per locked release instead
-    # of against the static literal.
+    # instead of silently redefining the verdict.
     runner = _load_runner()
     by_id = {
         suite_id: relpath
@@ -4209,32 +4173,7 @@ def test_suite_denial_pins_sync():
     assert set(by_id) == set(runner.SUITE_DENIALS), (
         sorted(set(by_id) ^ set(runner.SUITE_DENIALS))
     )
-    releases = _lock_releases()
-    assert releases, "kernels lock lists no releases"
-    override_suites = set()
-    for suite_id, release in runner.SUITE_DENIAL_OVERRIDES:
-        assert suite_id in by_id, (suite_id, "orphan override")
-        assert release in releases, (suite_id, release)
-        override_suites.add(suite_id)
     for suite_id, relpath in sorted(by_id.items()):
-        if suite_id in override_suites:
-            for release in releases:
-                effective = _effective_suite_denials(
-                    relpath, release
-                )
-                want = runner.SUITE_DENIAL_OVERRIDES.get(
-                    (suite_id, release),
-                    runner.SUITE_DENIALS[suite_id],
-                )
-                assert want == effective, (suite_id, release)
-                for denial, (denies, _stage) in effective.items():
-                    assert denial in runner.SUITE_CASES[suite_id], (
-                        suite_id, release, denial,
-                    )
-                    assert denies in runner.SUITE_CASES[suite_id], (
-                        suite_id, release, denies,
-                    )
-            continue
         with open(
             os.path.join(REPO_ROOT, relpath), encoding="utf-8"
         ) as handle:
@@ -4403,7 +4342,7 @@ def _scoped_outcomes():
     return (
         ("kernel-xdp", "pass"),
         ("kernel-map", "pass"),
-        ("kernel-isa-cpu", "pass"),
+        ("kernel-corpus", "pass"),
     )
 
 
@@ -4434,7 +4373,7 @@ def test_merge_scoped_accepts_exact_scope():
             assert runner.main(
                 ["--merge", first, second, "--out-dir", out,
                  "--expect-suites",
-                 "kernel-xdp,kernel-map,kernel-isa-cpu"]
+                 "kernel-xdp,kernel-map,kernel-corpus"]
             ) == 0
         stdout = printed.getvalue()
         assert "matrix scope (3 suites)" in stdout, stdout
@@ -4444,7 +4383,7 @@ def test_merge_scoped_accepts_exact_scope():
         ) as handle:
             merged = json.load(handle)
         assert merged["scope"] == [
-            "kernel-isa-cpu", "kernel-map", "kernel-xdp",
+            "kernel-corpus", "kernel-map", "kernel-xdp",
         ], merged
         assert len(merged["results"]) == 6, merged
         print("PASS scoped merge accepts exact scope")
@@ -4471,7 +4410,7 @@ def test_merge_scoped_refuses_missing_cell():
             runner,
             ["--merge", first, "--out-dir", out,
              "--expect-suites",
-             "kernel-xdp,kernel-map,kernel-isa-cpu"],
+             "kernel-xdp,kernel-map,kernel-corpus"],
             out,
         )
         assert "scoped merges require exactly" in message, message
@@ -4511,14 +4450,14 @@ def test_merge_scoped_refuses_excluded_suite():
             workdir, "a.json",
             _shard_report(
                 "v6.12-kvm",
-                outcomes=(("kernel-percpu-hash", "pass"),),
+                outcomes=(("kernel-joint", "pass"),),
             ),
         )
         out = os.path.join(workdir, "merged")
         message = _merge_rejection_text(
             runner,
             ["--merge", first, "--out-dir", out,
-             "--expect-suites", "kernel-percpu-hash"],
+             "--expect-suites", "kernel-joint"],
             out,
         )
         assert "excluded on lane" in message, message
@@ -6108,7 +6047,7 @@ def _merge_split(runner, workdir, reports, *extra):
 def test_gating_scope_is_the_reviewed_one():
     runner = _load_runner()
     assert sorted(runner.GATING_SUITES) == sorted((
-        "kernel-xdp kernel-isa-cpu kernel-map kernel-packet kernel-parse "
+        "kernel-xdp kernel-map kernel-packet kernel-parse "
         "kernel-array kernel-percpu kernel-accounting kernel-generalized "
         "kernel-mojopercpu kernel-tracepoint kernel-events "
         "kernel-tracing-lifecycle verifier-subset verifier-licenses "
@@ -6205,7 +6144,7 @@ def test_gating_merge_excuses_only_the_pinned_exclusion():
 
     one = ("packaging-installed",)
     text = merge({"v7.4-kvm": one})
-    assert "49/49 lane-suites passed (1 excluded)" in text, text
+    assert "47/47 lane-suites passed (1 excluded)" in text, text
     assert "packaging-installed=excluded" in text, text
     text = merge({"v7.4-kvm": one, "v6.12-kvm": one, "refused": True})
     assert "missing ['packaging-installed']" in text, text
@@ -6242,7 +6181,7 @@ def test_merge_refuses_an_incomplete_or_mixed_split_lane():
 
     for breakage, reason in (
         (drop_shard, "covers"),
-        (drop_suite, "covers 24 of 25"),
+        (drop_suite, "covers 23 of 24"),
         (repeat_suite, "covered more than once"),
         (other_qemu, "disagrees on 'runner'"),
         (other_tool_bytes, "disagrees on 'runner'"),
@@ -6590,8 +6529,7 @@ def test_merge_accepts_pinned_exclusions():
     # A lane missing exactly its pinned exclusions merges: the
     # exclusion map (not silence) explains the absent cells.
     # Every lane currently excludes kernel-joint (unprovisionable
-    # interop) and kernel-percpu-hash (unadmitted kind);
-    # kernel-core-layouts runs everywhere since recorded 7.x
+    # interop); kernel-core-layouts runs everywhere since recorded 7.x
     # layouts landed.
     runner = _load_runner()
     workdir = tempfile.mkdtemp(prefix="matrix-merge-")
@@ -6602,7 +6540,7 @@ def test_merge_accepts_pinned_exclusions():
                 "v6.12-kvm",
                 outcomes=_full_outcomes(
                     runner,
-                    skip=("kernel-joint", "kernel-percpu-hash"),
+                    skip=("kernel-joint",),
                 ),
             ),
         )
@@ -6643,7 +6581,6 @@ def test_merge_refuses_beyond_pinned_exclusions():
                     runner,
                     skip=(
                         "kernel-joint",
-                        "kernel-percpu-hash",
                         "kernel-xdp",
                     ),
                 ),

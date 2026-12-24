@@ -393,8 +393,8 @@ demonstrated in a Linux guest; each bullet names its proof.
   eviction, size refusals, and verifier negatives; the LRU slice
   here covers the host pipeline: profile, kind tag, map/BTF
   emission, and reconciliation). (Per-CPU-hash maps are not
-  claimed: `tests/kernel/test_percpu_hash_maps.py` guards the
-  retained implementation without claiming the kind; see
+  claimed as manifest maps; `tests/kernel/test_corpus.py` covers
+  those declared in the source; see
   [compatibility](compatibility.md).)
   (`src/mojobpf/resources/sdk/mojobpf/maps.mojo`,
   `tests/compile/maps_*.mojo`, `tests/compile/percpu_*.mojo`,

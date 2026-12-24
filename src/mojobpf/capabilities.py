@@ -239,10 +239,8 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
     ),
     # No per-CPU-hash profile: the kind is retained in-tree but
     # unclaimed, so the profile id is refused (MBPF101) at every
-    # gate until its support proof lands. The retained Lane-A
-    # lowering and its guest guard
-    # (tests/kernel/test_percpu_hash_maps.py) bypass the profile
-    # gates and are unaffected.
+    # gate until its support proof lands. A PercpuHashMap declared
+    # in the source needs no such profile.
     # Reservation capability profile: everything the base
     # profile admits, plus explicit ring-buffer reservations
     # (helpers 131, 132, 133). No map kind, key/value width,

@@ -11,10 +11,8 @@ and has a BPF object; they do not pin instruction sequences.
 import json
 import os
 from pathlib import Path
-import re
-
-
 import random
+import re
 import struct
 import sys
 

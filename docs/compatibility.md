@@ -75,9 +75,10 @@ kind's implementation is retained in-tree but unclaimed:
 every gate refuses the id (`MBPF101`; planned for a later
 release once the support proof lands). The base profile
 still refuses the kind
-(`tests/unit/test_manifest.py::test_percpu_hash_map_type_refused`),
-and `tests/kernel/test_percpu_hash_maps.py` guards the
-retained implementation without claiming the kind.
+(`tests/unit/test_manifest.py::test_percpu_hash_map_type_refused`).
+This is about maps declared in the manifest. A `PercpuHashMap` declared
+in the source works under the base profile and is compared with C on real
+kernels (`tests/kernel/test_corpus.py::test_programs_match_c`).
 
 | Role | Proven identity |
 |---|---|
@@ -101,7 +102,9 @@ own lane (next section), never in the matrix. The suites that
 the runner registers now are listed in `ci/run_vm_tests.py` `SUITES`. They
 differ from the 28 of release 1.0.3: `kernel-corpus` compares programs with
 source-declared maps with C, and `packaging-installed` replaces five suites
-that each tested the installed package with one project.
+that each tested the installed package with one project. The corpus also
+replaced the `kernel-isa-*` suites, which counted instructions, and
+`kernel-percpu-hash`.
 
 Five kernels form the gating scope: 6.6.0-060600-generic,
 6.12.0-061200-generic, 7.0.14-070014-generic, 7.2.0-070200-generic,
@@ -112,9 +115,8 @@ lane does not exclude. Release 1.0.1 passed all its 140 cells, 28 suites on
 5 lanes, at board commit 7b0d8b2 (see
 [evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md)).
 
-Outside the gating scope are `kernel-joint` (needs libbpf-mojo inputs,
-labelled experimental), `kernel-percpu-hash` and the `kernel-isa-*` suites
-except `kernel-isa-cpu`; the ISA suites are reported separately.
+Outside the gating scope is `kernel-joint` (needs libbpf-mojo inputs,
+labelled experimental).
 `packaging-installed` gates on Linux 6.12 only, because the content of a
 wheel does not depend on the kernel; `kernel-corpus` builds the same
 projects from the checkout and runs them on every lane. The lane
@@ -516,12 +518,8 @@ Per-CPU-hash maps are not supported in this release. The
 implementation are retained in-tree but unclaimed (see
 [Supported profiles](#supported-profiles)): the kind lacks
 the parsed-route lowering proof its support requires, so no
-profile claims it. `tests/kernel/test_percpu_hash_maps.py`
-guards the retained implementation without claiming the
-kind — lifecycle, exact counts, miss path, delete,
-iteration, the full-map `E2BIG` refusal, CPU isolation, size
-refusals, and verifier negatives are exercised there as
-implementation guards, not as support claims. Everything
+profile claims it. Only its code generation is tested
+(`tests/elf/test_generalized_maps.py`). Everything
 under per-CPU hash stays out (see the unsupported list): the
 kind itself, other key/value widths, other entry counts,
 `BPF_NOEXIST` / `BPF_EXIST` spellings, and from-program
@@ -529,20 +527,15 @@ iteration.
 
 ## Measured arithmetic behavior
 
-Unsigned division and remainder by nonzero constants at
-8/16/32/64 bits are admitted (32-bit constants reduce to
-checked magic/shift/compare sequences; oracle-word pins;
-`compiler/tests/test_isa_alu64.py`,
-`compiler/tests/test_isa_alu32.py`; `ci/run_vm_tests.py --suite
-kernel-isa-alu` and `--suite kernel-isa-alu32`,
-`tests/kernel/test_alu64_qual.py` and
-`tests/kernel/test_alu32_qual.py`; 7/7 each on the 6.12 KVM
-lane in a non-gating pre-release run. These ISA suites are
-outside the 1.0.2 gating board, and this arithmetic is not
-re-qualified on the other four lanes in this release). Variable divisors select the DIV/MOD X-form, which
-the audit refuses, as do signed division/remainder, zero
-divisors, and widths outside 8/16/32/64 (`MBPF319`; same
-host suites, selected-but-refused vectors).
+These rules hold for programs with source-declared maps. Programs that
+compute with integers of 8 to 64 bits, signed and unsigned, give the same
+results as C programs on every kernel of the gating scope
+(`tests/kernel/test_corpus.py::test_programs_match_c`; the programs
+`unsigned_numbers`, `signed_numbers`, `shift_counts`, `comparisons`,
+`conversions`, `bit_operations`, `odd_offsets` and `spilled_numbers` in
+`tests/corpus/`). Signed division and remainder are refused, because BPF
+v3 has no instruction for them; the [SDK reference](sdk.md#arithmetic)
+says what to write instead.
 
 ## Proven refusals
 

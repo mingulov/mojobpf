@@ -162,9 +162,8 @@ def test_arch_portability_stays_out_of_the_matrix(lanes):
 
 
 def test_matrix_exclusions_are_pinned_and_valid():
-    # The matrix's honest gaps: kernel-joint (CI cannot
-    # provision the libbpf-mojo checkout plus .so) and
-    # kernel-percpu-hash (no profile admits the kind) on all
+    # The matrix's honest gap: kernel-joint (CI cannot
+    # provision the libbpf-mojo checkout plus .so) on all
     # six lanes. Layouts are recorded for every KVM lane, so
     # kernel-core-layouts runs everywhere. packaging-installed runs on
     # Linux 6.12 only: a wheel does not depend on the kernel, and
@@ -178,20 +177,12 @@ def test_matrix_exclusions_are_pinned_and_valid():
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
     assert runner.LANE_SUITE_EXCLUSIONS == {
-        'v6.12-kvm': ('kernel-joint', 'kernel-percpu-hash'),
-        'v6.6-kvm': (
-            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
-        ),
-        'v7.0.14-kvm': (
-            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
-        ),
-        'v7.2-kvm': (
-            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
-        ),
-        'v7.4-kvm': (
-            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
-        ),
-        'v6.12-tcg': ('kernel-joint', 'kernel-percpu-hash'),
+        'v6.12-kvm': ('kernel-joint',),
+        'v6.6-kvm': ('kernel-joint', 'packaging-installed'),
+        'v7.0.14-kvm': ('kernel-joint', 'packaging-installed'),
+        'v7.2-kvm': ('kernel-joint', 'packaging-installed'),
+        'v7.4-kvm': ('kernel-joint', 'packaging-installed'),
+        'v6.12-tcg': ('kernel-joint',),
     }
     lock = json.loads(
         (ROOT / 'ci' / 'kernels.lock.json').read_text(encoding='utf-8')
