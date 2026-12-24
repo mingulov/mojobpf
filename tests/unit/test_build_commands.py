@@ -2732,15 +2732,24 @@ def test_producer_contract_matches_adapter_and_frontend():
     )
 
 
-def write_ir_mojo_local(bindir, body):
+def write_ir_mojo_local(bindir, body, program_exit=0):
     """Mojo stub emitting fixed IR to -o (local copy: cross-test
-    imports are collection-order fragile, so each suite owns its)."""
+    imports are collection-order fragile, so each suite owns its).
+    It lists the sources it compiled in ``compiled.txt`` and exits
+    with ``program_exit`` for all but the fixed dialect probe."""
     script = (
         "#!" + sys.executable + "\n"
-        "import sys\n"
+        "import os, sys\n"
         "if sys.argv[1:] == ['--version']:\n"
         "    print('Mojo 9.9.9 (fixture)')\n"
         "    sys.exit(0)\n"
+        "source = os.path.basename(sys.argv[-1])\n"
+        "with open(" + repr(os.path.join(bindir, "compiled.txt"))
+        + ", 'a', encoding='utf-8') as handle:\n"
+        "    handle.write(source + '\\n')\n"
+        "if source != 'dialect_probe.mojo' and " + repr(program_exit) + ":\n"
+        "    print('main.mojo:1:1: error: fixture', file=sys.stderr)\n"
+        "    sys.exit(" + repr(program_exit) + ")\n"
         "out = sys.argv[sys.argv.index('-o') + 1]\n"
         "with open(out, 'w', encoding='utf-8') as handle:\n"
         "    handle.write(" + repr(body) + ")\n"
@@ -2751,13 +2760,14 @@ def write_ir_mojo_local(bindir, body):
     os.chmod(path, 0o755)
 
 
-def test_drifted_frontend_dialect_fails_build_as_environment():
-    parent = tempfile.mkdtemp(prefix="dialect-drift-build-")
+def _dialect_build(datalayout=None, program_exit=0):
+    """Build with a stub frontend; return the result and its compiles."""
+    parent = tempfile.mkdtemp(prefix="dialect-build-")
     bindir = write_tool_bindir(parent)
     sibling = load_module("mojo_ir_adapter_drift", SIBLING)
-    drift = "\n".join(
+    body = "\n".join(
         [
-            'target datalayout = "e-m:e"',
+            datalayout or sibling.HOST_DATALAYOUT,
             sibling.HOST_TRIPLE,
             "define dso_local i32 @xdp_entry(ptr noundef %0) #0 {",
             "  ret i32 2",
@@ -2765,25 +2775,59 @@ def test_drifted_frontend_dialect_fails_build_as_environment():
             sibling.HOST_ATTRS,
         ]
     ) + "\n"
-    write_ir_mojo_local(bindir, drift)
-    lock = write_lockfile(parent, bindir)
+    write_ir_mojo_local(bindir, body, program_exit)
     adapter = os.path.join(parent, "adapter-ok.py")
     write_executable(adapter, ADAPTER_OK_FIXTURE)
     manifest_path, out_dir = write_project(parent)
-    request = BuildRequest(
-        manifest_path=manifest_path,
-        out_dir=out_dir,
-        adapter_path=adapter,
-        search_paths=(bindir,),
-        lockfile_path=lock,
+    result = build_project(
+        BuildRequest(
+            manifest_path=manifest_path,
+            out_dir=out_dir,
+            adapter_path=adapter,
+            search_paths=(bindir,),
+            lockfile_path=write_lockfile(parent, bindir),
+        )
     )
-    result = build_project(request)
+    with open(os.path.join(bindir, "compiled.txt"), encoding="utf-8") as handle:
+        return result, handle.read().split()
+
+
+def test_build_compiles_the_program_and_nothing_else():
+    result, compiled = _dialect_build()
+    assert result.success, result.diagnostics
+    assert compiled == ["main.mojo"]
+
+
+def test_drifted_frontend_dialect_fails_build_as_environment():
+    result, compiled = _dialect_build(datalayout='target datalayout = "e-m:e"')
     assert result.success is False
-    assert "MBPF102" in [item.code for item in result.diagnostics]
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert [item.code for item in errors] == ["MBPF102"], errors
+    assert errors[0].stage == "toolchain.match"
+    for text in ("Mojo 9.9.9", "llc fixture 0.0", 'e-m:e"'):
+        assert text in errors[0].explanation, errors
     assert cli_module._build_exit_code(result) == 3
-    assert "build.frontend" not in [
-        command.stage for command in result.commands
-    ], "drifted frontend must fail the probe, not compile"
+    assert compiled == ["main.mojo"]
+    assert not _adapter_ran_local(result)
+
+
+def test_failed_compile_with_a_drifted_frontend_names_the_drift():
+    """An unsupported Mojo mostly fails in the SDK, with errors that
+    do not say why. Only then is the fixed probe worth its time."""
+    result, compiled = _dialect_build(
+        datalayout='target datalayout = "e-m:e"', program_exit=1
+    )
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert errors[0].code == "MBPF102", errors
+    assert any(item.stage == "build.frontend" for item in errors[1:]), errors
+    assert cli_module._build_exit_code(result) == 3
+    assert compiled == ["main.mojo", "dialect_probe.mojo"]
+
+
+def test_failed_compile_with_the_right_frontend_reports_only_the_failure():
+    result, _compiled = _dialect_build(program_exit=1)
+    errors = [item for item in result.diagnostics if item.severity == "error"]
+    assert [item.stage for item in errors] == ["build.frontend"], errors
 
 
 def _sha256_file_local(path):

@@ -25,7 +25,7 @@ REPO_ROOT = os.path.dirname(
 )
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.toolchain import admit_tools  # noqa: E402
+from mojobpf.toolchain import admit_tools, check_frontend_dialect  # noqa: E402
 
 
 class EnvironmentFailure(Exception):
@@ -88,7 +88,13 @@ def test_canary_matches_real_qualified_frontend():
     )
     assert diagnostics == (), diagnostics
     assert sorted(admitted) == ["llc", "mojo"], admitted
-    assert admitted["mojo"].dialect == "match", admitted["mojo"]
+    verdict = check_frontend_dialect(
+        admitted["mojo"].execution,
+        admitted["mojo"].version,
+        admitted["llc"].version,
+        lockfile,
+    )
+    assert verdict == ("match", None), verdict
     print("PASS real frontend reproduces the qualified dialect")
 
 

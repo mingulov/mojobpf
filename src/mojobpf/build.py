@@ -271,7 +271,9 @@ from .source_maps import (
 from .toolchain import (
     ToolInfo,
     admit_tools,
+    check_frontend_dialect,
     check_toolchain_distribution,
+    frontend_dialect_problem,
     load_toolchain_document,
 )
 
@@ -2648,6 +2650,11 @@ def _build_stages(
         adapter_trust=seal.adapter_trust,
     )
 
+    dialect_facts = (
+        seal.versions["mojo"],
+        seal.versions["llc"],
+        request.lockfile_path or "",
+    )
     staged: list[tuple[str, str]] = []
     routes: list[str] = []
     used_maps: set[str] = set()
@@ -2701,6 +2708,14 @@ def _build_stages(
             saw_marker,
         )
         if failure is not None:
+            if record.exit_code:
+                # An unsupported Mojo mostly fails in the SDK, with
+                # errors that do not say why.
+                _verdict, drift = check_frontend_dialect(
+                    tool_executions["mojo"], *dialect_facts
+                )
+                if drift is not None:
+                    diagnostics.append(drift)
             diagnostics.append(_display_failure(failure, snapshot))
             kept = _finish_workdir(request, workdir)
             return _fail_result(
@@ -2710,6 +2725,10 @@ def _build_stages(
         source_ir, problem = _frontend_rules_outcome(
             manifest, index, raw_path
         )
+        if source_ir is not None:
+            problem = (
+                frontend_dialect_problem(source_ir, *dialect_facts) or problem
+            )
         if problem is not None:
             diagnostics.append(problem)
             kept = _finish_workdir(request, workdir)

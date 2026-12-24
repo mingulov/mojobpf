@@ -43,6 +43,7 @@ from mojobpf.toolchain import (  # noqa: E402
     REQUIRED_TOOLS,
     ToolchainConfig,
     admit_tools,
+    frontend_dialect_problem,
     probe_toolchain,
 )
 
@@ -2376,7 +2377,8 @@ def test_canary_never_runs_without_lockfile():
     assert mojo.dialect is None, mojo
 
 
-def test_canary_mismatch_fails_admission():
+def test_admission_compiles_nothing():
+    """The build checks the header of the program it compiles anyway."""
     bindir, _versions = write_tool_bindir()
     write_ir_mojo(
         bindir, _canary_body(datalayout='target datalayout = "e-m:e"')
@@ -2385,24 +2387,63 @@ def test_canary_mismatch_fails_admission():
     admitted, diagnostics = admit_tools(
         lockfile_path=lockfile, search_paths=(bindir,)
     )
-    assert admitted == {}, admitted
-    assert [item.code for item in diagnostics] == ["MBPF102"]
-    assert "9.9.9" in diagnostics[0].explanation
-    assert "1.2.3" in diagnostics[0].explanation
-
-
-def test_canary_skips_subset_admission():
-    bindir, _versions = write_tool_bindir()
-    write_ir_mojo(
-        bindir, _canary_body(datalayout='target datalayout = "e-m:e"')
-    )
-    lockfile = write_lockfile(bindir, _fixture_versions())
-    admitted, diagnostics = admit_tools(
-        lockfile_path=lockfile, search_paths=(bindir,), names=("mojo",)
-    )
-    assert sorted(admitted) == ["mojo"], diagnostics
     assert diagnostics == (), diagnostics
     assert admitted["mojo"].dialect is None
+
+
+def test_admission_hashes_each_tool_once():
+    bindir, _versions = write_tool_bindir()
+    lockfile = write_lockfile(bindir, _fixture_versions())
+    hashed = []
+    real = execution_module.sha256_file
+
+    def counting(path):
+        hashed.append(os.path.basename(path))
+        return real(path)
+
+    execution_module.sha256_file = counting
+    try:
+        admitted, diagnostics = admit_tools(
+            lockfile_path=lockfile, search_paths=(bindir,)
+        )
+    finally:
+        execution_module.sha256_file = real
+    assert diagnostics == (), diagnostics
+    assert admitted
+    for name in admitted:
+        assert hashed.count(TOOL_BINARY[name]) == 1, hashed
+
+
+def _dialect_problem(**change):
+    return frontend_dialect_problem(
+        _canary_body(**change), "Mojo 9.9.9", "LLVM 1.2.3", "a.lock"
+    )
+
+
+def test_program_output_in_the_qualified_dialect():
+    _datalayout, _triple, attrs = _host_contract_lines()
+    assert _dialect_problem() is None
+    # A program can have several groups, and its own attributes in them.
+    noinline = attrs.replace("#0 = { ", "#1 = { noinline ", 1)
+    assert _dialect_problem(attrs=attrs + "\n" + noinline) is None
+    assert _dialect_problem(attrs="attributes #0 = { nounwind }") is None
+
+
+def test_program_output_in_another_dialect():
+    for change, named in (
+        ({"datalayout": 'target datalayout = "e-m:e"'}, "e-m:e"),
+        ({"triple": 'target triple = "aarch64-linux-gnu"'}, "aarch64"),
+        (
+            {"attrs": 'attributes #1 = { noinline "target-cpu"="znver5" }'},
+            "znver5",
+        ),
+    ):
+        problem = _dialect_problem(**change)
+        assert problem.code == "MBPF102", problem
+        assert problem.stage == "toolchain.match", problem
+        assert problem.location == "a.lock", problem
+        for text in ("9.9.9", "1.2.3", named):
+            assert text in problem.explanation, problem
 
 
 def _direct_run():

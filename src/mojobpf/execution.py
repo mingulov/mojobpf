@@ -644,6 +644,10 @@ class CapturedChain:
             self, "hop_interpreters", tuple(self.hop_interpreters)
         )
 
+    @property
+    def entry(self) -> FileIdentity:
+        return self.hops[0] if self.hops else self.image
+
 
 def sha256_file(path: str) -> str:
     """Return the hex SHA-256 of a regular file's bytes.
@@ -3205,6 +3209,7 @@ def admit_execution(
     pins: ExecutionPins,
     *,
     probe_timeout: int = DEFAULT_PROBE_TIMEOUT,
+    captured: CapturedChain | None = None,
 ) -> AdmittedExecution:
     """Admit the request's complete chain against the pins.
 
@@ -3217,6 +3222,11 @@ def admit_execution(
     failing version probe itself (``probe-failed``), which by
     definition runs the already-admitted chain once, and drift
     between the static checks and the probe (``spawn-refused``).
+
+    ``captured`` is a chain that :func:`capture_chain` just returned
+    for the same entry; it saves hashing a large tool twice. Every
+    spawn compares the files with the captured identities, so a file
+    that changed since then is refused either way.
     """
     if not isinstance(request, ExecutionRequest):
         raise ValueError("admit_execution requires an ExecutionRequest")
@@ -3250,7 +3260,8 @@ def admit_execution(
                 "%r: admitted module root %r is not a directory"
                 % (entry_path, root),
             )
-    captured = capture_chain(entry_path)
+    if captured is None or captured.entry.path != entry_path:
+        captured = capture_chain(entry_path)
     if captured.form == FORM_UNKNOWN:
         raise AdmissionError(
             REASON_LAUNCHER_UNKNOWN,
