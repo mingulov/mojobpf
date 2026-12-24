@@ -126,6 +126,13 @@ Its usual limits apply, and a range with a step stays a loop. Unrolling
 comes after the checks, so it changes only one refusal: an unrolled loop
 can need more stack for the values it keeps, or less.
 
+`llc` adds an offset to the address of a local variable with `|=` where the
+bits of the two cannot overlap, and the kernel refuses that on an address. So
+the lowering passes every variable offset into a local variable through an
+empty assembly template, about which `llc` knows nothing. That emits no
+instruction, and the kernel still sees the limits of the offset
+(`compiler/tests/test_general_lowering.py::test_variable_index_into_a_local_array`).
+
 Linux 6.6 refuses a loop whose last instruction runs on into the loop's
 first one; only a jump may close a loop. `llc` sometimes makes such a loop,
 so the driver checks every object for it (`src/mojobpf/control_flow.py`).

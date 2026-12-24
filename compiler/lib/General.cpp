@@ -36,6 +36,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/CaptureTracking.h"
+#include "llvm/Analysis/Utils/Local.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/Constants.h"
@@ -1260,6 +1261,7 @@ private:
       unrollLoops(*F);
       if (!Locals[F].empty()) removeDeadStores(*F);
       zeroUndefined(*F);
+      if (!Locals[F].empty()) hideStackOffsets(*F);
       putLoopHeadsFirst(*F);
     }
     if (!Maps.empty()) {
@@ -1420,6 +1422,26 @@ private:
     for (Instruction &I : instructions(F))
       for (Use &U : I.operands())
         if (isa<UndefValue>(U)) U.set(Constant::getNullValue(U->getType()));
+  }
+
+  // The backend adds with an "or" where the bits of an offset and of an aligned
+  // variable's address cannot overlap. The kernel refuses that on an address.
+  // An empty template hides what the backend knows about a variable offset; the
+  // kernel still sees the register and its bounds.
+  void hideStackOffsets(Function &F) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *G = dyn_cast<GetElementPtrInst>(&I);
+      if (!G || G->hasAllConstantIndices()) continue;
+      SmallVector<const Value *, 4> Objects;
+      getUnderlyingObjects(G, Objects, /*LI=*/nullptr, /*MaxLookup=*/0);
+      if (none_of(Objects, [](const Value *V) { return isa<AllocaInst>(V); })) continue;
+      IRBuilder<> B(G);
+      Value *Offset = emitGEPOffset(&B, M.getDataLayout(), G);
+      auto *Same = FunctionType::get(B.getInt64Ty(), {B.getInt64Ty()}, false);
+      Offset = B.CreateCall(InlineAsm::get(Same, "", "=r,0", /*hasSideEffects=*/false), Offset);
+      G->replaceAllUsesWith(B.CreatePtrAdd(G->getPointerOperand(), Offset));
+      G->eraseFromParent();
+    }
   }
 
   // Old stack bytes can hold kernel addresses, and the kernel lets privileged
