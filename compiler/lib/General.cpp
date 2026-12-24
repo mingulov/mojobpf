@@ -4,7 +4,8 @@
 // The order is: simplify, check, lower. Nothing the checks established is
 // invalidated by the lowering, because no optimization runs in between.
 //
-//   simplify    one-lane vectors become scalars, locals become values
+//   simplify    one-lane vectors and structs become scalars, locals become
+//               values
 //   check       functions, calls, map facts, instructions, module data,
 //               stack size, kernel addresses
 //   lower       target, license, maps, map operations, helpers, map BTF
@@ -153,6 +154,11 @@ constexpr HelperRow Helpers[] = {
     {"__mojobpf_skb_load_bytes_v1", 26, "pipi"},
 };
 
+const HelperRow *findHelper(StringRef Symbol) {
+  const HelperRow *Row = find_if(Helpers, [&](const HelperRow &H) { return H.Symbol == Symbol; });
+  return Row == std::end(Helpers) ? nullptr : Row;
+}
+
 bool matches(const CallInst &C, StringRef Parameters) {
   if (!C.getType()->isIntegerTy(64) || C.arg_size() != Parameters.size() ||
       C.hasOperandBundles())
@@ -276,38 +282,91 @@ void simplify(Module &M) {
 
 // --- kernel addresses ----------------------------------------------------
 
+// What the kernel puts into the context of each program type the manifest
+// accepts. Every byte that is not listed counts as an address.
+struct ByteRange { int64_t Begin, End; };
+struct ContextLayout {
+  StringLiteral ProgramType, Section;
+  ArrayRef<ByteRange> Numbers;
+  // 32-bit fields that the kernel replaces by whole packet pointers.
+  ArrayRef<int64_t> PacketWords;
+};
+// struct xdp_md: data, data_end and data_meta, then three numbers.
+constexpr ByteRange XdpNumbers[] = {{12, 24}};
+constexpr int64_t XdpPackets[] = {0, 4, 8};
+// struct __sk_buff: data and data_end at 76, data_meta at 140; flow_keys at
+// 144 and sk at 168 are kernel pointers.
+constexpr ByteRange SkbNumbers[] = {{0, 76}, {84, 140}, {152, 168}, {176, 181}, {184, 192}};
+constexpr int64_t SkbPackets[] = {76, 80, 140};
+// The record of a system call: a kernel pointer to the registers, then the
+// number of the call.
+constexpr ByteRange SyscallNumbers[] = {{8, 12}};
+// struct pt_regs of the traced user process, 21 registers.
+constexpr ByteRange UserRegisters[] = {{0, 168}};
+constexpr ContextLayout Contexts[] = {
+    {"xdp", "xdp", XdpNumbers, XdpPackets},
+    {"tc", "classifier", SkbNumbers, SkbPackets},
+    {"socket", "socket", SkbNumbers, SkbPackets},
+    {"tracepoint", "tracepoint/syscalls/sys_enter_getpid", SyscallNumbers, {}},
+    {"uprobe", "uprobe", UserRegisters, {}},
+};
+const ContextLayout *findContext(StringRef ProgramType, StringRef Section) {
+  const ContextLayout *Row = find_if(Contexts, [&](const ContextLayout &C) {
+    return C.ProgramType == ProgramType && C.Section == Section;
+  });
+  return Row == std::end(Contexts) ? nullptr : Row;
+}
+
 // Which addresses can be part of a value. A value is a set of these, one for
-// every path it may come from. Packet pointers are separate because the
+// every path it may come from. Packet is a packet pointer plus a number, or
+// the low half of one if the value has 32 bits. It is separate because the
 // difference of two of them is a length, which is ordinary data; Negated is
 // the intermediate "number - packet pointer" of such a difference. Whatever is
 // computed from the context stays Context, because loads from it are special.
+// Address is every other address, any part of one, and whatever this analysis
+// does not understand. Only what is known to be a number is Number.
 enum Origin : uint8_t { Number = 1, Packet = 2, Negated = 4, Context = 8, Address = 16 };
 
 class AddressFlow {
 public:
-  AddressFlow(Function &Entry, Function *Sub, StringRef ProgramType)
-      : Entry(Entry), Sub(Sub), DL(Entry.getParent()->getDataLayout()) {
-    if (ProgramType == "xdp") PacketWords = {0, 4, 8};
-    if (ProgramType == "tc") PacketWords = {76, 80, 140}, SocketWord = 168;
+  AddressFlow(Function &Entry, Function *Sub, const ContextLayout &Layout)
+      : Entry(Entry), Sub(Sub), Layout(Layout), DL(Entry.getParent()->getDataLayout()) {
     Origins[Entry.getArg(0)] = Context;
-    // The sets only grow and each has five members, so this terminates.
+    propagate();
+    // An empty set means that no rule reached the value. A pointer that is
+    // only a number points to memory nothing is known about.
+    bool Unknown = false;
+    for (Function *F : {&Entry, Sub}) {
+      if (!F) continue;
+      for (const Argument &A : F->args())
+        if (!of(&A)) Unknown |= add(&A, Address);
+      for (const Instruction &I : instructions(*F)) {
+        auto *L = dyn_cast<LoadInst>(&I);
+        if (!I.getType()->isVoidTy() &&
+            (!of(&I) || (L && of(L->getPointerOperand()) == Number)))
+          Unknown |= add(&I, Address);
+      }
+    }
+    if (Unknown) propagate();
+  }
+  bool mayBeAddress(const Value *V) const { return of(V) != Number; }
+  bool mayBeContext(const Value *V) const { return !of(V) || (of(V) & Context); }
+
+private:
+  Function &Entry;
+  Function *Sub;
+  const ContextLayout &Layout;
+  const DataLayout &DL;
+  DenseMap<const Value *, uint8_t> Origins;
+
+  // The sets only grow and each has five members, so this terminates.
+  void propagate() {
     for (bool Changed = true; Changed;) {
       Changed = false;
       for (Function *F : {&Entry, Sub})
         if (F) for (Instruction &I : instructions(*F)) Changed |= visit(I);
     }
   }
-  bool mayBeAddress(const Value *V) const { return of(V) & ~Number; }
-  bool mayBeContext(const Value *V) const { return of(V) & Context; }
-
-private:
-  Function &Entry;
-  Function *Sub;
-  const DataLayout &DL;
-  SmallVector<int64_t, 3> PacketWords;
-  std::optional<int64_t> SocketWord;
-  DenseMap<const Value *, uint8_t> Origins;
-
   uint8_t of(const Value *V) const {
     if (auto *C = dyn_cast<Constant>(V)) {
       if (auto *E = dyn_cast<ConstantExpr>(C); E && E->isCast()) return of(E->getOperand(0));
@@ -353,8 +412,9 @@ private:
     return combine(A, B, other);
   }
   uint8_t load(const LoadInst &I) const {
-    // No address is ever stored, so memory holds numbers; the context is
-    // the one place from which the kernel hands out addresses.
+    // No address is ever stored and the stack starts as zeros, so memory
+    // holds numbers; the context is the one place from which the kernel hands
+    // out addresses.
     uint8_t From = of(I.getPointerOperand());
     if (!(From & Context)) return From ? Number : 0;
     APInt Offset(64, 0);
@@ -362,9 +422,22 @@ private:
     if (Base != Entry.getArg(0)) return Address;
     int64_t Begin = Offset.getSExtValue();
     int64_t End = Begin + int64_t(DL.getTypeStoreSize(I.getType()).getFixedValue());
-    if (SocketWord && Begin < *SocketWord + 8 && End > *SocketWord) return Address;
-    return any_of(PacketWords, [&](int64_t W) { return Begin < W + 4 && End > W; })
-               ? Packet : Number;
+    if (I.getType()->isIntegerTy(32) && is_contained(Layout.PacketWords, Begin)) return Packet;
+    return any_of(Layout.Numbers, [&](ByteRange R) { return R.Begin <= Begin && End <= R.End; })
+               ? Number : Address;
+  }
+  // A part of a packet pointer is not a packet pointer: subtracting it from
+  // the whole leaves the rest of the address. Only the low half is kept,
+  // because 32-bit arithmetic on two halves still gives a length. It becomes
+  // whole again in one case: the kernel turns a load of a 32-bit packet word
+  // into a load of the pointer.
+  uint8_t cast(const CastInst &I) const {
+    uint8_t From = of(I.getOperand(0));
+    uint64_t Old = DL.getTypeSizeInBits(I.getSrcTy()), New = DL.getTypeSizeInBits(I.getDestTy());
+    if (Old == New || (Old == 64 && New == 32) ||
+        (Old == 32 && New == 64 && !isa<SExtInst>(I) && isa<LoadInst>(I.getOperand(0))))
+      return From;
+    return combine(From, From, other);
   }
   bool visitCall(const CallInst &C) {
     if (isAddressCopy(C)) return add(&C, of(C.getArgOperand(0)));
@@ -384,17 +457,22 @@ private:
           Changed |= add(&C, of(R->getReturnValue()));
       return Changed;
     }
-    return add(&C, Callee && Callee->getName().starts_with("__mojobpf_map_lookup_")
-                       ? Address : Number);
+    // The other operations return a status, a time or an identifier.
+    StringRef Name = Callee ? Callee->getName() : "";
+    bool Counts = Name.starts_with("__mojobpf_map_update_v2.") ||
+                  Name.starts_with("__mojobpf_map_delete_v2.") || findHelper(Name);
+    return add(&C, Counts ? Number : Address);
   }
   bool visit(const Instruction &I) {
-    if (I.getType()->isVoidTy()) return false;
+    // Calls first: one without a result still passes arguments.
     if (auto *C = dyn_cast<CallInst>(&I)) return visitCall(*C);
+    if (I.getType()->isVoidTy()) return false;
     if (auto *L = dyn_cast<LoadInst>(&I)) return add(&I, load(*L));
     if (auto *B = dyn_cast<BinaryOperator>(&I)) return add(&I, binary(*B));
     if (isa<CmpInst>(I)) return add(&I, Number);
     if (isa<AllocaInst>(I)) return add(&I, Address);
-    if (isa<CastInst>(I) || isa<FreezeInst>(I)) return add(&I, of(I.getOperand(0)));
+    if (auto *C = dyn_cast<CastInst>(&I)) return add(&I, cast(*C));
+    if (isa<FreezeInst>(I)) return add(&I, of(I.getOperand(0)));
     if (auto *S = dyn_cast<SelectInst>(&I))
       return add(&I, of(S->getTrueValue()) | of(S->getFalseValue()));
     if (auto *P = dyn_cast<PHINode>(&I)) {
@@ -575,16 +653,15 @@ private:
     if (Name.starts_with("__mojobpf_core_"))
       return refuse("MBPF303", "CO-RE field access does not work with maps declared in the source",
                     "keep the CO-RE program on the 1.0 map interface", &Call);
-    const HelperRow *Helper = find_if(Helpers, [&](const HelperRow &H) { return H.Symbol == Name; });
-    bool IsMap = Name.starts_with(MapPrefix), IsHelper = Helper != std::end(Helpers);
-    if (!IsMap && !IsHelper)
+    const HelperRow *Helper = findHelper(Name);
+    if (!Name.starts_with(MapPrefix) && !Helper)
       return refuse("MBPF303", "the call to '" + displayName(*Callee) + "' has no BPF implementation",
                     "use the helper functions of the SDK; allocation, printing and "
                     "exceptions need a userspace runtime", &Call);
     if (Call.getFunction() == Sub)
       return refuse("MBPF303", "a function that is not inlined uses a map or helper",
                     "move the map access to the entry or remove @no_inline", &Call);
-    if (IsHelper) {
+    if (Helper) {
       if (!matches(Call, Helper->Parameters))
         return refuse("MBPF313", "'" + Name + "' is called with the wrong operands",
                       "use the SDK function for this helper", &Call);
@@ -749,7 +826,9 @@ private:
   }
 
   Error checkAddresses() {
-    AddressFlow Flow(*Entry, Sub, Spec.ProgramType);
+    const ContextLayout *Layout = findContext(Spec.ProgramType, Spec.Section);
+    if (!Layout) return internal("the program type has no known context");
+    AddressFlow Flow(*Entry, Sub, *Layout);
     constexpr StringLiteral Remedy =
         "use a length (packet_len), an offset or the bytes at the address instead";
     auto Stored = [&](const Instruction &I) {
@@ -773,6 +852,14 @@ private:
         if (Flow.mayBeAddress(U))
           return refuse("MBPF316", "a kernel address would be used as a key, value or flag of map '" +
                         Maps[C.Map].Name + "'", Remedy, C.Call);
+    // Helpers need the context and pointers to data. A number must be one, and
+    // the data must not be the context, which holds addresses.
+    for (auto [Call, ID] : HelperCalls)
+      for (const Use &U : Call->args())
+        if (U->getType()->isPointerTy() ? U.getOperandNo() != 0 && Flow.mayBeContext(U)
+                                        : Flow.mayBeAddress(U))
+          return refuse("MBPF316", "a kernel address would be used as data or a number by a helper",
+                        Remedy, Call);
     return Error::success();
   }
 
@@ -933,6 +1020,9 @@ Expected<GeneralSpec> readGeneralSpec(StringRef JSON) {
     *Target = Text->str();
   }
   if (!isIdentifier(Spec.Entry)) return Bad("the entry is not an identifier");
+  if (!findContext(Spec.ProgramType, Spec.Section))
+    return Bad("nothing is known about the context of program type '" + Spec.ProgramType +
+               "' with section '" + Spec.Section + "'");
   return Spec;
 }
 
