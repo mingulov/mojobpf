@@ -26,8 +26,7 @@ QUALIFICATION_REF = "refs/heads/release/qualification"
 BETA_FIELD = "Beta-Host-Lanes-v1:"
 BETA_BRANCH = "main"
 BETA_WORKFLOWS = (
-    ".github/workflows/vm-matrix.yml",
-    ".github/workflows/quickstart.yml",
+    ".github/workflows/ci.yml",
     ".github/workflows/scorecard.yml",
 )
 QUALIFICATION_FILES = {
