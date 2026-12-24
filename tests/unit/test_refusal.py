@@ -146,7 +146,7 @@ KNOWN = [
      "size of the map's value", 3),
     ("captured on 6.12, same words in 6.6 and 7.4: Int index", INT_INDEX,
      "math between map_value pointer and register with unbounded min value "
-     "is not allowed", "cells[Int(n)]", 55),
+     "is not allowed", "cells[n]", 55),
     ("6.6 and 7.4: the same for the stack",
      "9: (0f) r2 += r1\n"
      "math between fp pointer and register with unbounded min value is not "
@@ -164,7 +164,7 @@ KNOWN = [
      "R2 min value is negative, either use unsigned index or do a "
      "if (index >=0) check.\n",
      "R2 min value is negative, either use unsigned index or do a "
-     "if (index >=0) check.", "cells[Int(n)]", 9),
+     "if (index >=0) check.", "cells[n]", 9),
     ("6.6 and 7.4: signed length for a helper",
      "9: (85) call bpf_probe_read_kernel#113\n"
      "R2 min value is negative, either use unsigned or 'var &= const'\n",

@@ -1629,6 +1629,21 @@ comptime b = HashMap["m", Port, UInt64, 4]
     assert "declare each map once" in diagnostic.remedy, diagnostic
 
 
+@pytest.mark.parametrize("handle,kind,number", [
+    ("HashHandle", "hash", 1), ("LruHandle", "lru_hash", 9),
+    ("PercpuHashHandle", "percpu_hash", 5),
+])
+def test_every_kind_of_handle_under_the_base_profile(
+        tmp_path, handle, kind, number):
+    path = built(tmp_path, program(
+        "from mojobpf.helpers import bpf_map_lookup\n"
+        "from mojobpf.maps import %s, key_slot" % handle,
+        "if bpf_map_lookup(%s.load().addr, key_slot()).is_null():\n"
+        "    return 1\nreturn 2\n" % handle,
+    ), maps=map_table("mine", kind=kind, entries=300))
+    assert facts(path) == {"mine": (number, 4, 8, 300)}
+
+
 def test_an_unused_map_is_not_in_the_object(tmp_path):
     path = built(
         tmp_path, program(HITS, "return 2\n", entry="xdp_entry"),

@@ -96,14 +96,11 @@ The mapping is verified before use:
 - inlined SDK frames resolve to the outermost call site, the
   author's own line;
 - findings without a mappable line fall back to the entry definition
-  line when it resolves;
-- `MBPF301` is never rewritten: it reports an adapter-internal
-  failure, never a program finding, so a source line would
-  misdirect.
+  line when it resolves.
 
-Anything unverifiable keeps the original diagnostic untouched. Valid
-builds never run the re-emit, so valid programs produce
-byte-identical objects with or without this machinery.
+Anything unverifiable keeps the original diagnostic untouched. A build
+without a finding never runs the re-emit, and its output is never used for
+an object.
 
 Two honest limits follow from the same rule. Synthesized globals
 (`MBPF309`, for example from exception plumbing) carry no debug
@@ -133,7 +130,7 @@ addresses.
 | MBPF202 | manifest.parse | error | Unknown manifest field | Manifest path and field |
 | MBPF203 | manifest.parse | error | Duplicate program entry name | Manifest path and entry |
 | MBPF204 | manifest.parse | error | Duplicate map name | Manifest path and map |
-| MBPF205 | manifest.parse | error | A `[[maps]]` entry with a map, key or value type outside the profile, or with a `max_entries` the kernel refuses; or more than 64 entries | Manifest path and map |
+| MBPF205 | manifest.parse | error | A `[[maps]]` entry with an unknown map, key or value type, or with a `max_entries` the kernel refuses; or more than 64 entries | Manifest path and map |
 | MBPF206 | manifest.parse | error | Section/program-type pair conflict | Manifest path and program |
 | MBPF207 | manifest.parse | error | Program source escapes the project directory | Manifest path and source |
 | MBPF208 | manifest.parse | error | Program source file missing | Manifest path and source |
@@ -147,17 +144,13 @@ addresses.
 
 ### Audit (MBPF3xx)
 
-All at stage `adapter.audit`, severity `error`, always with a remedy.
+All at stage `adapter.audit`, severity `error` except for `MBPF340`, always with a remedy.
 Through `mojobpf build`, a code below carries a source `file:line:
 excerpt` when the finding's line verifies against the re-emitted line
 tables; anything unverifiable keeps the original diagnostic untouched.
 The rules are general properties of a program, whether it declares its
 maps in the source or uses handles for the maps of the manifest
 (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
-
-### All programs without CO-RE relocations
-
-Programs that use `mojobpf.core` follow the same rules.
 
 | Code | Meaning |
 | ---- | ------- |
@@ -181,7 +174,7 @@ Programs that use `mojobpf.core` follow the same rules.
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
 | MBPF337 | Source-declared maps mixed with handles for maps of the manifest (`MapHandle`, `RingbufHandle`) in one program |
-| MBPF338 | The source declares maps but the program never uses one, and it does not fit the 1.0 rules (stage `build.frontend`) |
+| MBPF340 | A warning: the result of a lookup is used without a test, so the kernel will probably refuse the program. The message names the map |
 
 `MBPF310` can also come from stage `build.backend`, when a program
 exceeds the stack only after the backend has saved registers on it.
@@ -192,13 +185,10 @@ as zero: an element of a local array, and a field that only some of the
 alternatives of a choice set, such as the value of an empty `Optional`
 read with `unsafe_value()` or behind `or_else`.
 
-Before the driver has compiled the source it cannot tell for certain
-whether a map is declared there. `MBPF205` for the map types of the
-manifest is then reported after the frontend instead of before.
-
-Codes `MBPF107`, `MBPF213`, `MBPF214`, `MBPF215` and `MBPF217` belonged to
-the fixed program shapes, entry names, map names and number of maps of
-releases up to 1.0.3. They are never given another meaning.
+Codes `MBPF107`, `MBPF213`-`MBPF215`, `MBPF217`, `MBPF220`, `MBPF301`,
+`MBPF308`, `MBPF315` and `MBPF317` belonged to the fixed program shapes,
+entry names, map names and number of maps of releases up to 1.0.3. They are
+never given another meaning.
 
 Codes `MBPF323`-`MBPF334` belonged to the validation records that
 releases up to 1.0.3 shipped as `mojobpf.validation`. The project's

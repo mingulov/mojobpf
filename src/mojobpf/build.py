@@ -114,18 +114,15 @@ New stages: ``build.setup``, ``build.inputs``, ``build.frontend``,
 ``build.adapter``, ``build.backend``, ``build.publish``. Input
 capture failures (unresolved or unsupported imports, unreadable
 inputs, manifest drift) report ``MBPF106`` at ``build.inputs``
-before any tool runs. A failed adapter audit is followed by one
+before any tool runs. A finding of the lowering is followed by one
 extra frontend re-emit with line tables
 (``-g1``), recorded under ``build.diagnose``, whose only purpose
 is mapping the audit's IR line to the offending source
 ``file:line`` plus its source excerpt; findings without a
-mappable line fall back to the entry definition line, while
-``MBPF301`` (an adapter-internal failure, never a program
-finding) keeps its form. The reported path is always this
+mappable line fall back to the entry definition line. The reported path is always this
 build's own source (the frontend replays cached line tables for
 byte-identical sources, so a stale debuginfo path is remapped
-only after its content verifies). The re-emit runs exclusively
-on the failure path, never touches valid builds, and leaves the
+only after its content verifies). The re-emit never becomes an object, and leaves the
 original diagnostic untouched whenever the mapping cannot be
 verified (re-emit failure, unaligned IR, missing debug location,
 or an unreadable source line).
@@ -1491,7 +1488,7 @@ def _build_flags(sdk_needed: bool) -> tuple[str, ...]:
 
 # An audit IR-line location, the primary audit location form the
 # source mapping rewrites (findings without one fall back to the
-# entry definition line; ``MBPF301`` keeps its form).
+# entry definition line).
 _AUDIT_LINE_RE = re.compile(r"^line (\d+)$")
 
 # A ``!dbg`` attachment on a code line: ``, !dbg !23`` on
@@ -1869,13 +1866,9 @@ def _enrich_audit_diagnostics(
     without a mappable line (whole-program shape findings with no
     location, or lines the frontend preserves no location for,
     such as synthesized globals) fall back to the entry
-    definition line when it resolves. ``MBPF301`` is never
-    touched: it reports an adapter-internal failure, never a
-    program finding, so a source line would misdirect. The re-emit
-    command is recorded under ``build.diagnose``. The re-emit
-    consumes up to a full ``timeout_s`` of its own: the frontend
-    already succeeded, so this only extends failed builds, never
-    successful ones. Every unverifiable step leaves the original
+    definition line when it resolves. The re-emit
+    command is recorded under ``build.diagnose`` and has a full
+    ``timeout_s`` of its own. Every unverifiable step leaves the original
     diagnostic untouched. ``_debug_lines`` is a test seam
     supplying the re-emitted lines (bypassing the subprocess and
     its record) for the fail-safe controls. ``display_map``
@@ -1886,7 +1879,6 @@ def _enrich_audit_diagnostics(
         position
         for position, diagnostic in enumerate(diagnostics)
         if diagnostic.code.startswith(("MBPF3", "MBPF216"))
-        and diagnostic.code != "MBPF301"
     ]
     if not candidates:
         return

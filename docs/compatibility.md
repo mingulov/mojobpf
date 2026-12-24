@@ -50,9 +50,9 @@ test-run an XDP frame shorter than an Ethernet header, where 6.x runs it.
 
 | Profile | Status | Programs and maps |
 |---|---|---|
-| `linux-bpfel-v3` | stable | XDP and tracepoint `syscalls:sys_enter_getpid`; array, per-CPU array and ring buffer in the manifest |
-| `linux-bpfel-v3-hash` | stable | the same, plus hash maps in the manifest |
-| `-lru` | preview | the base profile plus LRU hash maps in the manifest |
+| `linux-bpfel-v3` | stable | XDP and tracepoint `syscalls:sys_enter_getpid`; all map kinds below |
+| `linux-bpfel-v3-hash` | stable | the same; earlier releases needed it for hash maps |
+| `-lru` | preview | the same; earlier releases needed it for LRU hash maps |
 | `-net` | preview | adds socket filters and TC classifiers, with two packet copy helpers |
 | `-reserve` | preview | adds ring buffer reservation |
 | `-subprog` | preview | adds one function that is not inlined and uses no maps |
@@ -66,13 +66,11 @@ tested.
 
 | Kind | Declared in the source | In the manifest (1.0 interface) |
 |---|---|---|
-| array, per-CPU array | any profile | any profile, 1 to 4 entries |
-| hash | any profile | `-hash`, 1 to 4 entries |
-| LRU hash | any profile | `-lru`, 1 to 4 entries |
-| per-CPU hash | any profile | no |
-| ring buffer | no | any profile, 4096 or 131072 bytes |
+| array, per-CPU array | yes | yes |
+| hash, LRU hash, per-CPU hash | yes | yes |
+| ring buffer | no | yes; the size is a power of two and a multiple of 4096 bytes |
 
-Other kinds, such as LPM tries, are not supported.
+Every profile takes every kind. Other kinds, such as LPM tries, are not supported.
 
 ## Tools
 

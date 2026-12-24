@@ -83,8 +83,8 @@ REASONS = (
         "Often it is an Int that was only checked from above.",
         "keep the number unsigned (UInt32 or UInt64) until it is checked, "
         "and do not convert it to Int before. For an array `cells` of 16 "
-        "elements: `if n < 16:` before `cells[Int(n)]`, or "
-        "`cells[Int(n & 15)]`. For the length of a helper: "
+        "elements: `if n < 16:` before `cells[n]`, or "
+        "`cells[n & 15]`. For the length of a helper: "
         "`min(length, 64)`.",
     ),
     Reason(

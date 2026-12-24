@@ -12,6 +12,9 @@ statements and loops, and check them against your own kernel.
   `PercpuArrayMap` and `PercpuHashMap` take your names, sizes and types. A
   program may use up to 64 of them, and the manifest needs no map table. See
   the [SDK](https://github.com/mingulov/mojobpf/blob/v1.1.0/docs/sdk.md#maps).
+* **Free names.** The entry, the maps and the number of their entries are
+  yours, also for the maps of the manifest, and every profile takes every map
+  kind. A ring buffer may have any size that the kernel accepts.
 * **Struct keys and values**, `FixedArray` inside them, and atomic add
   (`value.add`, `atomic_add`). `update` takes `BPF_ANY`, `BPF_NOEXIST` and
   `BPF_EXIST`.
