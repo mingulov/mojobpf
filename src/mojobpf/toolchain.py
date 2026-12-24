@@ -193,8 +193,7 @@ CANARY_OUTPUT_FILENAME = "dialect_probe.ll"
 CANARY_MAX_OUTPUT_BYTES = 262144
 CANARY_EXCERPT_LIMIT = 300
 # Short on purpose: an unresponsive frontend must not stall
-# admission (the real build reports it loudly at its own phase),
-# so a slow canary skips quickly and defers to the audit.
+# discovery. A build passes its own limit instead.
 CANARY_TIMEOUT = 5
 CANARY_HEADER_PREFIXES = (
     ("datalayout", "target datalayout = "),
@@ -386,6 +385,7 @@ def check_frontend_dialect(
     mojo_version: str,
     llc_version: str,
     lockfile_path: str,
+    timeout: float | None = None,
 ) -> tuple[str, Diagnostic | None]:
     """Compile the dialect probe; compare its headers to the contract.
 
@@ -431,7 +431,7 @@ def check_frontend_dialect(
                     src_path,
                 ),
                 cwd=workdir,
-                timeout=CANARY_TIMEOUT,
+                timeout=timeout or CANARY_TIMEOUT,
                 stage=STAGE_TOOLCHAIN_MATCH,
             )
         except Exception:

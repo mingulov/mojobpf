@@ -2715,7 +2715,8 @@ def _build_stages(
     def probed_drift() -> Diagnostic | None:
         """What the fixed probe says about this Mojo; it runs once."""
         return check_frontend_dialect(
-            tool_executions["mojo"], *dialect_facts
+            tool_executions["mojo"], *dialect_facts,
+            timeout=request.timeout_s,
         )[1]
 
     staged: list[tuple[str, str]] = []
