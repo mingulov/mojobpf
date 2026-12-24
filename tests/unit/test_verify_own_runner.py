@@ -10,6 +10,8 @@ fixture tools for real.
 import contextlib
 import json
 import os
+import signal
+import socket
 import subprocess
 import sys
 
@@ -319,6 +321,45 @@ def test_guest_that_never_started_shows_the_runner_output(machine, capsys):
     assert "failed to retrieve content, error: 404" in out
 
 
+def _bash(script, *args, env):
+    """Run a script in a bash that reads no startup file.
+
+    With a socket as stdin and no SHLVL, `bash -c` takes itself for a remote
+    login and reads ~/.bashrc. On Fedora that defines a handler for missing
+    commands, which needs gettext. Without gettext in PATH the handler calls
+    itself, with one more process each time, and never ends.
+    """
+    return subprocess.run(
+        ["/bin/bash", "--norc", "-c", script, *args], env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100,
+    )
+
+
+def test_missing_command_ends_when_stdin_is_a_socket(tmp_path):
+    code = (
+        "import test_verify_own_runner as t; "
+        "done = t._bash('no-such-command', env={'PATH': %r}); "
+        "print(done.returncode)" % str(tmp_path)
+    )
+    near, far = socket.socketpair()
+    with near, far:
+        child = subprocess.Popen(
+            [sys.executable, "-c", code], stdin=near, stdout=subprocess.PIPE,
+            text=True, cwd=os.path.dirname(os.path.abspath(__file__)),
+            start_new_session=True,
+        )
+        try:
+            out, _ = child.communicate(timeout=20)
+        finally:
+            # The whole group, also when the shell went on without end.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+    assert out.split() == ["127"]
+
+
 def test_guest_script_picks_a_bpftool_that_works(tmp_path):
     """Ubuntu's bpftool wrapper fails in a kernel it has no tools for."""
     script = base._rendered_script()
@@ -331,9 +372,8 @@ def test_guest_script_picks_a_bpftool_that_works(tmp_path):
         tool.write_text("#!/bin/sh\n%s\n" % body)
         tool.chmod(0o755)
     env = {"PATH": "%s:%s:/usr/bin:/bin" % (tmp_path / "first", tmp_path / "second")}
-    done = subprocess.run(
-        ["/bin/bash", "-uc", snippet + '\necho "$BPFTOOL_FOUND $(bpftool)"'],
-        env=env, capture_output=True, text=True, timeout=60,
+    done = _bash(
+        "set -u\n" + snippet + '\necho "$BPFTOOL_FOUND $(bpftool)"', env=env
     )
     assert done.stdout.splitlines()[-1] == "1 works", done
 
@@ -378,10 +418,8 @@ def _run_guest_script(
                 script = handle.read()
             assert script.count(verify.DEFAULT_PIN_PATH) == 1
             script = script.replace(verify.DEFAULT_PIN_PATH, str(pin))
-            done = subprocess.run(
-                ["/bin/bash", "-c", change(script), "guest", stage],
-                env={"PATH": str(tools)}, capture_output=True, text=True,
-                timeout=100,
+            done = _bash(
+                change(script), "guest", stage, env={"PATH": str(tools)}
             )
             self.returncode = done.returncode
             return done.stdout, done.stderr

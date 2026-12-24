@@ -761,7 +761,8 @@ def _run_map_u64(stub_exit, stub_stdout):
         env = dict(os.environ)
         env["PATH"] = tmp + os.pathsep + env["PATH"]
         return subprocess.run(
-            ["bash", "-c", script],
+            ["bash", "--norc", "-c", script],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,
@@ -860,7 +861,8 @@ def _run_rendered_map_u64(body, stub_exit, stub_stdout):
         env = dict(os.environ)
         env["BPFTOOL"] = stub
         return subprocess.run(
-            ["bash", "-c", script],
+            ["bash", "--norc", "-c", script],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,
