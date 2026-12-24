@@ -1541,14 +1541,40 @@ private:
     }
   }
 
+  // Whether V points into a map value or a local variable, as far as the
+  // lowering can follow it.
+  bool pointsIntoValue(const Value *V) {
+    SmallVector<const Value *, 4> Work{V};
+    SmallPtrSet<const Value *, 8> Seen;
+    while (!Work.empty()) {
+      V = getUnderlyingObject(Work.pop_back_val(), /*MaxLookup=*/0);
+      if (isa<AllocaInst>(V) || !Seen.insert(V).second) continue;
+      if (auto *C = dyn_cast<Constant>(V); C && C->isNullValue()) continue;
+      if (auto *Call = dyn_cast<CallInst>(V)) {
+        if (Call->getCalledOperand() == helperAddress(MapLookup)) continue;
+        // Mojo makes a pointer of a number by an empty template.
+        if (!Call->isInlineAsm() || Call->arg_size() != 1) return false;
+        Work.push_back(Call->getArgOperand(0));
+      } else if (auto *S = dyn_cast<SelectInst>(V)) {
+        Work.append({S->getTrueValue(), S->getFalseValue()});
+      } else if (isa<PHINode, CastInst, FreezeInst>(V)) {
+        append_range(Work, cast<Instruction>(V)->operands());
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Mojo computes the address of an element as early as it can, also before the
   // check of its index. The kernel refuses to add a number without bounds to an
   // address, even if the sum is used only after the check. So compute it in
-  // each block that uses it.
+  // each block that uses it. But leave an address into the packet: the check of
+  // it holds for copies of the sum, not for the same sum made again.
   void addressWhereUsed(Function &F) {
     SmallVector<GetElementPtrInst *, 16> Early;
     for (Instruction &I : instructions(F))
-      if (auto *G = dyn_cast<GetElementPtrInst>(&I)) Early.push_back(G);
+      if (auto *G = dyn_cast<GetElementPtrInst>(&I); G && pointsIntoValue(G)) Early.push_back(G);
     // Users come after what they use, so this also moves an address that
     // another one is computed from.
     for (GetElementPtrInst *G : reverse(Early)) {

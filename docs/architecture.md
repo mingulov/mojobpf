@@ -132,9 +132,12 @@ does stand in its way. After the last optimization the lowering therefore
 - makes a signed comparison unsigned if LLVM knows that no side is negative,
   because the kernel learns only one limit from a signed one
   (`compiler/tests/test_general_lowering.py::test_signed_comparison_of_numbers_that_are_not_negative`);
-- computes the address of an element in the block that uses it, not before
-  the check of the index
-  (`compiler/tests/test_general_lowering.py::test_address_is_computed_after_the_check_of_its_index`);
+- computes the address of an element of a map value or local variable in the
+  block that uses it, not before the check of the index
+  (`compiler/tests/test_general_lowering.py::test_address_is_computed_after_the_check_of_its_index`).
+  A packet address stays where it is, because its check holds only for copies
+  of the checked register, not for the same sum made again
+  (`compiler/tests/test_general_lowering.py::test_a_packet_address_is_computed_once`);
 - passes the result of a division or remainder through an empty assembly
   template. `llc` would drop the mask in `n % 10 & 15`, which changes nothing,
   but Linux up to 6.18 knows nothing about the result without it

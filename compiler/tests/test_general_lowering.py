@@ -11,6 +11,7 @@ and has a BPF object; they do not pin instruction sequences.
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 import pytest
@@ -1408,6 +1409,57 @@ out:
     before, after = output.read_text().split("br i1 %c", 1)
     assert "i64 %x\n" not in before
     assert after.count("i64 %x\n") == 2
+
+
+@pytest.mark.parametrize("base,moves", [
+    ('%p = call ptr asm "", "=r,0"(i64 %h)', True),
+    ("%p = inttoptr i64 %h to ptr", True),
+    ("""%g = call ptr asm "", "=r,0"(i64 %h)
+  %f = getelementptr i8, ptr %g, i64 8
+  %p = select i1 %which, ptr %f, ptr %local""", True),
+    ("""%k = select i1 %which, i64 %h, i64 %h2
+  %p = call ptr asm "", "=r,0"(i64 %k)""", True),
+    ("%p = getelementptr i8, ptr %local, i64 0", True),
+    ('%p = call ptr asm "", "=r,0"(i64 %data)', False),
+    ("%p = inttoptr i64 %data to ptr", False),
+    ("""%g = call ptr asm "", "=r,0"(i64 %data)
+  %p = getelementptr i8, ptr %g, i64 14""", False),
+    ("""%g = call ptr asm "", "=r,0"(i64 %data)
+  %p = select i1 %which, ptr %g, ptr %local""", False),
+], ids=["map", "map-cast", "map-or-local", "one-of-two-lookups", "local",
+        "packet", "packet-cast", "packet-field", "packet-or-local"])
+def test_a_packet_address_is_computed_once(tmp_path, base, moves):
+    # The check of a packet address gives its range only to copies of it. The
+    # kernel does not know that the same sum, made again, is the same address.
+    text = module(BOUNDS + f"""
+  %local = alloca [64 x i8], align 8
+  store [64 x i8] zeroinitializer, ptr %local
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %which = icmp ugt i64 %t, 5
+  %h = call i64 @{LOOKUP}(i64 1)
+  %h2 = call i64 @{LOOKUP}(i64 2)
+  %x = and i64 %t, 31
+  %no1 = icmp eq i64 %h, 0
+  %no2 = icmp eq i64 %h2, 0
+  %no = or i1 %no1, %no2
+  br i1 %no, label %out, label %found
+found:
+  {base}
+  %a = getelementptr i8, ptr %p, i64 %x
+  %int = ptrtoint ptr %a to i64
+  %after = add i64 %int, 4
+  %c = icmp ugt i64 %after, %end
+  br i1 %c, label %out, label %good
+good:
+  %b = load i8, ptr %a
+  %v = zext i8 %b to i64{STORE}
+out:
+  ret i32 1""")
+    result, _, output = lower(tmp_path, text)
+    assert result.returncode == 0, result.stderr
+    sums = [bool(re.search(r"getelementptr i8, ptr %\w+, i64 %", part))
+            for part in output.read_text().split("br i1 %c", 1)]
+    assert sums == [True, moves]
 
 
 # %n is a negative number, and more rounds than are unrolled count how often
