@@ -296,6 +296,7 @@ def test_host_and_adapter_agree_on_malformed_descriptors():
                     "linux-bpfel-v3", entry
                 )
             except capabilities_module.ProfileError as exc:
+                assert "admission.json" in exc.diagnostic.remedy
                 assert exc.diagnostic.code == "MBPF101", (
                     label, exc.diagnostic
                 )
