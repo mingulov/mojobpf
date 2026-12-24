@@ -1280,8 +1280,9 @@ private:
 
   // Linux 6.6 refuses a loop whose last instruction runs on into the loop's
   // head instead of jumping to it. That cannot happen where the head comes
-  // before the rest of its loop, as in this order. The driver tells the
-  // backend to keep it (-disable-block-placement).
+  // before the rest of its loop, as in this order, for loops with one entry.
+  // The driver checks the object, and if the backend has changed the order it
+  // runs it again with options that keep it.
   void putLoopHeadsFirst(Function &F) {
     removeUnreachableBlocks(F);
     ReversePostOrderTraversal<Function *> Order(&F);

@@ -18,7 +18,7 @@ on one CPU.
 import struct
 from pathlib import Path
 
-from mojobpf.elf_reader import SHT_REL, SHT_SYMTAB, parse_elf, section_bytes
+from mojobpf.control_flow import read_program
 from mojobpf.inspect import (
     object_map_key_sizes,
     object_map_specs,
@@ -54,39 +54,10 @@ class Machine:
     """One loaded object: its code, its maps and their contents."""
 
     def __init__(self, path, section="xdp"):
-        elf = parse_elf(Path(path).read_bytes(), str(path))
-        program = next(s for s in elf.sections if s.name == section)
-        code = section_bytes(elf, program)
-        # Functions that are not inlined are in .text; put them behind
-        # the program, as a loader does.
-        text = next((s for s in elf.sections if s.name == ".text"), None)
-        starts = {program.index: 0}
-        if text is not None and text.index != program.index:
-            starts[text.index] = len(code) // 8
-            code += section_bytes(elf, text)
-        self.code = [
-            struct.unpack_from("<BBhi", code, at)
-            for at in range(0, len(code), 8)
-        ]
-        self.map_loads, self.calls = {}, {}
-        table = next(s for s in elf.sections if s.type == SHT_SYMTAB)
-        assert elf.symbols and table.entsize in (0, 24)
-        for relocations in elf.sections:
-            if relocations.type != SHT_REL or (
-                relocations.info not in starts
-            ):
-                continue
-            data = section_bytes(elf, relocations)
-            for at in range(0, len(data), 16):
-                offset, info = struct.unpack_from("<QQ", data, at)
-                at_code = starts[relocations.info] + offset // 8
-                symbol = elf.symbols[info >> 32]
-                op, _, _, immediate = self.code[at_code]
-                if op == 0x85:
-                    start = starts[symbol.shndx] + symbol.value // 8
-                    self.calls[at_code] = start + immediate + 1
-                else:
-                    self.map_loads[at_code] = symbol.name
+        program = read_program(Path(path).read_bytes(), str(path), section)
+        self.code, self.calls = program.code, program.calls
+        self.map_loads = program.map_loads
+        self.refused_back_edge = program.refused_back_edge
         keys = object_map_key_sizes(str(path))
         values = object_map_value_sizes(str(path))
         self.facts = {
@@ -101,45 +72,6 @@ class Machine:
                 for index in range(entries):
                     self.insert(name, struct.pack("<I", index), bytes(size))
         self.steps = 0
-
-    def refused_back_edge(self):
-        """The edge for which check_cfg() of Linux 6.6 refuses the program.
-
-        That check walks the code depth first, the next instruction before
-        the jump target. Only a jump may lead back to an instruction that is
-        still on the path; running on into one is refused. Linux 6.12 and
-        later take both. Returns (from, to), or None if there is no such edge.
-        """
-        on_path, done, walk = set(), set(), [(0, None)]
-        while walk:
-            at, edges = walk.pop()
-            if edges is None:
-                on_path.add(at)
-                edges = iter(self._edges(at))
-            for to, is_jump in edges:
-                if to in on_path and not is_jump:
-                    return at, to
-                if to not in on_path and to not in done:
-                    walk += [(at, edges), (to, None)]
-                    break
-            else:
-                on_path.discard(at)
-                done.add(at)
-        return None
-
-    def _edges(self, at):
-        """Where control goes from here, and whether a jump takes it there."""
-        op, registers, offset, immediate = self.code[at]
-        if op & 7 not in (5, 6):
-            return [(at + 1, False)]
-        if op == 0x95:
-            return []
-        if op == 0x85:
-            called = self.calls.get(at, at + 1 + immediate)
-            return [(at + 1, False)] + [(called, True)] * (registers >> 4)
-        if op >> 4 == 0:
-            return [(at + 1 + (immediate if op == 0x06 else offset), True)]
-        return [(at + 1, True), (at + 1 + offset, True)]
 
     def insert(self, name, key, value):
         address = VALUES + VALUE_STRIDE * len(self.values)

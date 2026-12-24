@@ -224,6 +224,7 @@
   "src/mojobpf/build.py",
   "src/mojobpf/capabilities.py",
   "src/mojobpf/cli.py",
+  "src/mojobpf/control_flow.py",
   "src/mojobpf/diagnostics.py",
   "src/mojobpf/elf_reader.py",
   "src/mojobpf/events.py",

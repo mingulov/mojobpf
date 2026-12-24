@@ -119,10 +119,13 @@ comes after the checks, so it changes only one refusal: an unrolled loop
 can need more stack for the values it keeps, or less.
 
 Linux 6.6 refuses a loop whose last instruction runs on into the loop's
-first one; only a jump may close a loop. The lowering therefore puts the
-head of every loop before its body, and `llc` runs with
-`-disable-block-placement` so that it keeps this order
-(`tests/compile/test_general_programs.py::test_only_jumps_close_a_loop`).
+first one; only a jump may close a loop. `llc` sometimes makes such a loop,
+so the driver checks every object for it (`src/mojobpf/control_flow.py`).
+If it finds one, it runs `llc` once more with `-disable-block-placement
+-disable-branch-fold`. `llc` then keeps the order of its input, in which
+the lowering has put the head of every loop first
+(`tests/compile/test_general_programs.py::test_backend_runs_again_for_a_loop_that_linux_6_6_refuses`).
+A loop that is still there gives the warning `MBPF339`.
 
 LLVM may assume that an operation without a defined result never happens;
 BPF gives every operation a result. So before the first optimization, the

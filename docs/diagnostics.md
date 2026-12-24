@@ -192,6 +192,7 @@ locations for every code.
 | MBPF320 | CFG analysis budget or 128-block limit exhausted |
 | MBPF321 | Instruction outside the audited opcode subset (including a second instruction, stray word, or constant expression on one line) |
 | MBPF322 | Atomic or volatile memory access (orderings unqualified) |
+| MBPF339 | Warning from stage `build.backend`: a loop runs on into its first instruction. Linux 6.6 refuses it, 6.12 and later accept it |
 
 ### Programs with source-declared maps
 

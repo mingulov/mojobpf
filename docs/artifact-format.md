@@ -115,7 +115,9 @@ files with SHA-256, the SDK files with SHA-256, the adapter
 scripts with SHA-256, the compiler identities, the flag
 sets, the manifest, and the tool/SDK versions. `commands`
 records every stage (`build.frontend`, `build.adapter`,
-`build.backend`) with argv, exit code, and status. `outputs`
+`build.backend`) with argv, exit code, and status. If `llc` ran
+twice for one program with `-filetype=obj`, the later command wrote
+the object. `outputs`
 seals the emitted object by SHA-256. The sidecar carries no
 absolute paths: rebuilding the same sources in another
 directory under the same environment yields identical
