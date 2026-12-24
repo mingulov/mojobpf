@@ -49,6 +49,9 @@ class Program:
     evicting: dict = field(default_factory=dict)
     kind: str = "xdp"
     ranges: tuple = ()
+    # First run every packet this many times on all CPUs at once. The
+    # program must then give the same maps in any order of execution.
+    rounds: int = 0
 
 
 ENOENT, E2BIG, EEXIST, EINVAL = -2, -7, -17, -22
@@ -63,13 +66,16 @@ PROGRAMS = {
     "checked_long_loop": Program(
         {2, 3}, {"digits": range(16), "sums": (2, 3)}
     ),
+    "closed_flows": Program({1, 2, 3, 4, 5, 6}),
     "connections": Program({1, 2, 3, 4, 5, 6}),
     "counted_long_loop": Program(
         {2, 3}, {"digits": range(16), "lengths": [0]}
     ),
+    "cpu_flows": Program({1, 2, 3}),
     "division": Program({1, 2, 3, 4}, {"rests": range(7)}),
     "either_map": Program({1, 2, 3}, {"odd": range(8), "even": range(8)}),
     "flow_bytes": Program({1, 2, 3}),
+    "flow_table": Program({1, 2}, {"totals": [0]}, rounds=500),
     "full_table": Program({1, 2, 3, 4}, {"refused": [0]}),
     "header_options": Program({1, 2, 3, 4}),
     "insert_once": Program({1, 2, 3}, {"last_error": [0]}),
@@ -85,6 +91,7 @@ PROGRAMS = {
     "many_maps": Program({1, 0, 2, 3, 4}),
     "percpu_counters": Program({1, 2, 3}, {"packets": range(4)}),
     "percpu_table": Program({1, 2, 3, 4}),
+    "port_usage": Program({1, 2, 3, 4}),
     "protocols": Program({1, 2, 3}, {"proto_bytes": [1, 6, 17]}),
     "renew": Program({1, 2, 3, 4}),
     "replace_only": Program({1, 2, 3, ENOENT}),
