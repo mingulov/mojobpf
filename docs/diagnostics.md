@@ -149,7 +149,7 @@ addresses.
 | MBPF213 | build.setup | error | Program entry is not a supported root | Manifest path and entry |
 | MBPF214 | manifest.parse | error | Map name is not a supported map | Manifest path and map |
 | MBPF215 | manifest.parse | error | Manifest declares more maps than the pair form admits | Manifest path |
-| MBPF216 | build.backend | error | Built object disagrees with the manifest (entry counts, maps, license section) | Built object path |
+| MBPF216 | build.backend | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or names one it never uses | Built object path, or manifest path and map |
 | MBPF217 | build.setup | error | Program entry disagrees with its section/program-type pair | Manifest path and entry |
 | MBPF218 | build.setup | warning | Packaged adapter ran without lockfile pins (not release-qualifying) | Lockfile path |
 | MBPF219 | adapter.transform | error | Route dispatch refused (unknown shape, or parsed lowering missing/failed; no silent fallback) | Input IR path |
@@ -165,7 +165,7 @@ never rewritten (no location by design) and `MBPF309` keeps its IR
 line (the frontend preserves no location for synthesized globals).
 Six codes have no Mojo spelling — `MBPF304`, `MBPF310`, `MBPF311`,
 `MBPF313`, `MBPF315`, `MBPF316` — so they never surface through
-`mojobpf build` at all. Direct-audit consumers see IR `line N`
+`mojobpf build` for programs with the 1.0 map interface. Direct-audit consumers see IR `line N`
 locations for every code.
 
 | Code | Meaning |
@@ -192,6 +192,40 @@ locations for every code.
 | MBPF320 | CFG analysis budget or 128-block limit exhausted |
 | MBPF321 | Instruction outside the audited opcode subset (including a second instruction, stray word, or constant expression on one line) |
 | MBPF322 | Atomic or volatile memory access (orderings unqualified) |
+
+### Programs with source-declared maps
+
+Programs that declare their maps in the source (`ArrayMap`, `HashMap`
+and the like) are checked by general rules instead of the shapes the
+table above describes. They reuse its codes where the meaning is the
+same, at stage `adapter.audit`, always with the source line and a
+remedy (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
+Several of these codes do have a Mojo spelling there.
+
+| Code | Meaning for these programs |
+| ---- | -------------------------- |
+| MBPF302 | The entry is missing, has the wrong signature, or there is a second exported or non-inlined function |
+| MBPF303 | A call with no BPF implementation: an unknown function, printing, an indirect call, a map access outside the entry |
+| MBPF304 | A path that aborts, a block copy too long for BPF, or an operation LLVM cannot turn into BPF |
+| MBPF305 | Floating point, integers over 64 bits, vectors |
+| MBPF306 | Inline assembly that is not the SDK's |
+| MBPF309 | Constant or global data, such as a string or a lookup table |
+| MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
+| MBPF311 | A value used before it is set, or a constant shift by the width or more |
+| MBPF312 | A function that calls itself |
+| MBPF313 | A helper or map operation called with the wrong operands |
+| MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned |
+| MBPF321 | An instruction BPF does not have, such as signed division |
+| MBPF322 | Atomic or volatile memory access |
+| MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps |
+| MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
+| MBPF337 | Source-declared maps mixed with the 1.0 interface (`MapHandle`, `key_slot`, `RingbufHandle`) in one program |
+
+`MBPF310` can also come from stage `build.backend`, when a program
+exceeds the stack only after the backend has saved registers on it.
+Before the driver has compiled the source it cannot tell for certain
+whether these rules apply. `MBPF205` and `MBPF213`-`MBPF217` for the
+1.0 interface are then reported after the frontend instead of before.
 
 ### Validation contracts (MBPF323-MBPF334)
 
