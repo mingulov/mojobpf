@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
-# MojoBPF artifact format (1.0.2)
+# MojoBPF artifact format (1.1)
 
 What `mojobpf build` emits: a standard BPF ELF object plus a
 JSON evidence sidecar. Both layouts below are transcribed from
 the [quickstart](quickstart.md) counter build
-(`counter.bpf.o`, 3480 bytes); the stated invariants are
+(`counter.bpf.o`, 3368 bytes); the stated invariants are
 pinned by the cited tests.
 
 ## The object: standard BPF ELF
@@ -31,16 +31,16 @@ object build/counter.bpf.o (profile linux-bpfel-v3): ok
 observation: sections in order: , .strtab, .text, xdp, .relxdp, license, .maps, .debug_abbrev, .debug_info, .rel.debug_info, .debug_str, .debug_pubnames, .rel.debug_pubnames, .debug_pubtypes, .rel.debug_pubtypes, .BTF, .rel.BTF, .eh_frame, .rel.eh_frame, .debug_line, .symtab
 observation section:license: license payload: b'Apache-2.0 WITH LLVM-exception\x00'
 observation: empty executable sections: .text
-observation: defined functions: xdp_entry
+observation: defined functions: count_packets
 observation: map metadata: .maps present: True, .BTF present: True
-observation: helper IDs observed: 1, 2
-observation: call instructions: 2
+observation: helper IDs observed: 1
+observation: call instructions: 1
 ```
 
 The pinned invariants:
 
 * exactly one executable section holding exactly one
-  function (`xdp_entry`), with exact license bytes
+  function (`count_packets`), with exact license bytes
   (`tests/elf/test_minimal_object.py`);
 * map relocations against `.maps` (`.maps` itself is 32 zero
   bytes; kind and count live in BTF), with one code
@@ -69,9 +69,9 @@ from the built object:
 	'max_entries' type_id=5 bits_offset=64
 	'key' type_id=7 bits_offset=128
 	'value' type_id=9 bits_offset=192
-[12] VAR 'mojobpf_map0' type_id=11, linkage=global
+[12] VAR 'packets' type_id=11, linkage=global
 [13] DATASEC '.maps' size=0 vlen=1
-	type_id=12 offset=0 size=32 (VAR 'mojobpf_map0')
+	type_id=12 offset=0 size=32 (VAR 'packets')
 ```
 
 The map record reads `(type 2, max_entries 1, key UInt32,
@@ -93,8 +93,8 @@ sidecar's top level:
 
 ```text
 schema_version = 4
-tool_version = 1.0.2
-sdk_version = 1.8
+tool_version = 1.1.0
+sdk_version = 1.10
 profile_id = linux-bpfel-v3
 source_license = Apache-2.0 WITH LLVM-exception
 kernel_license = Apache-2.0 WITH LLVM-exception
@@ -127,7 +127,7 @@ Across different environments only the environment seal
 differs — a SHA-256 of `PATH`, never the path itself — as
 observed when the quickstart counter was rebuilt in
 place (identical sidecars) and across separate checkouts
-(same object `b74df864…`, sidecars differing in their
+(same object, sidecars differing in their
 input seals).
 
 The tool and SDK versions join the cache key (key version

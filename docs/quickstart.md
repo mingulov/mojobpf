@@ -2,19 +2,14 @@
 
 # MojoBPF quickstart
 
-**First time here?** From this checkout or unpacked source archive run
-`sh quickstart/counter`. [Portable source build](install.md#portable-source-build)
-explains it. This page goes further: you write the project yourself,
-load it into a kernel and count packets.
+You write a small XDP program that counts packets, build it, load it into a
+kernel in a virtual machine and read the count. Nothing is loaded into your
+own kernel. To only build an example, run `sh quickstart/counter` from the
+source root; see [portable source build](install.md#portable-source-build).
 
-**Steps 1 to 6 run unprivileged on the host** and stop at the object
-and its evidence file. Steps 7 and 8 load the object in a disposable
-virtual machine. Nothing is loaded into your own kernel.
-
-You can paste every command as it stands. The project's CI runs the
-commands of this page on Ubuntu 24.04 for every change. The sample
-output is from such a run. Paths, versions and hashes can differ on your
-machine; `<work>` stands for the working directory of step 2 and
+Steps 1 to 6 need no root. Paste every command into one shell. The project's
+CI runs the commands of this page on Ubuntu 24.04. Paths, versions, times and
+hashes differ on your machine; `<work>` stands for the directory of step 2 and
 `<source>` for the source directory.
 
 ## Prerequisites
@@ -43,7 +38,7 @@ same shell to the end. A separate environment holds the build backend:
 ```bash
 src="$PWD"
 python3 -m venv build/wheel-env
-build/wheel-env/bin/python -m pip install "setuptools==80.10.2"
+build/wheel-env/bin/python -m pip install "setuptools==84.2.1"
 build/wheel-env/bin/python -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
 ```
 
@@ -89,33 +84,16 @@ export MODULAR_HOME="$tools/share/max"
 mojobpf --version
 ```
 
-## 3. Check the toolchain
+## 3. Check the tools
 
 ```bash
 mojobpf doctor
 ```
 
-```text
-mojobpf doctor
-informational discovery only: pins are qualified by check/build with --lockfile, never here
-exit 0 does not mean ready: pass --strict to gate on this report
-mojobpf 1.0.3 (sdk 1.9) at <work>/.venv/lib/python3.12/site-packages/mojobpf
-platform: linux/x86_64
-tool mojo: present Mojo 1.2.0 (2016d0cd) at <source>/quickstart/.pixi/envs/default/bin/mojo
-tool llc: present LLVM version 22.1.8 at <source>/quickstart/.pixi/envs/default/bin/llc
-tool bpftool: present bpftool v7.6.0 at /usr/local/bin/bpftool
-tool python: present 3.12.3 at /usr/bin/python3.12
-tool mojobpf-lower: present LLVM version 22.1.8 at <source>/build/lower/mojobpf-lower (sha256 43c5a806074f723ea2975a82b4ded8c4e15e5c76c7ed9f420d16fdad6c2ea238)
-tool opt: present LLVM version 22.1.8 at <source>/quickstart/.pixi/envs/default/bin/opt (sha256 a2731e49c8d78f5253170dd5be8f5a9884acd26d663f6a7a635227cca82ea883)
-target candidates: linux-bpfel-v3, linux-bpfel-v3-core (preview), linux-bpfel-v3-hash, linux-bpfel-v3-lru (preview), linux-bpfel-v3-net (preview), linux-bpfel-v3-reserve (preview), linux-bpfel-v3-subprog (preview), linux-bpfel-v3-uprobe (preview)
-kernel tests: no runner on PATH (compile-only work is unaffected)
-```
-
-Plain `doctor` is informational; its exit code does not establish
-readiness. Every tool should read `present`. A line that starts with
-`note: a build will fail` says what to install or set. A missing kernel-test
-runner is fine through step 6. The candidate list names every admitted
-profile with its tier; see [compatibility](compatibility.md).
+Every tool should read `present`. A line that starts with
+`note: a build will fail` says what to install or set. Plain `doctor`
+only reports; `mojobpf doctor --strict` fails when a build would fail. No
+kernel test runner is needed up to step 6.
 
 ## 4. Write the counter project
 
@@ -138,47 +116,34 @@ kernel_license = "Apache-2.0 WITH LLVM-exception"
 
 [[programs]]
 source = "counter.mojo"
-entry = "xdp_entry"
+entry = "count_packets"
 program_type = "xdp"
 section = "xdp"
-
-[[maps]]
-name = "mojobpf_map0"
-map_type = "array"
-key_type = "u32"
-value_type = "u64"
-max_entries = 1
 ```
 
-`counter.mojo` (the SPDX header is required: builds refuse
-sources without one):
+`counter.mojo` (the first line, the license, is required):
 
 ```mojo
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# XDP invocation counter written in Mojo.
-#
-# Behavior: add one to entry 0 of the single-entry array map on
-# every invocation and return XDP_PASS (2). On a lookup miss,
-# return XDP_PASS without touching the map (an in-range array
-# lookup never misses; the check satisfies the kernel verifier).
+# Count the frames that arrive, and pass every one.
 
-from mojobpf.helpers import bpf_map_lookup, bpf_map_update
-from mojobpf.maps import BPF_ANY, MapHandle, key_slot, value_slot
+from mojobpf.maps import ArrayMap
+from mojobpf.packet import XDP_PASS
+
+comptime packets = ArrayMap["packets", UInt64, 1]
 
 
 @export
-def xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
-    var key = key_slot()
-    var found = bpf_map_lookup(MapHandle.load().addr, key)
-    if found.is_null():
-        return Int32(2)
-    var slot = value_slot()
-    var old = found.unsafe_value_ptr()[unsafe_offset=0]
-    slot[unsafe_offset=0] = old + 1
-    var keyb = key_slot()
-    _ = bpf_map_update(MapHandle.load().addr, keyb, slot, Int64(BPF_ANY))
-    return Int32(2)
+def count_packets(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
+    var total = packets.lookup(0)
+    if total:
+        total.add(1)
+    return XDP_PASS
 ```
+
+The line with `comptime` declares a map: an array named `packets` with one
+`UInt64`. `lookup` can find nothing, so the program tests the result. `add`
+is atomic.
 
 In this same directory, pin the tools on your `PATH`:
 
@@ -186,9 +151,8 @@ In this same directory, pin the tools on your `PATH`:
 mojobpf lock
 ```
 
-It creates `toolchains.local.lock.json` for
-[this machine](install.md#lockfile-for-your-machine). Leave the source
-tree's release lock unchanged.
+It records the versions and hashes of your tools. It creates `toolchains.local.lock.json` for
+[this machine](install.md#lockfile-for-your-machine).
 
 ## 5. Build
 
@@ -198,13 +162,13 @@ mojobpf build --manifest mojobpf.toml --out-dir build \
 ```
 
 ```text
-built <work>/build/counter.bpf.o (3480 bytes, sha256 b74df864b37aaf41b1f7628b36859fe035e27cff7bf853f1e325ce9b6dae946e)
-built <work>/build/counter.evidence.json (5389 bytes, sha256 4e88535a4c95de6c262af77da0c3f3e0b3f24e131b18d069c546094e4fba0c63)
+built <work>/build/counter.bpf.o (3368 bytes, sha256 829d27b5...)
+built <work>/build/counter.evidence.json (5231 bytes, sha256 f480bb17...)
 ```
 
-The directory holds the object and its [evidence sidecar](artifact-format.md).
-The evidence records the exact inputs: your sources, the tools with
-their versions and hashes, the lock and the environment.
+The directory holds the object and a
+[file that records how it was built](artifact-format.md): your sources, the
+tools with their hashes, the lock file and the environment.
 
 ## 6. Inspect
 
@@ -216,18 +180,14 @@ mojobpf inspect --object build/counter.bpf.o \
 
 ```text
 object build/counter.bpf.o (profile linux-bpfel-v3): ok
-observation: sections in order: , .strtab, .text, xdp, .relxdp, license, .maps, .debug_abbrev, .debug_info, .rel.debug_info, .debug_str, .debug_pubnames, .rel.debug_pubnames, .debug_pubtypes, .rel.debug_pubtypes, .BTF, .rel.BTF, .eh_frame, .rel.eh_frame, .debug_line, .symtab
-observation section:license: license payload: b'Apache-2.0 WITH LLVM-exception\x00'
-observation: empty executable sections: .text
-observation: defined functions: xdp_entry
+...
+observation: defined functions: count_packets
 observation: map metadata: .maps present: True, .BTF present: True
-observation: helper IDs observed: 1, 2
-observation: call instructions: 2
+observation: helper IDs observed: 1
 ```
 
-**Host-only stopping point.** The object has the expected XDP
-function, map metadata and helper calls. This does not establish
-kernel acceptance or packet-counting behavior.
+The object has the XDP function, the map and one helper call (1 is map
+lookup). This does not show that a kernel accepts it.
 
 ## 7. Load in a disposable guest
 
@@ -254,7 +214,7 @@ mojobpf verify --kernel --object build/counter.bpf.o
 
 ```text
 mojobpf-verify-kernel: status=pass stage=done
-object: build/counter.bpf.o (sha256 b74df864b37aaf41)
+object: build/counter.bpf.o (sha256 829d27b5d7194996)
 ran on: virtme-ng 1.22 with QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20) (kvm), kernel 7.0.0-1020-azure; your own tools, pins not enforced
 guest: kernel=7.0.0-1020-azure btf=present prog_type=xdp supported=True
 load: attempted=True exit=0
@@ -283,10 +243,10 @@ The line `ran on` names the tools, the accelerator and the kernel.
   lock expects and the one that booted, but does not compare them. The
   project's own tests use `ci/kernels.lock.json`.
 
-## 8. Run it: packet counting
+## 8. Run it and count packets
 
-`verify` proves load and unload. This step runs the counter with real
-packet data, again only in a guest, and reads the map.
+`verify` only loads and unloads. This step runs the counter on a packet of 64
+zero bytes, again in a virtual machine, and reads the map.
 
 ```bash
 mkdir -p test-run
@@ -300,11 +260,11 @@ bpftool prog load build/counter.bpf.o /sys/fs/bpf/qs-counter type xdp
 echo "== run x3 =="
 bpftool prog run pinned /sys/fs/bpf/qs-counter data_in test-run/pkt.bin data_out test-run/out.bin repeat 3
 echo "== map after x3 =="
-bpftool -j map dump name mojobpf_map0
+bpftool -j map dump name packets
 echo "== run x5 =="
 bpftool prog run pinned /sys/fs/bpf/qs-counter data_in test-run/pkt.bin data_out test-run/out.bin repeat 5
 echo "== map after x5 =="
-bpftool -j map dump name mojobpf_map0
+bpftool -j map dump name packets
 echo "== unload =="
 rm /sys/fs/bpf/qs-counter
 EOF
@@ -327,30 +287,24 @@ Return value: 2, duration (average): 212ns
 == unload ==
 ```
 
-Return value 2 is `XDP_PASS`. Map entry 0 reads 3 after three runs and
-8 after five more: the counter grows by exactly the repeat count. The
-durations vary.
+Return value 2 is `XDP_PASS`. The count is 3 after three runs and 8 after
+five more.
+
+To go on, read the [SDK](sdk.md) and the
+[examples](../examples/). The [protocol counter](../examples/protocol_counter/README.md)
+uses a hash map with a struct value.
 
 ## What can go wrong
 
-* `mojobpf build` without `--lockfile` fails with `MBPF104`:
-  locked builds require lockfile validation. Write the
-  lockfile as in step 4, including the adapter record: a
-  lockfile without one fails the packaged default build
-  with `MBPF104` as well.
-* A source without an SPDX header fails with `MBPF707`: add
-  the header line (see step 4).
-* `MBPF103` at `tool:opt`: a build runs the `opt` in the directory
-  that `llvm-config --bindir` prints. For a nonstandard installation,
-  set `MOJOBPF_OPT` to the absolute path of the matching LLVM 22.1.8
-  `opt` executable. `mojobpf doctor --strict` finds this before a build.
-* `mojobpf build` without a lowering binary fails with
-  `MBPF219`: build `mojobpf-lower` and export `MOJOBPF_LOWER`
-  (see step 1).
-* `mojobpf verify --kernel` says what to install or change when vng,
-  QEMU or a readable kernel image is missing (exit 2). A guest that did
-  not start, or that lacks BTF or `bpftool`, exits 3. Neither is a
-  pass. When the kernel refuses the program, the output starts with the
-  kernel's reason and what to change (exit 5, `MBPF502`). When `bpftool`
-  cannot load the object for another reason, the output ends with its log
-  (exit 5, `MBPF501`). See [load and verifier](diagnostics.md#load-and-verifier-mbpf5xx).
+* `MBPF104`: `build` needs `--lockfile`. Write the file with `mojobpf lock`
+  (step 4).
+* `MBPF102`: a tool differs from the lock file. After an update on purpose,
+  run `mojobpf lock --force`.
+* `MBPF707`: a source file has no `SPDX-License-Identifier` line.
+* `MBPF103` at `tool:opt`: set `MOJOBPF_OPT` to the `opt` of LLVM 22.1.8.
+* `MBPF219`: `mojobpf-lower` is missing; see step 1.
+* `verify --kernel` says what to install or change when vng, QEMU or a
+  readable kernel image is missing (exit 2). Exit 3 means that the guest did
+  not start or lacks BTF or `bpftool`. When the kernel refuses the program,
+  the output starts with the reason and what to change (exit 5, `MBPF502`);
+  see [load and verifier](diagnostics.md#load-and-verifier-mbpf5xx).
