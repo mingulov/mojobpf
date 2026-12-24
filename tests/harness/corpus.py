@@ -64,6 +64,9 @@ PROGRAMS = {
         {2, 3}, {"digits": range(16), "sums": (2, 3)}
     ),
     "connections": Program({1, 2, 3, 4, 5, 6}),
+    "counted_long_loop": Program(
+        {2, 3}, {"digits": range(16), "lengths": [0]}
+    ),
     "division": Program({1, 2, 3, 4}, {"rests": range(7)}),
     "either_map": Program({1, 2, 3}, {"odd": range(8), "even": range(8)}),
     "flow_bytes": Program({1, 2, 3}),
