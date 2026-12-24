@@ -11,8 +11,10 @@ It is a test oracle and not a verifier: it says nothing about whether
 the kernel would load the object. What it does refuse are reads and
 writes outside the packet, context, stack and map values, and every use
 of something the program never set: a stack byte, by a load or by a
-helper, and a register, r0 at the exit included. Per-CPU maps behave as
-on one CPU.
+helper, and a register, r0 at the exit included. It also applies the
+kernel's rules for arithmetic on addresses, and refuses memory access
+through a register that holds a plain number. Per-CPU maps behave as on
+one CPU.
 
 ``Machine.run_together`` executes several packets at once, as several
 CPUs would, switching between them at random instructions.
@@ -49,6 +51,52 @@ class Fault(AssertionError):
     """The program did something the kernel would refuse."""
 
 
+class Pointer(int):
+    """A register value that the verifier knows to be an address."""
+
+    def __new__(cls, value, region):
+        self = super().__new__(cls, value)
+        self.region = region
+        return self
+
+
+OPERATORS = "+= -= *= /= |= &= <<= >>= neg %= ^= = s>>= endian".split()
+
+
+def arithmetic(op, left, right):
+    """The region of the result, or None for a number.
+
+    The rules of adjust_ptr_min_max_vals() for a privileged program: add a
+    number to an address or subtract one from it, in 64 bits. The stack
+    pointer can only be added to, and the end of the packet and the address
+    of a map cannot change. The difference of two addresses is a number.
+    """
+    name, wide = OPERATORS[op >> 4], op & 7 == 7
+    from_left = getattr(left, "region", None)
+    from_right = getattr(right, "region", None)
+    if name == "=":
+        return from_right if wide else None
+    region = from_left or from_right
+    if region is None:
+        return None
+    if from_left and from_right:
+        packet = {"packet", "packet end"}
+        if name == "-=" and (
+            from_left == from_right or {from_left, from_right} == packet
+        ):
+            return None
+        raise Fault("%s of two addresses" % name)
+    if not wide:
+        if name == "-=":
+            return None
+        raise Fault("32-bit %s on an address (%s)" % (name, region))
+    if region in ("packet end", "map"):
+        raise Fault("arithmetic on the address of the %s" % region)
+    if name == "+=" or name == "-=" and from_left and region != "stack":
+        return region
+    raise Fault("%s on an address (%s)" % (name, region))
+
+
 def _signed(value, bits):
     return value - (1 << bits) if value >> (bits - 1) & 1 else value
 
@@ -63,6 +111,9 @@ class Execution:
             if context is None else context
         )
         self.frames = []
+        # Addresses that were saved on the stack, by their place.
+        self.saved = {}
+        self.has_packet = context is None
 
 
 class Machine:
@@ -135,6 +186,8 @@ class Machine:
         if memory is self.now.context:
             raise Fault("write to the context")
         memory[at:at + len(data)] = data
+        for place in range(address - 7, address + len(data)):
+            self.now.saved.pop(place, None)
         for _, stack, written in self.now.frames:
             if memory is stack:
                 written[at:at + len(data)] = b"\1" * len(data)
@@ -150,7 +203,7 @@ class Machine:
             bytearray(struct.pack("<Q", OLD_STACK) * (STACK_SIZE // 8)),
             bytearray(STACK_SIZE),
         ))
-        return end
+        return Pointer(end, "stack")
 
     def _helper(self, number, r):
         if number == 5:
@@ -180,7 +233,7 @@ class Machine:
     def _map_operation(self, number, r):
         name = self.names[r[1] - MAPS]
         kind, key_size, value_size, entries = self.facts[name]
-        key, table = self._read(self._set(r, 2), key_size), self.maps[name]
+        key, table = self._read(self._address(r, 2), key_size), self.maps[name]
         array = kind in (ARRAY, PERCPU_ARRAY)
         if number == 1:
             return table.get(key, 0)
@@ -188,7 +241,7 @@ class Machine:
             if array:
                 return -EINVAL & U64
             return 0 if table.pop(key, None) else -ENOENT & U64
-        value = self._read(self._set(r, 3), value_size)
+        value = self._read(self._address(r, 3), value_size)
         flags = self._set(r, 4)
         if flags > 2:
             return -EINVAL & U64
@@ -241,7 +294,7 @@ class Machine:
         """Run in ``self.now``, pausing before each instruction."""
         callers = []
         r = [None] * 11
-        r[1], r[10] = CONTEXT, self._enter()
+        r[1], r[10] = Pointer(CONTEXT, "context"), self._enter()
         at, steps = 0, 0
         while True:
             yield
@@ -265,10 +318,14 @@ class Machine:
                 at = self.calls.get(at - 1, at + immediate)
                 r = [None] + r[1:6] + [None] * 4 + [self._enter()]
             elif op == 0x85:
-                r[:6] = [self._helper(immediate, r)] + [None] * 5
+                result = self._helper(immediate, r)
+                if immediate == 1 and result:
+                    result = Pointer(result, "map value")
+                r[:6] = [result] + [None] * 5
             elif op == 0x18:
                 if at - 1 in self.map_loads:
-                    r[dst] = MAPS + self.names.index(self.map_loads[at - 1])
+                    index = self.names.index(self.map_loads[at - 1])
+                    r[dst] = Pointer(MAPS + index, "map")
                 else:
                     high = self.code[at][3] & 0xFFFFFFFF
                     r[dst] = high << 32 | immediate & 0xFFFFFFFF
@@ -276,7 +333,9 @@ class Machine:
             elif family in (4, 7):
                 left = 0 if op >> 4 == 11 else self._set(r, dst)
                 right = self._set(r, src) if op & 8 and op >> 4 != 13 else 0
-                r[dst] = self._alu(op, left, right, immediate)
+                region = arithmetic(op, left, right)
+                result = self._alu(op, left, right, immediate)
+                r[dst] = Pointer(result, region) if region else result
             elif family in (5, 6):
                 left = 0 if op >> 4 == 0 else self._set(r, dst)
                 right = self._set(r, src) if op & 8 else 0
@@ -290,6 +349,12 @@ class Machine:
         if r[number] is None:
             raise Fault("use of r%d, which was never set" % number)
         return r[number]
+
+    def _address(self, r, number):
+        address = self._set(r, number)
+        if not isinstance(address, Pointer):
+            raise Fault("memory access through a number in r%d" % number)
+        return address
 
     @staticmethod
     def _alu(op, left, right, immediate):
@@ -338,7 +403,7 @@ class Machine:
         family, mode = op & 7, op >> 5
         if family == 3 and mode == 6 and size >= 4 and immediate in (0, 1):
             # An atomic add; with 1 the register receives the old value.
-            address, amount = self._set(r, dst) + offset, self._set(r, src)
+            address, amount = self._address(r, dst) + offset, self._set(r, src)
             memory, _ = self._region(address, size)
             if address % size or memory is self.now.packet:
                 raise Fault("atomic access to %#x" % address)
@@ -351,11 +416,22 @@ class Machine:
         if mode != 3:
             raise Fault("memory mode %d is not modelled" % mode)
         if family == 1:
-            data = self._read(self._set(r, src) + offset, size)
-            r[dst] = int.from_bytes(data, "little")
+            address = self._address(r, src) + offset
+            value = int.from_bytes(self._read(address, size), "little")
+            field = address - CONTEXT
+            if size == 8 and address in self.now.saved:
+                value = self.now.saved[address]
+            elif size == 4 and field in (0, 4, 8) and self.now.has_packet:
+                # The kernel loads the whole packet address here.
+                value = Pointer(
+                    value, "packet end" if field == 4 else "packet"
+                )
+            r[dst] = value
             return
         value = self._set(r, src) if family == 3 else immediate
+        address = self._address(r, dst) + offset
         self._write(
-            self._set(r, dst) + offset,
-            (value & (1 << 8 * size) - 1).to_bytes(size, "little"),
+            address, (value & (1 << 8 * size) - 1).to_bytes(size, "little")
         )
+        if size == 8 and isinstance(value, Pointer):
+            self.now.saved[address] = value
