@@ -1505,6 +1505,45 @@ def test_address_chosen_inside_a_local_array(tmp_path, address):
     assert (code, found) == (2, {1: 0x902 if "loop" in address else 0x700})
 
 
+@pytest.mark.parametrize("source", ["variable", "map-value"])
+@pytest.mark.parametrize("count,width", [(64, 8), (48, 16), (56, 64)])
+def test_a_copy_needs_no_stack_for_its_elements(
+        tmp_path, count, width, source):
+    # All elements used to be loaded before the first was stored.
+    size = count * width // 8
+    if source == "variable" and size > 200:
+        size, count = 160, 20
+    table = f"big.array.4.{size}.1"
+    kind = f"[{count} x i{width}]"
+    text = module(BOUNDS + f"""\
+  %copy = alloca {kind}, align 1
+  %x = alloca {kind}, align 1
+  store {kind} zeroinitializer, ptr %x, align 1
+  %h = call i64 @__mojobpf_map_lookup_v2.{table}(i32 0)
+  %none = icmp eq i64 %h, 0
+  br i1 %none, label %miss, label %found
+miss:
+  ret i32 1
+found:
+  %m = call ptr asm "", "=r,0"(i64 %h)
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %i = and i64 %n, 15
+  %from = getelementptr {kind}, ptr FROM, i64 0, i64 %i
+  store i{width} 9, ptr %from
+  %all = load {kind}, ptr FROM, align 1
+  store {kind} %all, ptr %copy, align 1
+  %r = call i64 @__mojobpf_map_update_v2.{table}(i32 0, ptr %copy, i64 0)
+  ret i32 2""".replace("FROM", "%x" if source == "variable" else "%m"),
+        declarations=f"""
+declare i64 @__mojobpf_map_lookup_v2.{table}(i32)
+declare i64 @__mojobpf_map_update_v2.{table}(i32, ptr, i64)
+declare i64 @__mojobpf_ktime_get_ns_v1()""")
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    assert machine.run(bytes(64)) == 2
+    assert machine.read_map("big") == {0: 9 << (KTIME & 15) * width}
+
+
 @pytest.mark.parametrize("op,left,right,region", [
     (0x07, "stack", None, "stack"), (0x0f, None, "packet", "packet"),
     (0x17, "map value", None, "map value"), (0x1f, "packet end", "packet", None),

@@ -1241,6 +1241,13 @@ private:
             !isExactVariable(U, U.getOperandNo() ? X.ValueBytes : X.KeyBytes, M.getDataLayout()))
           return internal("a struct of map '" + X.Name + "' changes its layout on BPF");
     defineOperations();
+    // The kernel keeps no address of a key or value after the operation.
+    for (const MapCall &C : MapCalls)
+      for (const Use &U : C.Call->args())
+        if (U->getType()->isPointerTy())
+          C.Call->addParamAttr(U.getOperandNo(), Attribute::getWithCaptureInfo(
+                                                     M.getContext(), CaptureInfo::none()));
+    for (Function *F : functions()) storeEachAfterItsLoad(*F);
     // The author's variables, not the cells the map operations will add.
     DenseMap<Function *, SmallVector<AllocaInst *, 4>> Locals;
     for (Function *F : functions())
@@ -1350,7 +1357,23 @@ private:
                                           isa<MemIntrinsic>(I)));
   }
 
+  // Whether one side is a variable of its own, so that the two cannot overlap.
+  static bool areApart(const Value *To, const Value *From) {
+    To = getUnderlyingObject(To, /*MaxLookup=*/0);
+    From = getUnderlyingObject(From, /*MaxLookup=*/0);
+    auto IsApart = [](const Value *A, const Value *B) {
+      // LLVM looks at 100 uses by default; a copied array has more.
+      return isa<AllocaInst>(A) &&
+             (isa<AllocaInst>(B) ||
+              (!isa<PHINode, SelectInst>(B) &&
+               !PointerMayBeCaptured(A, /*ReturnCaptures=*/true, /*MaxUsesToExplore=*/2000)));
+    };
+    return To != From && (IsApart(To, From) || IsApart(From, To));
+  }
+
   void defineOperation(Instruction &I) {
+    // The frontend's lifetimes would make the zeros of clearStack undefined.
+    if (I.isLifetimeStartOrEnd()) return void(I.eraseFromParent());
     if (I.isShift()) return defineShift(I);
     if (I.getOpcode() == Instruction::UDiv || I.getOpcode() == Instruction::URem)
       return defineDivision(I);
@@ -1361,14 +1384,7 @@ private:
     // The two sides of a memcpy may not overlap. A memmove may need more
     // registers, so keep the copy where one side is a variable of its own.
     if (auto *Copy = dyn_cast<MemCpyInst>(&I)) {
-      const Value *To = getUnderlyingObject(Copy->getRawDest(), /*MaxLookup=*/0);
-      const Value *From = getUnderlyingObject(Copy->getRawSource(), /*MaxLookup=*/0);
-      auto IsApart = [](const Value *A, const Value *B) {
-        return isa<AllocaInst>(A) &&
-               (isa<AllocaInst>(B) || (!isa<PHINode, SelectInst>(B) &&
-                                       !PointerMayBeCaptured(A, /*ReturnCaptures=*/true)));
-      };
-      if (To != From && (IsApart(To, From) || IsApart(From, To))) return;
+      if (areApart(Copy->getRawDest(), Copy->getRawSource())) return;
       B.CreateMemMove(Copy->getRawDest(), Copy->getDestAlign(), Copy->getRawSource(),
                       Copy->getSourceAlign(), Copy->getLength());
       I.eraseFromParent();
@@ -1382,6 +1398,28 @@ private:
                                          L->getAlign());
       L->replaceAllUsesWith(B.CreateTrunc(Whole, L->getType()));
       L->eraseFromParent();
+    }
+  }
+
+  // SROA makes of a copied array the loads of all elements and then their
+  // stores, so every element needs a register or stack at the same time. Load
+  // each one just before its store if nothing in between can change it. Leave
+  // short copies alone; they fit the registers.
+  void storeEachAfterItsLoad(Function &F) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *L = dyn_cast<LoadInst>(&I);
+      auto *S = L && L->isSimple() && L->hasOneUse() ? dyn_cast<StoreInst>(*L->user_begin())
+                                                     : nullptr;
+      if (!S || S->getValueOperand() != L || S->getParent() != L->getParent()) continue;
+      unsigned Loads = 0;
+      const bool Unchanged = all_of(
+          make_range(std::next(L->getIterator()), S->getIterator()), [&](const Instruction &Next) {
+            Loads += isa<LoadInst>(Next);
+            auto *Other = dyn_cast<StoreInst>(&Next);
+            return !Next.mayWriteToMemory() ||
+                   (Other && areApart(Other->getPointerOperand(), L->getPointerOperand()));
+          });
+      if (Unchanged && Loads >= 8) L->moveBefore(S->getIterator());
     }
   }
 
@@ -1542,9 +1580,6 @@ private:
   // of them the same place, and all others at the start. Return whether there
   // are such copies.
   bool clearStack(Function &F, ArrayRef<AllocaInst *> Locals) {
-    // The frontend's lifetimes would make the zeros undefined again.
-    for (Instruction &I : make_early_inc_range(instructions(F)))
-      if (I.isLifetimeStartOrEnd()) I.eraseFromParent();
     bool AnyCopy = false;
     for (AllocaInst *A : Locals) {
       uint64_t Size = A->getAllocationSize(M.getDataLayout())->getFixedValue();
