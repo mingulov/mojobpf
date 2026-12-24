@@ -10,7 +10,8 @@ The refusals are not invented. Each one names its source:
   the kernel source.
 * ``6.6`` and ``7.4``: the message as kernel/bpf/verifier.c, cfg.c, states.c
   and diagnostics.c print it in these releases.
-* ``captured``: a whole log from a guest.
+* ``captured``: from the log of a guest. The text of the GPL refusal agrees
+  with the source of 7.4.
 """
 
 import os
@@ -98,6 +99,19 @@ GPL_7_4 = (
     "  Use a GPL-compatible license, or replace the helper with one that is "
     "available to non-GPL\n  programs.\n\n"
 )
+# var cell = Int(length // 40)
+# if cell < 16:
+#     atomic_add(spread[].cells[cell], 1)
+INT_INDEX = (
+    "52: (37) r6 /= 40                     ; R6_w=scalar()\n"
+    "53: (65) if r6 s> 0xf goto pc+4       ; R6_w=scalar(smax=15)\n"
+    "54: (67) r6 <<= 2                     ; R6_w=scalar("
+    "smax=0x7ffffffffffffffc,umax=0xfffffffffffffffc,smax32=0x7ffffffc,"
+    "umax32=0xfffffffc,var_off=(0x0; 0xfffffffffffffffc))\n"
+    "55: (0f) r0 += r6\n"
+    "math between map_value pointer and register with unbounded min value "
+    "is not allowed\n"
+)
 
 # source, log, the verifier's words, a word of the advice, instruction
 KNOWN = [
@@ -130,6 +144,55 @@ KNOWN = [
      "invalid access to map value, value_size=8 off=8 size=8; "
      "R0 min value is outside of the allowed memory range",
      "size of the map's value", 3),
+    ("captured on 6.12, same words in 6.6 and 7.4: Int index", INT_INDEX,
+     "math between map_value pointer and register with unbounded min value "
+     "is not allowed", "cells[Int(n)]", 55),
+    ("6.6 and 7.4: the same for the stack",
+     "9: (0f) r2 += r1\n"
+     "math between fp pointer and register with unbounded min value is not "
+     "allowed\n",
+     "math between fp pointer and register with unbounded min value is not "
+     "allowed", "unsigned", 9),
+    ("6.6 and 7.4: the same for the packet",
+     "9: (0f) r2 += r1\n"
+     "math between pkt pointer and register with unbounded min value is not "
+     "allowed\n",
+     "math between pkt pointer and register with unbounded min value is not "
+     "allowed", "unsigned", 9),
+    ("6.6 and 7.4: signed index, small enough for the addition",
+     "9: (71) r1 = *(u8 *)(r2 +0)\n"
+     "R2 min value is negative, either use unsigned index or do a "
+     "if (index >=0) check.\n",
+     "R2 min value is negative, either use unsigned index or do a "
+     "if (index >=0) check.", "cells[Int(n)]", 9),
+    ("6.6 and 7.4: signed length for a helper",
+     "9: (85) call bpf_probe_read_kernel#113\n"
+     "R2 min value is negative, either use unsigned or 'var &= const'\n",
+     "R2 min value is negative, either use unsigned or 'var &= const'",
+     "unsigned", 9),
+    ("6.6 and 7.4: limit too far away",
+     "9: (0f) r0 += r1\n"
+     "value -2147483648 makes map_value pointer be out of bounds\n",
+     "value -2147483648 makes map_value pointer be out of bounds",
+     "limit that is small enough", 9),
+    ("7.4: length for a helper can be 0",
+     "9: (85) call bpf_probe_read_kernel#113\n"
+     "R4 invalid zero-sized read: u64=[0,64]\n",
+     "R4 invalid zero-sized read: u64=[0,64]", "max(min(length, 64), 1)", 9),
+    ("6.6: length for a helper can be 0, stack",
+     "9: (85) call bpf_probe_read_kernel#113\ninvalid zero-sized read\n",
+     "invalid zero-sized read", "max(min(length, 64), 1)", 9),
+    ("6.6: length for a helper can be 0, map value",
+     "9: (85) call bpf_probe_read_kernel#113\n"
+     "invalid access to map value, value_size=64 off=0 size=0\n"
+     "R1 min value is outside of the allowed memory range\n",
+     "invalid access to map value, value_size=64 off=0 size=0; "
+     "R1 min value is outside of the allowed memory range",
+     "max(min(length, 64), 1)", 9),
+    ("6.6 and 7.4: address changed by a bitwise operator",
+     "9: (4f) r4 |= r1\nR4 bitwise operator |= on pointer prohibited\n",
+     "R4 bitwise operator |= on pointer prohibited",
+     "fault of MojoBPF", 9),
     ("6.6 and 7.4: no limit",
      "12: (71) r1 = *(u8 *)(r2 +0)\n"
      "R2 unbounded memory access, make sure to bounds check any such "

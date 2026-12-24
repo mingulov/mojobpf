@@ -46,6 +46,14 @@ REASONS = (
         "check the result before you use it. After bpf_ringbuf_reserve, "
         "return when `record.is_null()`.",
     ),
+    # Before the rows for the packet and the map value: Linux 6.6 says it with
+    # their words, as an access of size 0 at the start.
+    Reason(
+        r"invalid zero-sized read|\boff=0 size=0\b",
+        "a helper gets a length that can be 0, and it does not accept 0.",
+        "keep the length above 0, for example `max(min(length, 64), 1)`, or "
+        "return before the call when it is 0.",
+    ),
     Reason(
         r"invalid access to packet|offset is outside of the packet",
         "the program reads or writes packet bytes, but did not check that "
@@ -63,12 +71,29 @@ REASONS = (
         "compare it with a constant just before the access.",
     ),
     Reason(
-        r"unbounded memory access|min value is negative"
+        r"unbounded min value|min value is negative",
+        "an index, an offset or a length can be negative for the kernel. "
+        "Often it is an Int that was only checked from above.",
+        "keep the number unsigned (UInt32 or UInt64) until it is checked: "
+        "`if n < 16:` before `cells[Int(n)]`, or `cells[Int(n & 15)]`. Do "
+        "not convert it to Int before the check.",
+    ),
+    Reason(
+        r"unbounded memory access|pointer be out of bounds"
         r"|value is outside of the allowed memory range",
-        "the kernel knows no limit for an index, an offset or a length, so "
-        "the access could be outside the memory.",
+        "the kernel knows no limit that is small enough for an index, an "
+        "offset or a length, so the access could be outside the memory.",
         "use an unsigned value and compare it with a constant just before "
         "the access.",
+    ),
+    Reason(
+        r"bitwise operator \S+ on pointer prohibited",
+        "this is a fault of MojoBPF, not of your program: the compiled code "
+        "changes an address in a way that the kernel does not allow.",
+        "please report it with the program at "
+        "https://github.com/mingulov/mojobpf/issues. Until it is corrected, "
+        "mask the index, for example `n & 15`, or use an unsigned variable "
+        "as the index.",
     ),
     Reason(
         r"back-edge from insn",
