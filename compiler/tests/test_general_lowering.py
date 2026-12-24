@@ -165,8 +165,9 @@ def value(expression):
         "length-of-low-halves", "comparison",
         "packet-byte", "context-number", "map-value"])
 def test_numbers_may_be_stored(tmp_path, expression):
-    # The kernel refuses "^=" on an address, so the complement cannot run.
-    accepted(tmp_path, value(expression), runs="xor" not in expression)
+    # The kernel refuses "^=" on an address, and a lookup without a test.
+    runs = "xor" not in expression and LOOKUP not in expression
+    accepted(tmp_path, value(expression), runs=runs)
 
 
 @pytest.mark.parametrize("expression", [
@@ -338,7 +339,7 @@ def test_arguments_of_a_void_function(tmp_path, argument, address):
         refused(tmp_path, text, "MBPF316", "stored", line="store i64 %v",
                 request=request)
     else:
-        accepted(tmp_path, text, request)
+        accepted(tmp_path, text, request, runs=False)  # no test for null
 
 
 READER = """\
@@ -1548,6 +1549,7 @@ declare i64 @__mojobpf_ktime_get_ns_v1()""")
     (0x07, "stack", None, "stack"), (0x0f, None, "packet", "packet"),
     (0x17, "map value", None, "map value"), (0x1f, "packet end", "packet", None),
     (0xbf, None, "stack", "stack"), (0xbc, None, "stack", None),
+    (0x1f, "stack", "packet", None), (0x87, "stack", None, None),
 ])
 def test_arithmetic_on_an_address(op, left, right, region):
     left = Pointer(64, left) if left else 64
@@ -1557,13 +1559,12 @@ def test_arithmetic_on_an_address(op, left, right, region):
 
 @pytest.mark.parametrize("op,left,right", [
     (0x4f, "stack", None), (0x57, "stack", None), (0xa7, "packet", None),
-    (0x67, "map value", None), (0x27, "stack", None), (0x87, "stack", None),
+    (0x67, "map value", None), (0x27, "stack", None),
     (0x04, "stack", None), (0x17, "stack", None), (0x1f, None, "packet"),
-    (0x0f, "packet", "packet"), (0x1f, "stack", "packet"),
-    (0x07, "packet end", None), (0x07, "map", None),
-], ids=["or", "and", "xor", "shift", "multiply", "negate", "32-bit",
-        "stack-minus", "number-minus-address", "sum", "difference",
-        "packet-end", "map"])
+    (0x0f, "packet", "packet"), (0x07, "packet end", None),
+    (0x07, "map", None), (0x07, "lookup", None),
+], ids=["or", "and", "xor", "shift", "multiply", "32-bit", "stack-minus",
+        "number-minus-address", "sum", "packet-end", "map", "lookup"])
 def test_arithmetic_that_the_kernel_refuses(op, left, right):
     left = Pointer(64, left) if left else 64
     right = Pointer(64, right) if right else 8

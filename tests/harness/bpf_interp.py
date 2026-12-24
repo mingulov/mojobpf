@@ -68,8 +68,10 @@ def arithmetic(op, left, right):
 
     The rules of adjust_ptr_min_max_vals() for a privileged program: add a
     number to an address or subtract one from it, in 64 bits. The stack
-    pointer can only be added to, and the end of the packet and the address
-    of a map cannot change. The difference of two addresses is a number.
+    pointer can only be added to, and the end of the packet, the address of a
+    map and the result of a lookup before its test cannot change. The
+    difference of two addresses, and what "neg" and a byte swap make of one,
+    are numbers.
     """
     name, wide = OPERATORS[op >> 4], op & 7 == 7
     from_left = getattr(left, "region", None)
@@ -77,20 +79,17 @@ def arithmetic(op, left, right):
     if name == "=":
         return from_right if wide else None
     region = from_left or from_right
-    if region is None:
+    if region is None or name in ("neg", "endian"):
         return None
     if from_left and from_right:
-        packet = {"packet", "packet end"}
-        if name == "-=" and (
-            from_left == from_right or {from_left, from_right} == packet
-        ):
+        if name == "-=":
             return None
         raise Fault("%s of two addresses" % name)
     if not wide:
         if name == "-=":
             return None
         raise Fault("32-bit %s on an address (%s)" % (name, region))
-    if region in ("packet end", "map"):
+    if region in ("packet end", "map", "lookup"):
         raise Fault("arithmetic on the address of the %s" % region)
     if name == "+=" or name == "-=" and from_left and region != "stack":
         return region
@@ -319,8 +318,8 @@ class Machine:
                 r = [None] + r[1:6] + [None] * 4 + [self._enter()]
             elif op == 0x85:
                 result = self._helper(immediate, r)
-                if immediate == 1 and result:
-                    result = Pointer(result, "map value")
+                if immediate == 1:
+                    result = Pointer(result, "lookup")  # it may be null
                 r[:6] = [result] + [None] * 5
             elif op == 0x18:
                 if at - 1 in self.map_loads:
@@ -334,15 +333,27 @@ class Machine:
                 left = 0 if op >> 4 == 11 else self._set(r, dst)
                 right = self._set(r, src) if op & 8 and op >> 4 != 13 else 0
                 region = arithmetic(op, left, right)
+                if region and op == 0xBF:
+                    r[dst] = right  # a copy: the same object
+                    continue
                 result = self._alu(op, left, right, immediate)
                 r[dst] = Pointer(result, region) if region else result
             elif family in (5, 6):
                 left = 0 if op >> 4 == 0 else self._set(r, dst)
                 right = self._set(r, src) if op & 8 else 0
+                if op in (0x15, 0x55) and immediate == 0:
+                    self._tested(r, left)
                 if self._taken(op, left, right, immediate):
                     at += immediate if op == 0x06 else offset
             else:
                 self._memory(op, r, dst, src, offset, immediate)
+
+    def _tested(self, r, address):
+        """After a comparison with null, every copy of a lookup's result."""
+        for held in (r, self.now.saved):
+            for place in range(11) if held is r else list(held):
+                if held[place] is address and address in self.values:
+                    held[place] = Pointer(address, "map value")
 
     @staticmethod
     def _set(r, number):
@@ -354,6 +365,8 @@ class Machine:
         address = self._set(r, number)
         if not isinstance(address, Pointer):
             raise Fault("memory access through a number in r%d" % number)
+        if address.region == "lookup":
+            raise Fault("r%d is used before its test for null" % number)
         return address
 
     @staticmethod
