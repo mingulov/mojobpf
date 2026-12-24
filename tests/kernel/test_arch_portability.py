@@ -1445,7 +1445,8 @@ def _run_residue_excerpt(mode):
         env["STUB_STATE"] = state_dir
         env["BPFTOOL"] = os.path.join(bin_dir, "bpftool")
         return subprocess.run(
-            ["bash", "-c", excerpt],
+            ["bash", "--norc", "-c", excerpt],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

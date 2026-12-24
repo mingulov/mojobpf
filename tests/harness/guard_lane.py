@@ -42,7 +42,9 @@ def guarded(lanes, tmp_path, code):
             env[key] = _HELPER_TEMPS[key]
         else:
             env.pop(key, None)
+    # Without stdin=DEVNULL a socket would make each bash read ~/.bashrc.
     result = subprocess.run([sys.executable, '-B', '-c', bootstrap], cwd=ROOT,
+                            stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=60, env=env)
     return result, marker
 

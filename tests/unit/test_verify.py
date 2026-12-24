@@ -3137,8 +3137,9 @@ def _run_exec_probe(cmd):
     env = dict(os.environ)
     env["PATH"] = stubdir + os.pathsep + env.get("PATH", "")
     proc = subprocess.run(
-        ["/bin/bash", "-c", cmd],
+        ["/bin/bash", "--norc", "-c", cmd],
         env=env,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
