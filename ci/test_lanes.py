@@ -761,8 +761,12 @@ def run_lane(lane, work, *, hosted=False, jobs=None, shard=(1, 1), report=None):
     }
     if failed_modules:
         summary['failed_modules'] = failed_modules
-    if os.path.exists(os.path.join(work, ATTEMPTS)):
-        print('forbidden tool attempt(s) recorded', file=sys.stderr)
+    attempts = os.path.join(work, ATTEMPTS)
+    if os.path.exists(attempts):
+        with open(attempts, encoding='utf-8') as handle:
+            for record in map(json.loads, handle):
+                print('forbidden tool attempt: %s (%s)'
+                      % (' '.join(record['argv']), record['reason']), file=sys.stderr)
         summary['exit'] = 1
     if report is not None:
         with open(report, 'w', encoding='utf-8') as handle:

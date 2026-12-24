@@ -504,6 +504,8 @@ def test_forbidden_attempt_in_a_parallel_worker_fails_the_lane(lanes, tmp_path):
     }, '--jobs', '2', '--report', str(report))
     assert result.returncode == 1, (result.stdout, result.stderr)
     assert 'forbidden tool attempt' in result.stderr
+    # Name the command, or nobody can find the test.
+    assert 'clang --version' in result.stderr
     # The report must not claim success for a lane that failed.
     assert json.loads(report.read_text())['exit'] == 1
 
