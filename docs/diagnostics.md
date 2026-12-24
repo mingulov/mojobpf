@@ -208,7 +208,7 @@ Several of these codes do have a Mojo spelling there.
 | MBPF302 | The entry is missing, has the wrong signature, or there is a second exported or non-inlined function |
 | MBPF303 | A call with no BPF implementation: an unknown function, printing, an indirect call, a map access outside the entry |
 | MBPF304 | A path that aborts, a block copy too long for BPF, or an operation LLVM cannot turn into BPF |
-| MBPF305 | Floating point, integers over 64 bits, vectors |
+| MBPF305 | Floating point, integers over 64 bits, vectors, or a large struct or array copied as one value |
 | MBPF306 | Inline assembly that is not the SDK's |
 | MBPF309 | Constant or global data, such as a string or a lookup table |
 | MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
@@ -217,7 +217,7 @@ Several of these codes do have a Mojo spelling there.
 | MBPF313 | A helper or map operation called with the wrong operands |
 | MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned |
 | MBPF321 | An instruction BPF does not have, such as signed division, or a constant expression that may overflow |
-| MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer in a map |
+| MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer; also those two on a local variable. An atomic add to packet bytes is not found here: it builds, and the kernel refuses to load the program |
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
 | MBPF337 | Source-declared maps mixed with the 1.0 interface (`MapHandle`, `key_slot`, `RingbufHandle`) in one program |

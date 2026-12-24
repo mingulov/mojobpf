@@ -22,7 +22,7 @@ from bpf_interp import Machine
 
 FLOW = """
 from std.utils import StaticTuple
-from mojobpf.maps import BPF_NOEXIST, atomic_add
+from mojobpf.maps import BPF_NOEXIST, FixedArray, atomic_add
 from mojobpf.packet import load_u32_le
 
 
@@ -547,6 +547,203 @@ return 2
     assert cells[0] == sum(cells[1:]) > 100
 
 
+# --- arrays -------------------------------------------------------------
+
+HISTOGRAM = """
+from mojobpf.maps import FixedArray, atomic_add
+
+
+@fieldwise_init
+struct Sizes(TrivialRegisterPassable):
+    var packets: UInt64
+    var cells: FixedArray[%s, %d]
+
+
+comptime sizes = ArrayMap["sizes", Sizes, 2]
+"""
+
+
+@pytest.mark.parametrize("element,letter,count", [
+    ("UInt64", "Q", 1000), ("UInt32", "I", 16), ("UInt64", "Q", 4),
+])
+def test_histogram_in_a_struct_value(tmp_path, element, letter, count):
+    # Far more elements than fit the stack: each line works in the map.
+    path = built(tmp_path, program(
+        HISTOGRAM % (element, count),
+        GUARD.format(need=34) + f"""\
+var value = sizes.lookup(1)
+if not value:
+    return 1
+var i = Int(load_u8(data, 0) & {min(count, 256) - 1 if count != 1000 else 255})
+value[].cells[i] += 1
+atomic_add(value[].cells[i], 2)
+atomic_add(value[].cells[3], 1)
+value[].cells[2] = 9
+value[].packets += 1
+if value[].cells[i] > 50:
+    return Int32(len(value[].cells))
+return 2
+""",
+    ))
+    mask = 255 if count == 1000 else count - 1
+    cells, total = [0] * count, 0
+
+    def model(state, packet):
+        nonlocal total
+        if len(packet) < 34:
+            return DROP
+        cells[packet[0] & mask] += 3
+        cells[3] += 1
+        cells[2] = 9
+        total += 1
+        return count if cells[packet[0] & mask] > 50 else PASS
+
+    machine = compare(path, model, ())
+    assert machine.read_map("sizes")[1] == number(
+        "Q%d%s" % (count, letter), total, *cells
+    )
+
+
+@pytest.mark.parametrize("element,letter", [
+    ("UInt8", "B"), ("UInt16", "H"), ("UInt32", "I"), ("UInt64", "Q"),
+])
+def test_array_as_value_key_and_local_variable(tmp_path, element, letter):
+    # Eight elements each, so that a masked index fills whole registers.
+    path = built(tmp_path, program(
+        f"""
+from mojobpf.maps import FixedArray
+
+comptime Eight = FixedArray[{element}, 8]
+comptime table = HashMap["table", Eight, Eight, 512]
+""",
+        GUARD.format(need=34) + f"""\
+var i = Int(load_u8(data, 1) & 7)
+var key = Eight(fill=0)
+key[i] = {element}(load_u8(data, 0) & 3)
+key[7] = 5
+var found = table.lookup(key)
+if found:
+    found[][i] += 1
+    return Int32(found[][i])
+var first = Eight(fill=1)
+first[i] += key[i]
+_ = table.update(key, first)
+return Int32(first[(i + 1) & 7])
+""",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        i, key = packet[1] & 7, [0] * 8
+        key[i] = packet[0] & 3
+        key[7] = 5
+        key = number("8" + letter, *key)
+        old = state["table"].get(key)
+        size = struct.calcsize("8" + letter)
+        if old is None:
+            cells = [1] * 8
+            cells[i] += 5 if i == 7 else packet[0] & 3
+            result = cells[(i + 1) & 7]
+        else:
+            cells = list(struct.unpack(
+                "<8" + letter, old.to_bytes(size, "little")
+            ))
+            cells[i] += 1
+            result = cells[i]
+        state["table"][key] = number("8" + letter, *cells)
+        return result
+
+    compare(path, model, ("table",))
+
+
+def test_array_of_structs_and_of_arrays(tmp_path):
+    path = built(tmp_path, program(
+        FLOW + """
+
+@fieldwise_init
+struct Table(TrivialRegisterPassable):
+    var head: UInt64
+    var rows: FixedArray[Stats, 200]
+    var grid: FixedArray[FixedArray[UInt16, 4], 6]
+
+
+comptime tables = ArrayMap["tables", Table, 1]
+""",
+        GUARD.format(need=34) + """\
+var value = tables.lookup(0)
+if not value:
+    return 1
+var i = Int(load_u8(data, 0) & 127)
+value[].rows[i].packets += 1
+atomic_add(value[].rows[i].bytes, packet_len(frame))
+var row = value[].rows[i]
+value[].rows[199] = row
+value[].grid[i & 3][Int(load_u8(data, 1) & 3)] += 1
+return Int32(row.packets)
+""",
+    ))
+    rows, grid = [[0, 0] for _ in range(200)], [[0] * 4 for _ in range(6)]
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        i = packet[0] & 127
+        rows[i][0] += 1
+        rows[i][1] += len(packet)
+        rows[199] = list(rows[i])
+        grid[i & 3][packet[1] & 3] += 1
+        return rows[i][0]
+
+    machine = compare(path, model, ())
+    assert machine.read_map("tables")[0] == number(
+        "401Q24H", 0, *[n for row in rows for n in row],
+        *[n for row in grid for n in row],
+    )
+
+
+def test_array_of_100_elements_on_the_stack(tmp_path):
+    path = built(tmp_path, program(
+        HITS + "\n\nfrom mojobpf.maps import FixedArray\n",
+        GUARD.format(need=34) + """\
+var cells = FixedArray[UInt16, 100](fill=UInt16(load_u8(data, 2)))
+var i = Int(load_u8(data, 0) & 63)
+cells[i] += 1
+cells[99] = cells[i] + cells[i + 1]
+_ = hits.update(1, UInt64(cells[99]))
+return Int32(cells[i])
+""",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 34:
+            return DROP
+        state["hits"][1] = 2 * packet[2] + 1
+        return packet[2] + 1
+
+    compare(path, model, ("hits",))
+
+
+def test_documented_histogram(tmp_path):
+    text = (ROOT / "docs" / "sdk.md").read_text()
+    section = text.split("### Arrays in keys and values", 1)[1]
+    source = section.split("```mojo\n", 1)[1].split("```", 1)[0]
+    source = PRELUDE.splitlines()[0] + "\n" + source
+    path = built(tmp_path, source, entry="count_sizes")
+    packets_seen, cells = 0, [0] * 16
+
+    def model(state, packet):
+        nonlocal packets_seen
+        packets_seen += 1
+        cells[min(len(packet) // 100, 15)] += 1
+        return PASS
+
+    machine = compare(path, model, ())
+    assert machine.read_map("sizes")[0] == number(
+        "17Q", packets_seen, *cells
+    )
+
+
 # --- atomic add ---------------------------------------------------------
 
 @pytest.mark.parametrize("type_name,bits,amount", [
@@ -717,6 +914,30 @@ REFUSED = {
         types("a: StaticTuple[Stats, 2]") + VALUED,
         "if m.lookup(1):\n    return 1\n",
         "MBPF335", "if m.lookup(1):", ("'a'", "StaticTuple", "Stats"), "integers",
+    ),
+    "array-of-floats": (
+        types("a: UInt32; b: FixedArray[Float32, 2]") + VALUED,
+        "if m.lookup(1):\n    return 1\n",
+        "MBPF335", "if m.lookup(1):",
+        ("'b'", "'prog.Flawed'", "FixedArray", "float32"), "integers",
+    ),
+    "array-of-structs-with-padding": (
+        types(SHORT, "Inner") + types("a: FixedArray[Inner, 2]").replace(
+            FLOW, "") + VALUED,
+        "if m.lookup(1):\n    return 1\n",
+        "MBPF335", "if m.lookup(1):", ("'prog.Inner'", "3 unused bytes"),
+        "add an explicit field",
+    ),
+    "add-to-an-element-that-is-a-copy": (
+        types("a: UInt32; b: StaticTuple[UInt32, 4]") + VALUED,
+        "var h = m.lookup(1)\nif h:\n    atomic_add(h[].b[1], 1)\n",
+        "MBPF322", "atomic_add(h[].b[1], 1)", ("local variable",),
+        "FixedArray",
+    ),
+    "element-of-a-large-copy": (
+        types("a: UInt64; b: StaticTuple[UInt64, 100]") + VALUED,
+        "var h = m.lookup(1)\nif h:\n    h[].b[1] += 1\n",
+        "MBPF305", "h[].b[1] += 1", ("array",), "FixedArray",
     ),
     "float-key": (
         'comptime m = HashMap["m", Float32, UInt64, 4]',

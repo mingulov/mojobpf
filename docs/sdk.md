@@ -49,7 +49,7 @@ version 1.8 adds exactly `PercpuHashHandle` and
 version 1.9 adds exactly `Map`, `MapValue`, `ArrayMap`,
 `PercpuArrayMap`, `HashMap`, `LruHashMap`, and `PercpuHashMap`
 to the `mojobpf.maps` module, and version 1.10 adds exactly
-`atomic_add` and `MapValue.add` to it; the 1.0
+`atomic_add`, `FixedArray` and `MapValue.add` to it; the 1.0
 surface is frozen and enforced as an unchanged subset of the
 current one
 (`tests/packaging/test_sdk_compat.py::test_additive_only_within_major`).
@@ -420,8 +420,8 @@ def count_flows(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 
 * A struct is passed like an integer: `lookup(flow)`, `update(flow,
   stats)`, `delete(flow)`. It must be `TrivialRegisterPassable`. Its
-  fields are integers, fixed arrays of integers and further structs, for
-  example `StaticTuple[UInt8, 16]` from `std.utils` for an IPv6 address
+  fields are integers, further structs and arrays of both, for example
+  `FixedArray[UInt8, 16]` for an IPv6 address
   (`tests/compile/test_struct_maps.py::test_nested_structs_and_address_arrays`).
   `Bool`, floating point, pointers and other library types are refused.
 * `value[].field += 1` changes one field in the map, and `value[] =
@@ -450,6 +450,59 @@ def count_flows(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   and fields are not in the map's BTF, so `bpftool map dump` prints raw
   bytes, or one number if both the key and the value have 1, 2, 4 or 8
   bytes.
+
+### Arrays in keys and values
+
+`FixedArray[T, count]` holds `count` integers or structs. This program
+keeps a histogram of the packet sizes in one map value.
+
+```mojo
+from mojobpf.maps import ArrayMap, FixedArray, atomic_add
+from mojobpf.packet import XdpCtx, packet_len
+
+
+@fieldwise_init
+struct Sizes(TrivialRegisterPassable):
+    var packets: UInt64
+    var cells: FixedArray[UInt64, 16]
+
+
+comptime sizes = ArrayMap["sizes", Sizes, 1]
+
+
+@export
+def count_sizes(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
+    var value = sizes.lookup(0)
+    if not value:
+        return 2
+    var i = Int(packet_len(XdpCtx.from_ctx(ctx)) // 100)
+    if i > 15:
+        i = 15
+    atomic_add(value[].packets, 1)
+    atomic_add(value[].cells[i], 1)
+    return 2
+```
+
+(`tests/compile/test_struct_maps.py::test_documented_histogram`)
+
+* `value[].cells[i]` is the element in the map, not a copy. Read it,
+  change it with `value[].cells[i] += 1`, or add to it with `atomic_add`.
+  The array may be larger than the stack
+  (`tests/compile/test_struct_maps.py::test_histogram_in_a_struct_value`).
+* The kernel wants to see a limit on a variable index, or it refuses to
+  load the program. Write `if i > 15: i = 15` as above, do the work under
+  `if i < 16:`, or use `cells[i & 15]` if the count is a power of two. Make
+  `i` from an unsigned integer, so that it cannot be negative.
+* The compiler does not check the index, and the kernel only checks that
+  the access stays inside the whole map value, or inside the stack for a
+  local variable. With a limit that is too high, a program can load and
+  change the fields or variables next to the array.
+* A `FixedArray` can also be the key or value type of a map, a local
+  variable, or the element type of another one. Its argument `fill` sets
+  all elements, and `len(array)` is the count
+  (`tests/compile/test_struct_maps.py::test_array_as_value_key_and_local_variable`,
+  `tests/compile/test_struct_maps.py::test_array_of_structs_and_of_arrays`).
+  A local variable takes its whole size on the 512-byte stack.
 
 The rest of this section describes the handles.
 

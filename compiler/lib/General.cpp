@@ -213,7 +213,7 @@ Error refuseDeclaredType(StringRef Symbol, const Instruction *At) {
   if (Part[1] == "field")
     return refuse("MBPF335", Whole + " cannot hold '" + Part[2] + "' of '" + Type +
                   "', which has the type " + typeName(Part[5]),
-                  "use integers, fixed arrays of integers and structs of them; "
+                  "use integers, structs of them and a FixedArray of either; "
                   "UInt8 can stand for Bool", At);
   return refuse("MBPF335", Whole + " cannot be " + Type,
                 "use an integer or a struct of integers; UInt8 can stand for Bool", At);
@@ -313,6 +313,9 @@ bool isExactVariable(const Value *V, uint64_t Bytes, const DataLayout &DL) {
   return A && A->isStaticAlloca() && A->getAllocationSize(DL) == TypeSize::getFixed(Bytes) &&
          isPlainData(A->getAllocatedType(), DL);
 }
+bool holdsArray(const Type *T) {
+  return T->isArrayTy() || any_of(T->subtypes(), [](const Type *Part) { return holdsArray(Part); });
+}
 Error refuseType(const Type *T, const Instruction &At) {
   T = T->getScalarType();
   if (T->isFloatingPointTy())
@@ -323,7 +326,9 @@ Error refuseType(const Type *T, const Instruction &At) {
                   "-bit integer does not fit a BPF register",
                   "use integers of at most 64 bits", &At);
   return refuse("MBPF305", "a vector, struct or array is used as one value",
-                "work on its integer fields one by one", &At);
+                holdsArray(T) ? "use a FixedArray of mojobpf.maps: its elements can be read and "
+                                "changed without a copy of the array"
+                              : "work on its integer fields one by one", &At);
 }
 
 // --- simplification ------------------------------------------------------
@@ -1058,7 +1063,8 @@ private:
       return refuseOrdering(I);
     if (isa<AllocaInst>(getUnderlyingObject(I.getPointerOperand())))
       return refuse("MBPF322", "an atomic add to a local variable does not change the map",
-                    "add to the value in the map: atomic_add(value[].field, amount)", &I);
+                    "add to the value in the map: atomic_add(value[].field, amount), or "
+                    "atomic_add(value[].cells[i], amount) if cells is a FixedArray", &I);
     return Error::success();
   }
 

@@ -95,7 +95,7 @@
 #   in one program, and the manifest needs no `[[maps]]` table.
 # * There are no slots: pass keys and values as they are. They are
 #   integers of at most 64 bits, or structs whose fields are such
-#   integers, fixed arrays of them (`StaticTuple[UInt8, 16]`) and
+#   integers, fixed arrays of them (`FixedArray[UInt8, 16]`) and
 #   further structs. A struct may not have padding, the unused bytes
 #   that align a wide field after a narrow one: the kernel compares
 #   keys byte by byte.
@@ -117,6 +117,7 @@
 # the IR audit with named diagnostics; nothing silently falls back.
 
 from std.atomic import Atomic, Ordering
+from std.builtin.rebind import downcast
 from std.ffi import external_call
 from std.reflection import reflect
 from std.sys import inlined_assembly, size_of
@@ -172,6 +173,42 @@ comptime _is_integer_array[T: AnyType] = (
 )
 
 
+trait _Array:
+    comptime Element: TrivialRegisterPassable
+
+
+struct FixedArray[T: TrivialRegisterPassable, count: Int](
+    Sized, TrivialRegisterPassable, _Array
+):
+    """`count` values of type `T`, for keys, values and local variables.
+
+    `array[i]` is the element itself and not a copy, so on a stored
+    value `value[].cells[i] += 1` and `atomic_add(value[].cells[i], 1)`
+    change the map. The index is not checked. The kernel refuses a
+    program that does not limit a variable index, for example with
+    `i & (count - 1)`, but it checks only against the whole map value
+    or the stack, not against the array.
+    """
+
+    comptime Element = Self.T
+    var _elements: StaticTuple[Self.T, Self.count]
+
+    @inline(.always)
+    def __init__(out self, *, fill: Self.T):
+        """Set every element to `fill`."""
+        self._elements = StaticTuple[Self.T, Self.count](fill=fill)
+
+    @inline(.always)
+    def __getitem__(ref self, index: Int) -> ref[self] Self.T:
+        return Pointer(to=self).unsafe_bitcast[Self.T]()[
+            unsafe_offset=index
+        ]
+
+    @inline(.always)
+    def __len__(self) -> Int:
+        return Self.count
+
+
 def _is_user_struct[T: AnyType]() -> Bool:
     comptime name = reflect[T].name[qualified_builtins=True]()
     return reflect[T].is_struct() and not name.startswith("std.")
@@ -185,6 +222,11 @@ def _layout_problem[T: AnyType]() -> String:
     """
     comptime if _is_integer[T] or _is_integer_array[T]:
         return ""
+    elif conforms_to(T, _Array):
+        var inner = _layout_problem[downcast[T, _Array].Element]()
+        if inner.startswith("type|"):
+            return "type||0|" + reflect[T].name()
+        return inner
     elif not _is_user_struct[T]():
         return "type||0|" + reflect[T].name()
     else:
@@ -196,11 +238,10 @@ def _layout_problem[T: AnyType]() -> String:
             comptime F = types[i]
             comptime name = names[i]
             comptime start = reflect[T].field_offset[index=i]()
-            comptime if _is_user_struct[F]():
-                var inner = _layout_problem[F]()
-                if inner:
-                    return inner
-            elif _layout_problem[F]():
+            var inner = _layout_problem[F]()
+            if inner and not inner.startswith("type|"):
+                return inner
+            if inner:
                 return (
                     "field|"
                     + name
