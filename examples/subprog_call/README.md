@@ -40,19 +40,10 @@ mojobpf inspect --object out/subprog_decision.bpf.o \
 
 ## Call discipline
 
-The example demonstrates the only admitted BPF-to-BPF call
-shape: exactly one callee per program, spelled `@export` +
-`@no_inline` with a C ABI and the fixed one-argument scalar
-signature `(UInt64) -> UInt64`, called from an XDP classifier
-entrypoint in either definition order. The callee body is pure
-scalar arithmetic with no calls of its own. A second callee, any
-other arity or argument type, recursion, an indirect call, a
-call inside the callee, a call under `trace_entry`, and map or
-helper calls alongside the callee are all refused before the
-backend runs; under profiles without the subprogram capability
-the object is refused at inspection instead. See
-`docs/supported-subset.md` (subprogram section) for the exact
-codes.
+This profile allows one function that is not inlined, spelled here as
+`@export` and `@no_inline` with the C ABI and the signature
+`(UInt64) -> UInt64`. It cannot access maps. Other profiles refuse the
+call. See the [supported subset](../../docs/supported-subset.md).
 
 ## Measured behavior
 
@@ -70,48 +61,3 @@ carries none of our names. The kernel suite proving this is
 bytes, base, mutant, second order, stale, verifier log,
 callee null-load, FD lifecycle, provenance, object hashes,
 license).
-
-## Appendix: equivalent manual pipeline (checkout only)
-
-The same object through the manual stages, for checkout
-residents who want to see every step. Prefer the `mojobpf`
-route above; it passes the identical flags.
-
-From the repository root, with the project Mojo environment active so
-that `mojo` resolves:
-
-```bash
-mkdir -p out
-mojo build --emit llvm \
-    --target-cpu znver4 \
-    --target-features +adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,+avx512dq,+avx512f,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vl,+avx512vnni,+avx512vpopcntdq,+bmi,+bmi2,+clflushopt,+clwb,+clzero,+crc32,+cx16,+cx8,+f16c,+fma,+fsgsbase,+fxsr,+gfni,+invpcid,+lzcnt,+mmx,+movbe,+mwaitx,+pclmul,+pku,+popcnt,+prfchw,+rdpid,+rdpru,+rdrnd,+rdseed,+sahf,+sha,+shstk,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+sse4a,+ssse3,+vaes,+vpclmulqdq,+wbnoinvd,+x87,+xsave,+xsavec,+xsaveopt,+xsaves \
-    -I src/mojobpf/resources/sdk \
-    -o out/decision.ll examples/subprog_call/decision.mojo
-python3 src/mojobpf/resources/adapter/mojo_ir_adapter.py --input out/decision.ll \
-    --output out/decision.bpf.ll
-llc -mtriple=bpfel -mcpu=v3 -filetype=obj out/decision.bpf.ll \
-    -o out/decision.bpf.o
-```
-
-The `--target-cpu`/`--target-features` pair pins the frontend to
-the frozen producer shape the exact-match adapter expects (the
-same flags the `mojobpf build` route passes); without it the
-frontend emits the build machine's CPU and the adapter refuses
-the IR.
-
-or through the installed CLI, which uses its packaged adapter by
-default:
-
-```bash
-mojobpf build \
-    --manifest examples/subprog_call/mojobpf.toml \
-    --out-dir out/subprog-call \
-    --lockfile toolchains.lock.json
-```
-
-The adapter retargets module metadata, sections the entrypoint,
-and appends the license; the subprogram definition and its call
-site pass through byte-identical, and the backend lowers the
-static call itself. The resulting object (the callee in `.text`,
-the entrypoint in `xdp`, one `R_BPF_64_32` relocation) loads
-with unmodified libbpf/bpftool.
