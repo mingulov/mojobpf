@@ -63,6 +63,7 @@ OWNERS = {
         'tests/packaging/test_wheel_contents.py',
         # Runs git, which the guard on the unit lane refuses.
         'tests/unit/test_release.py',
+        'tests/unit/test_run_quickstart.py',
     ),
     'compiler': (
         'compiler/tests/test_calls_abi.py',

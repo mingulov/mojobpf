@@ -74,3 +74,15 @@ jobs:
           time docker run "${common[@]}" --network none -e PIXI_OFFLINE=true "$IMAGE" sh -ec '
             pixi run --manifest-path quickstart/pixi.toml --environment "$MOJOBPF_QUICKSTART_ENV" --frozen --executable python -I quickstart/acceptance.py
           '
+      # The document's own commands, with this runner's packages for vng
+      # and QEMU. Only the KVM permission is set up for the reader.
+      - name: Follow docs/quickstart.md to the kernel check and packet count
+        if: matrix.source == 'checkout'
+        env:
+          PIXI_CACHE_DIR: ${{ runner.temp }}/cache
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          git clone --local "$GITHUB_WORKSPACE" "$RUNNER_TEMP/reader"
+          export PATH="$RUNNER_TEMP/bootstrap:$PATH"
+          time python3 "$RUNNER_TEMP/reader/ci/run_quickstart.py"
