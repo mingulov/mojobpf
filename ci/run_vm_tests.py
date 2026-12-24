@@ -1264,6 +1264,15 @@ def merge_reports(
         raise SetupFailure(
             "cannot create out dir %s: %s" % (out_dir, exc)
         )
+    # Scoped boards count their scope only: map exclusions
+    # outside it are not this board's cells.
+    excluded = {
+        lane_id: sorted(
+            set(LANE_SUITE_EXCLUSIONS.get(lane_id, ()))
+            & (want_suites if scope is None else scope)
+        )
+        for lane_id in sorted(seen_lanes)
+    }
     merged = {
         "tool": "run_vm_tests",
         "commit": first["commit"],
@@ -1282,6 +1291,7 @@ def merge_reports(
         # A scoped board labels its scope so it is never
         # mistaken for a full one; full merges record null.
         "scope": sorted(scope) if scope is not None else None,
+        "excluded": excluded,
     }
     report_path = os.path.join(out_dir, "matrix-report.json")
     depth = _merged_depth(merged)
@@ -1312,12 +1322,7 @@ def merge_reports(
     excluded_cells = 0
     for lane in lanes:
         row = []
-        # Scoped boards count their scope only: map exclusions
-        # outside it are not this board's cells.
-        skipped = sorted(
-            set(LANE_SUITE_EXCLUSIONS.get(lane.get("id"), ()))
-            & (want_suites if scope is None else scope)
-        )
+        skipped = excluded[lane.get("id")]
         excluded_cells += len(skipped)
         for item in results:
             if item.get("lane") == lane.get("id"):
@@ -3055,7 +3060,9 @@ def build_parser():
         "--gating",
         action="store_true",
         help="select the gating suites (with --merge: require every "
-        "merged lane to cover exactly those it does not exclude)",
+        "merged lane to cover exactly those it does not exclude; "
+        "packaging-installed runs on Linux 6.12 only, so a merge "
+        "without that lane says nothing about it)",
     )
     parser.add_argument(
         "--shard",
@@ -3090,7 +3097,7 @@ def build_parser():
         "--consumer-path",
         action="append",
         default=[],
-        help="directory prepended to PATH for the consumer suite only "
+        help="directory prepended to PATH for packaging-installed only "
         "(independent toolchain outside the checkout)",
     )
     parser.add_argument(
