@@ -67,7 +67,9 @@ def _write_adapter(parent):
 def _strict_bindir(parent):
     """Fixture tools plus the two that the packaged adapter runs."""
     bindir = write_tool_bindir(parent)
-    write_executable(os.path.join(bindir, LOWERER), "#!/bin/sh\nexit 0\n")
+    write_executable(
+        os.path.join(bindir, LOWERER), "#!/bin/sh\necho lower 9.9\n"
+    )
     write_executable(
         os.path.join(bindir, "opt"), "#!/bin/sh\necho opt 9.9\n"
     )
@@ -651,7 +653,7 @@ def test_doctor_names_the_opt_a_build_would_run(monkeypatch):
 
 @pytest.mark.parametrize("how, status, says", [
     ("no llvm-config", "missing", "llvm-config is not on PATH"),
-    ("no opt", "missing", "no opt in the directory"),
+    ("no opt", "missing", "names no directory with an opt"),
     ("bad variable", "broken", "MOJOBPF_OPT names an unusable opt"),
     ("does not run", "present version unknown", "did not run"),
 ])
@@ -685,6 +687,24 @@ def test_doctor_strict_fails_without_a_working_opt(
     assert "note: a build will fail: " in out and says in out, out
 
 
+def test_doctor_strict_fails_when_the_lowerer_does_not_run(monkeypatch):
+    # For example after an upgrade removed the LLVM library it needs.
+    parent = tempfile.mkdtemp(prefix="agree-badlower-")
+    bindir = _strict_bindir(parent)
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    write_executable(
+        os.path.join(bindir, LOWERER),
+        "#!/bin/sh\necho 'libLLVM.so: cannot open' >&2\nexit 127\n",
+    )
+    code, out, err = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+    line, = _mbpf_lines(err, "MBPF103")
+    assert "did not run" in line and "tool:mojobpf-lower" in line, err
+    code, out, _ = run_cli(["doctor"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "note: a build will fail: " in out and "did not run" in out
+
+
 def test_doctor_says_that_a_build_fails_without_the_lowerer(monkeypatch):
     parent = tempfile.mkdtemp(prefix="agree-nolower-")
     bindir = _strict_bindir(parent)
@@ -702,16 +722,16 @@ def test_doctor_reports_the_lowerer_a_build_would_run(monkeypatch):
     monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
     code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_OK, out
-    assert "tool mojobpf-lower: present version unknown at %s (" % on_path in out, (
+    assert "tool mojobpf-lower: present lower 9.9 at %s (" % on_path in out, (
         out
     )
     # The variable wins over PATH, and a bad value never falls back.
     chosen = os.path.join(parent, "chosen-lower")
-    write_executable(chosen, "#!/bin/sh\nexit 0\n")
+    write_executable(chosen, "#!/bin/sh\necho lower 8.8\n")
     monkeypatch.setenv("MOJOBPF_LOWER", chosen)
     code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_OK, out
-    assert "tool mojobpf-lower: present version unknown at %s (" % chosen in out, (
+    assert "tool mojobpf-lower: present lower 8.8 at %s (" % chosen in out, (
         out
     )
     monkeypatch.setenv("MOJOBPF_LOWER", os.path.join(parent, "absent"))
