@@ -1449,6 +1449,62 @@ def test_variable_index_into_a_local_array(tmp_path, count, width, place):
     assert results(tmp_path, text) == (2, {1: 7})
 
 
+@pytest.mark.parametrize("address", [
+    # SROA makes this of "j = 3; if c: j = 5" and of "5 if c else 3".
+    "  %p = select i1 %c, ptr %a5, ptr %a3",
+    "  br i1 %c, label %one, label %two\n"
+    "one:\n  br label %two\n"
+    "two:\n  %p = phi ptr [ %a3, %start ], [ %a5, %one ]",
+    "  %q = select i1 %c, ptr %a4, ptr %a2\n"
+    "  %p = getelementptr i8, ptr %q, i64 1",
+    "  %q = select i1 %c, ptr %a5, ptr %a\n"
+    "  %p = select i1 %d, ptr %q, ptr %a3",
+    "  %q = select i1 %c, ptr %a4, ptr %b\n"
+    "  %p = getelementptr i8, ptr %q, i64 1",
+    # A pointer that moves through the array.
+    "  br label %loop\n"
+    "loop:\n  %p = phi ptr [ %a, %start ], [ %next, %loop ]\n"
+    "  %i = phi i64 [ 0, %start ], [ %j, %loop ]\n"
+    "  %next = getelementptr i8, ptr %p, i64 1\n  %j = add i64 %i, 1\n"
+    "  store i8 2, ptr %p\n"
+    "  %more = icmp ult i64 %i, %five\n"
+    "  br i1 %more, label %loop, label %done\n"
+    "done:",
+], ids=["select", "phi", "element-of-choice", "two-choices", "two-arrays",
+        "moving"])
+def test_address_chosen_inside_a_local_array(tmp_path, address):
+    text = module(BOUNDS + """\
+  %a = alloca [8 x i8], align 8
+  %b = alloca [8 x i8], align 8
+  store [8 x i8] zeroinitializer, ptr %a
+  store [8 x i8] zeroinitializer, ptr %b
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %five = and i64 %n, 5
+  %c = icmp ugt i64 %n, 7
+  %d = icmp ugt i64 %n, 9
+  %whole = getelementptr i8, ptr %a, i64 %five
+  store i8 0, ptr %whole
+  %whole2 = getelementptr i8, ptr %b, i64 %five
+  store i8 0, ptr %whole2
+  %a2 = getelementptr i8, ptr %a, i64 2
+  %a3 = getelementptr i8, ptr %a, i64 3
+  %a4 = getelementptr i8, ptr %a, i64 4
+  %a5 = getelementptr i8, ptr %a, i64 5
+""" + address + """
+  %old = load i8, ptr %p
+  %new = add i8 %old, 7
+  store i8 %new, ptr %p
+  %x5 = load i8, ptr %a5
+  %x3 = load i8, ptr %a3
+  %w5 = zext i8 %x5 to i64
+  %w3 = zext i8 %x3 to i64
+  %h = shl i64 %w5, 8
+  %v = or i64 %h, %w3""" + STORE)
+    assert KTIME & 5 == 5 and KTIME > 9
+    code, found = results(tmp_path, text)
+    assert (code, found) == (2, {1: 0x902 if "loop" in address else 0x700})
+
+
 @pytest.mark.parametrize("op,left,right,region", [
     (0x07, "stack", None, "stack"), (0x0f, None, "packet", "packet"),
     (0x17, "map value", None, "map value"), (0x1f, "packet end", "packet", None),
