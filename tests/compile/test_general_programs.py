@@ -1651,15 +1651,6 @@ return 2
         profile="linux-bpfel-v3-subprog")
 
 
-def test_core_fields_with_maps_in_the_source(tmp_path):
-    check_refusal(
-        tmp_path, program(
-            "from mojobpf.core import core_exists_task_scx\n" + HITS,
-            "_ = hits.update(0, 1)\nif core_exists_task_scx() != 0:\n    return 1\n"
-            "return 2\n"),
-        "MBPF303", "core_exists_task_scx()", ("CO-RE field access",), "1.0")
-
-
 def test_free_entry_names_need_source_declared_maps(tmp_path):
     # Importing the new names, or mentioning them, declares nothing.
     diagnostic = refused(

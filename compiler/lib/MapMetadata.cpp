@@ -208,6 +208,47 @@ void describeMaps(Module &M, ArrayRef<MapDescription> Maps) {
   Builder.finalize();
 }
 
+void describeFields(Module &M, Function &Entry) {
+  DIBuilder Builder(M);
+  auto *File = Builder.createFile(MetadataFile, "");
+  auto *CU = Builder.createCompileUnit(dwarf::DW_LANG_Mojo, File, MetadataProducer, false, "", 0);
+  auto *Int = Builder.createBasicType("int", 32, dwarf::DW_ATE_signed);
+  auto *Word = Builder.createBasicType("unsigned long long", 64, dwarf::DW_ATE_unsigned);
+  auto Words = [&](unsigned Count) {
+    return Builder.createArrayType(64 * Count, 0, Word,
+        Builder.getOrCreateArray({Builder.getOrCreateSubrange(0, Count)}));
+  };
+  // The loader looks for the names and types of the members. Sizes and the
+  // members between them are made up.
+  auto Struct = [&](StringRef Name, ArrayRef<std::pair<StringRef, DIType *>> Fields) {
+    SmallVector<Metadata *, 5> Members;
+    uint64_t Bits = 0;
+    for (auto [Field, Type] : Fields) {
+      Members.push_back(Builder.createMemberType(CU, Field, File, 0, Type->getSizeInBits(), 0,
+                                                 Bits, DINode::FlagZero, Type));
+      Bits += Type->getSizeInBits();
+    }
+    return Builder.createStructType(CU, Name, File, 0, Bits, 0, DINode::FlagZero, nullptr,
+                                    Builder.getOrCreateArray(Members));
+  };
+  auto *Task = Struct("task_struct", {{"__before", Words(4)}, {"pid", Int}, {"tgid", Int},
+                                      {"__between", Words(8)}, {"scx", Struct("scx", {{"__w", Words(26)}})}});
+  for (StringRef Name : {PidOffset, ScxExists})
+    if (auto *Field = M.getGlobalVariable(Name)) {
+      Field->addMetadata(LLVMContext::MD_preserve_access_index, *Task);
+      Field->addAttribute("btf_ama");
+    }
+  auto *Context = Builder.createPointerType(nullptr, 64);
+  auto *Type = Builder.createSubroutineType(Builder.getOrCreateTypeArray({Int, Context}));
+  auto *Described = Builder.createFunction(File, Entry.getName(), Entry.getName(), File, 0, Type, 0,
+                                           DINode::FlagPrototyped, DISubprogram::SPFlagDefinition);
+  Builder.createParameterVariable(Described, "ctx", 1, File, 0, Context, true, DINode::FlagZero);
+  Entry.setSubprogram(Described);
+  if (!M.getModuleFlag("Debug Info Version"))
+    M.addModuleFlag(Module::Warning, "Debug Info Version", DEBUG_METADATA_VERSION);
+  Builder.finalize();
+}
+
 Error emitMapMetadata(ValidatedProgram &P) {
   if (auto E = P.requirePendingLowering()) return E;
   Module &M = *P.BoundModule;

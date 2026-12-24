@@ -50,6 +50,7 @@
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsBPF.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -239,6 +240,10 @@ constexpr HelperRow Helpers[] = {
     {"__mojobpf_ringbuf_submit_v1", RingSubmit, "sl"},
     {"__mojobpf_ringbuf_discard_v1", RingDiscard, "sl"},
 };
+
+// The two operations of mojobpf.core.
+constexpr StringLiteral CoreRead = "__mojobpf_core_read_task_pid_v1";
+constexpr StringLiteral CoreExists = "__mojobpf_core_exists_task_scx_v1";
 
 const HelperRow *findHelper(StringRef Symbol) {
   const HelperRow *Row = find_if(Helpers, [&](const HelperRow &H) { return H.Symbol == Symbol; });
@@ -795,7 +800,8 @@ private:
     // The other operations return a status, a time or an identifier.
     StringRef Name = Callee ? Callee->getName() : "";
     const HelperRow *Helper = findHelper(Name);
-    bool Counts = Name.starts_with("__mojobpf_map_update_v2.") ||
+    bool Counts = Name == CoreRead || Name == CoreExists ||
+                  Name.starts_with("__mojobpf_map_update_v2.") ||
                   Name.starts_with("__mojobpf_map_delete_v2.") ||
                   (Helper && Helper->ID != MapLookup && Helper->ID != RingReserve);
     return add(&C, Counts ? Number : Address);
@@ -1034,6 +1040,8 @@ private:
   SmallVector<MapCall, 16> MapCalls;
   struct HelperCall { CallInst *Call; const HelperRow *Helper; };
   SmallVector<HelperCall, 8> HelperCalls;
+  SmallVector<CallInst *, 2> FieldCalls;
+  unsigned Accesses = 0;
   // The handles of the manifest's maps, with the index of their map.
   SmallVector<std::pair<CallInst *, size_t>, 8> Handles;
   // The variables that stand for slots, and the pointers to reserved records:
@@ -1317,7 +1325,9 @@ private:
     if (Ring && !Tagged && !Handle.use_empty())
       return refuse("MBPF216", "a ring buffer handle does not say its size",
                     "use RingbufHandle.load(size)", &Handle);
-    if (!Ring && (Declared->KeyBytes != 4 || Declared->ValueBytes != 8))
+    // A relocated read looks at a copy of a kernel structure in a larger value.
+    if (!Ring && (Declared->KeyBytes != 4 ||
+                  (Declared->ValueBytes != 8 && !M.getFunction(CoreRead))))
       return refuse("MBPF216", "a map handle takes UInt32 keys and UInt64 values, but the manifest "
                     "declares '" + Declared->Name + "' with keys of " +
                     Twine(Declared->KeyBytes) + " and values of " + Twine(Declared->ValueBytes) +
@@ -1378,17 +1388,26 @@ private:
                     "call SDK functions by name", &Call);
     StringRef Name = Callee->getName();
     if (Callee == Sub) return Error::success();
-    if (Name.starts_with("__mojobpf_core_"))
-      return refuse("MBPF303", "CO-RE field access does not work with maps declared in the source",
-                    "keep the CO-RE program on the 1.0 map interface", &Call);
     const HelperRow *Helper = findHelper(Name);
-    if (!Name.starts_with(MapPrefix) && !Helper)
+    const bool Reads = Name == CoreRead, Field = Reads || Name == CoreExists;
+    if (!Name.starts_with(MapPrefix) && !Helper && !Field)
       return refuse("MBPF303", "the call to '" + displayName(*Callee) + "' has no BPF implementation",
                     "use the helper functions of the SDK; allocation, printing and "
                     "exceptions need a userspace runtime", &Call);
     if (Call.getFunction() == Sub)
       return refuse("MBPF303", "a function that is not inlined uses a map or helper",
                     "move the map access to the entry or remove @no_inline", &Call);
+    if (Field) {
+      if (!Call.getType()->isIntegerTy(32) || Call.arg_size() != (Reads ? 1 : 0) ||
+          (Reads && !Call.getArgOperand(0)->getType()->isPointerTy()))
+        return refuse("MBPF313", "'" + Name + "' is called with the wrong operands",
+                      "use the functions of mojobpf.core", &Call);
+      if (Reads && !isMapValue(Call.getArgOperand(0)))
+        return refuse("MBPF314", "a relocated read gets an address that is not the start of a "
+                      "map value", "pass the result of a map lookup", &Call);
+      FieldCalls.push_back(&Call);
+      return Error::success();
+    }
     if (Helper) {
       if (!matches(Call, Helper->Parameters))
         return refuse("MBPF313", "'" + Name + "' is called with the wrong operands",
@@ -1417,6 +1436,25 @@ private:
     if (!Index) return Index.takeError();
     MapCalls.push_back({&Call, Operation->Helper, *Index});
     return Error::success();
+  }
+
+  // Whether V is what a map lookup returned, whichever type it has.
+  static bool isMapValue(const Value *V) {
+    for (;;) {
+      if (auto *C = dyn_cast<CastInst>(V)) {
+        V = C->getOperand(0);
+        continue;
+      }
+      auto *Call = dyn_cast<CallInst>(V);
+      if (!Call) return false;
+      if (isAddressCopy(*Call)) {
+        V = Call->getArgOperand(0);
+        continue;
+      }
+      const Function *Callee = Call->getCalledFunction();
+      return Callee && (Callee->getName() == "__mojobpf_lookup_v1" ||
+                        Callee->getName().starts_with("__mojobpf_map_lookup_v2."));
+    }
   }
 
   // The operands of a helper that belong to a map or to a reserved record.
@@ -2139,6 +2177,7 @@ private:
     lowerMapCalls();
     lowerHandles();
     for (auto [Call, Helper] : HelperCalls) Call->setCalledOperand(helperAddress(Helper->ID));
+    for (CallInst *Call : FieldCalls) lowerFieldAccess(*Call);
     for (Function &F : make_early_inc_range(M)) {
       if (!F.isDeclaration() || F.isIntrinsic()) continue;
       if (!F.use_empty()) return internal("'" + F.getName() + "' still has uses");
@@ -2160,6 +2199,7 @@ private:
                         unsigned(X.ValueBytes)});
       describeMaps(M, Rows);
     }
+    if (!FieldCalls.empty()) describeFields(M, *Entry);
     std::string Text;
     raw_string_ostream OS(Text);
     if (verifyModule(M, &OS)) return internal("the lowered module is malformed: " + Text);
@@ -2877,6 +2917,25 @@ private:
   // integer is stored immediately before its call into a stack cell that LLVM
   // places, so one cell for each role and width is enough and no spill can
   // overlap it.
+  // Read a number that the loader writes into the instruction. The
+  // passthrough keeps LLVM from merging it with other calculations.
+  void lowerFieldAccess(CallInst &Call) {
+    const bool Reads = Call.arg_size();
+    IRBuilder<> B(&Call);
+    Type *Int = B.getInt32Ty();
+    const StringRef Name = Reads ? StringRef(PidOffset) : StringRef(ScxExists);
+    GlobalVariable *Field = M.getGlobalVariable(Name);
+    if (!Field)
+      Field = new GlobalVariable(M, Int, false, GlobalValue::ExternalLinkage, nullptr, Name);
+    Value *Result = B.CreateIntrinsic(Intrinsic::bpf_passthrough, {Int, Int},
+                                      {B.getInt32(Accesses++), B.CreateLoad(Int, Field)});
+    if (Reads)
+      Result = B.CreateAlignedLoad(Int, B.CreatePtrAdd(Call.getArgOperand(0),
+                                   B.CreateZExt(Result, B.getInt64Ty())), Align(4));
+    Call.replaceAllUsesWith(Result);
+    Call.eraseFromParent();
+  }
+
   void lowerMapCalls() {
     std::map<std::pair<StringRef, unsigned>, AllocaInst *> Cells;
     for (MapCall &C : MapCalls) {

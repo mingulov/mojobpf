@@ -24,9 +24,11 @@ from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
+sys.path.insert(0, str(ROOT / "tests" / "core"))
 from bpf_interp import (  # noqa: E402
     Fault, KTIME, Machine, Pointer, arithmetic,
 )
+from btfext_reader import read_relocations  # noqa: E402
 from mojobpf.build import KEEP_BLOCK_ORDER  # noqa: E402
 from mojobpf.capabilities import SUPPORTED_PROFILES  # noqa: E402
 from mojobpf.inspect import object_map_specs  # noqa: E402
@@ -1400,6 +1402,56 @@ def test_atomic_add_to_a_local_variable(tmp_path):
   %p = getelementptr i8, ptr %s, i64 8
   %x = atomicrmw add ptr %p, i64 1 monotonic
   ret i32 2"""), "MBPF322", "local variable", line="atomicrmw")
+
+
+# --- fields that the loader finds ---------------------------------------------
+
+READ_PID = "__mojobpf_core_read_task_pid_v1"
+HAS_SCX = "__mojobpf_core_exists_task_scx_v1"
+FIELDS = DECLARATIONS + f"""
+declare i32 @{READ_PID}(ptr)
+declare i32 @{HAS_SCX}()
+"""
+
+
+def test_fields_of_the_kernel_become_relocations(tmp_path):
+    # The second read is in a branch of its own.
+    _, built = accepted(tmp_path, module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %none = icmp eq i64 %h, 0
+  br i1 %none, label %out, label %found
+out:
+  ret i32 1
+found:
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %pid = call i32 @{READ_PID}(ptr %p)
+  %scx = call i32 @{HAS_SCX}()
+  %has = icmp ne i32 %scx, 0
+  br i1 %has, label %yes, label %no
+yes:
+  %again = call i32 @{READ_PID}(ptr %p)
+  %sum = add i32 %again, %pid
+  ret i32 %sum
+no:
+  ret i32 %pid""", declarations=FIELDS), runs=False)
+    found = read_relocations(built.read_bytes())["relocations"]
+    assert [(r["type"], r["kind_name"], r["member"]) for r in found] == [
+        ("task_struct", "FIELD_BYTE_OFFSET", "pid"),
+        ("task_struct", "FIELD_EXISTS", "scx"),
+        ("task_struct", "FIELD_BYTE_OFFSET", "pid"),
+    ]
+
+
+@pytest.mark.parametrize("pointer", ["%ctx", "%cell", "%q"])
+def test_a_relocated_read_needs_a_map_value(tmp_path, pointer):
+    refused(tmp_path, module(f"""\
+  %cell = alloca i64
+  store i64 0, ptr %cell
+  %h = call i64 @{LOOKUP}(i64 1)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %q = getelementptr i8, ptr %p, i64 8
+  %pid = call i32 @{READ_PID}(ptr {pointer})
+  ret i32 %pid""", declarations=FIELDS), "MBPF314", "map value")
 
 
 # --- random calculations -----------------------------------------------------
