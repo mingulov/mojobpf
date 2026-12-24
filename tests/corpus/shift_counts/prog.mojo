@@ -16,7 +16,7 @@ from mojobpf.packet import (
     packet_short,
 )
 
-comptime results = ArrayMap["results", UInt64, 48]
+comptime results = ArrayMap["results", UInt64, 56]
 
 
 @inline(.always)
@@ -45,7 +45,8 @@ def shift[T: DType, S: DType](
     note(first + 9, UInt64(a >> last), digest)
     note(first + 10, UInt64(s >> Scalar[S](last)), digest)
     note(first + 11, UInt64(Scalar[T](1) << (b & last)), digest)
-
+    note(first + 12, UInt64(s << Scalar[S](b & last)), digest)
+    note(first + 13, UInt64(s << 3), digest)
 
 
 @export
@@ -59,7 +60,7 @@ def shift_counts(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
     var b = UInt64(load_u32_le(data, 12)) << 32 | UInt64(load_u32_le(data, 8))
     var digest = UInt64(0)
     shift[S=DType.int64](0, a, b, digest)
-    shift[S=DType.int32](12, UInt32(a), UInt32(b), digest)
-    shift[S=DType.int16](24, UInt16(a), UInt16(b), digest)
-    shift[S=DType.int8](36, UInt8(a), UInt8(b), digest)
+    shift[S=DType.int32](14, UInt32(a), UInt32(b), digest)
+    shift[S=DType.int16](28, UInt16(a), UInt16(b), digest)
+    shift[S=DType.int8](42, UInt8(a), UInt8(b), digest)
     return Int32(UInt32(digest ^ digest >> 32))

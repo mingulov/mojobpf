@@ -116,7 +116,7 @@ PROGRAMS = {
     "saturating_u8": Program({1, 2, 3}),
     "search_loop": Program({1, 2} | set(range(10, 22))),
     "sequence_gap": Program({1, 2, 3, 4}),
-    "shift_counts": _numbers(48),
+    "shift_counts": _numbers(56),
     "shift_history": Program({2, 3}, {"history": range(8)}),
     "signed_balance": Program({1, 2, 3}, {"quarter": range(8)}),
     "signed_extremes": Program({1, 2, 3, 4}, {"extremes": [0, 1]}),
@@ -206,11 +206,13 @@ EDGES = (
 def number_packets():
     """Packets with two 64-bit numbers in front, always the same ones.
 
-    Every pair of ``EDGES``, then random numbers of all lengths. Random
+    Every pair of ``EDGES``, a few more, then random numbers of all lengths. Random
     bytes follow. The last packets are too short for both numbers.
     """
     rng = random.Random(20261225)
     pairs = [(a, b) for a in EDGES for b in EDGES]
+    # A shift by the width and one less, and a number that programs compare to.
+    pairs += [(a, b) for a in (-7, 100) for b in (8, 16, 31, 32, 63, 64, 100)]
     for _ in range(250):
         pairs.append([
             rng.getrandbits(rng.choice((4, 8, 16, 32, 64))) for _ in "ab"
