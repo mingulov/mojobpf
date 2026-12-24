@@ -161,6 +161,7 @@ SUITES = (
     ("kernel-cleanup", "tests/kernel/test_cleanup.py", 1800),
     ("kernel-joint", "tests/kernel/test_joint_stack.py", 1500),
     ("kernel-net", "tests/kernel/test_net_classifier.py", 1500),
+    ("kernel-corpus", "tests/kernel/test_corpus.py", 1500),
     ("kernel-lru", "tests/kernel/test_lru_maps.py", 1800),
     ("kernel-percpu-hash", "tests/kernel/test_percpu_hash_maps.py", 1800),
 )
@@ -218,6 +219,7 @@ SUITE_WEIGHTS = {
     "kernel-cleanup": 140,
     "kernel-packet": 105,
     "kernel-tracing-lifecycle": 105,
+    "kernel-corpus": 95,
     "kernel-parse": 65,
     "verifier-subset": 60,
     "packaging-uprobe-consumer": 50,
@@ -727,6 +729,11 @@ SUITE_CASES = {
         "test_parse_map_refused "
         "test_parse_map_refuses_ran_listed"
     ).split(),
+    "kernel-corpus": (
+        "test_guest_provenance test_packets_reach_every_outcome  "
+        "test_planted_bugs_are_caught test_programs_match_c  "
+        "test_unsafe_programs_are_refused"
+    ).split(),
     "kernel-lru": (
         "test_decode_bpftool_lru_dump_shape  "
         "test_eviction_evicts_lru_entry  "
@@ -910,6 +917,7 @@ SUITE_DENIALS = {
     },
     "kernel-joint": {},
     "kernel-net": {},
+    "kernel-corpus": {},
     "kernel-lru": {
         "test_oob_rejected_by_verifier": (
             "test_lifecycle_init_run_observe", "VERIFY"

@@ -166,6 +166,7 @@ OWNERS = {
         'tests/kernel/test_endian_qual.py',
         'tests/kernel/test_legacy_qual.py',
         'tests/kernel/test_core_layouts.py',
+        'tests/kernel/test_corpus.py',
         'tests/kernel/test_generalized_arrays.py',
         'tests/kernel/test_hash_maps.py',
         'tests/kernel/test_alu32_qual.py',
