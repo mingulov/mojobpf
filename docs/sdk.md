@@ -439,8 +439,11 @@ def count_flows(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   add an explicit field for what is left at the end, such as
   `var reserved: UInt16`
   (`tests/compile/test_struct_maps.py::test_refused_program_names_code_line_and_remedy`).
-* Every operation keeps its own copy of a struct on the 512-byte stack.
-  A key takes at most 512 bytes. A value that is only changed through
+* An operation needs its key and value on the 512-byte stack only while it
+  runs, so many operations on a large key take no more than one
+  (`tests/compile/test_struct_maps.py::test_many_operations_on_a_large_key`).
+  Variables of your own that stay in use between operations need stack
+  too. A key takes at most 512 bytes. A value that is only changed through
   `lookup` takes no stack and may be larger
   (`tests/compile/test_struct_maps.py::test_large_struct_value_stays_in_the_map`).
 * The object describes struct keys and values by size only. Their names
