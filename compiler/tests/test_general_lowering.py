@@ -346,6 +346,15 @@ def test_the_packet_pointer_stays_an_address_in_such_a_function(tmp_path):
     ), "MBPF316", "kernel address", request=spec(subprograms=True))
 
 
+def test_unset_field_of_a_choice_is_zero(tmp_path):
+    accepted(tmp_path, module("""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %c = icmp ugt i64 %n, 9
+  %full = insertvalue { i64, i1 } { i64 undef, i1 true }, i64 %n, 0
+  %both = select i1 %c, { i64, i1 } %full, { i64, i1 } { i64 undef, i1 false }
+  %v = extractvalue { i64, i1 } %both, 0""" + STORE))
+
+
 def test_context_copied_by_a_void_function(tmp_path):
     refused(tmp_path, module(f"""\
   %h = call i64 @{LOOKUP}(i64 1)

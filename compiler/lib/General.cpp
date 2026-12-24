@@ -274,6 +274,14 @@ void collectLeaves(Type *T, SmallVector<unsigned, 4> &Path,
   }
 }
 
+// Mojo sets only some scalars of a struct in cases like an empty Optional.
+// In a choice between structs, what is not set becomes zero.
+Value *fieldOrZero(IRBuilder<> &B, Value *Whole, ArrayRef<unsigned> Leaf) {
+  Value *Set = FindInsertedValue(Whole, Leaf);
+  if (isa_and_nonnull<UndefValue>(Set)) return Constant::getNullValue(Set->getType());
+  return B.CreateExtractValue(Whole, Leaf);
+}
+
 // A function that returns a struct from two places leaves a phi or select of
 // the whole struct. Choose each of its scalars instead.
 void splitAggregateChoices(Function &F) {
@@ -305,15 +313,16 @@ void splitAggregateChoices(Function &F) {
         SmallDenseMap<BasicBlock *, Value *> Known;
         for (auto [Value, From] : zip(Phi->incoming_values(), Phi->blocks())) {
           auto *&Given = Known[From];
-          if (!Given) Given = IRBuilder<>(From->getTerminator()).CreateExtractValue(Value, Leaf);
+          IRBuilder<> Leaving(From->getTerminator());
+          if (!Given) Given = fieldOrZero(Leaving, Value, Leaf);
           Choice->addIncoming(Given, From);
         }
         Part = Choice;
       } else {
         auto *Select = cast<SelectInst>(I);
         Part = Here.CreateSelect(Select->getCondition(),
-                                 Here.CreateExtractValue(Select->getTrueValue(), Leaf),
-                                 Here.CreateExtractValue(Select->getFalseValue(), Leaf));
+                                 fieldOrZero(Here, Select->getTrueValue(), Leaf),
+                                 fieldOrZero(Here, Select->getFalseValue(), Leaf));
       }
       Whole = After.CreateInsertValue(Whole, Part, Leaf);
     }
@@ -368,9 +377,8 @@ void simplify(Module &M) {
     if (F.isDeclaration()) continue;
     splitOneLaneCasts(F);
     hoistFixedAllocas(F);
-    splitAggregateChoices(F);
-    foldAggregates(F);
     runPasses(F, FPM);
+    splitAggregateChoices(F);
     foldAggregates(F);
   }
 }
