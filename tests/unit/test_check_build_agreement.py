@@ -65,10 +65,24 @@ def _write_adapter(parent):
 
 
 def _strict_bindir(parent):
-    """Fixture tools plus the lowerer that default builds run."""
+    """Fixture tools plus the two that the packaged adapter runs."""
     bindir = write_tool_bindir(parent)
     write_executable(os.path.join(bindir, LOWERER), "#!/bin/sh\nexit 0\n")
+    write_executable(
+        os.path.join(bindir, "opt"), "#!/bin/sh\necho opt 9.9\n"
+    )
+    write_executable(
+        os.path.join(bindir, "llvm-config"),
+        "#!/bin/sh\necho '%s'\n" % bindir,
+    )
     return bindir
+
+
+@pytest.fixture(autouse=True)
+def _own_opt(monkeypatch):
+    """The opt of a test is the one beside its llvm-config."""
+    monkeypatch.delenv("MOJOBPF_OPT", raising=False)
+    monkeypatch.delenv("MOJOBPF_LLVM_CONFIG", raising=False)
 
 
 def _mbpf_lines(err, code):
@@ -551,8 +565,11 @@ def test_doctor_strict_requires_the_lowerer(monkeypatch):
     code, out, err = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
     assert "tool mojobpf-lower: missing" in out, out
-    lines = _mbpf_lines(err, "MBPF103")
-    assert len(lines) == 1 and "mojobpf-lower" in lines[0], err
+    lines = [
+        line for line in _mbpf_lines(err, "MBPF103")
+        if "location: tool:mojobpf-lower" in line
+    ]
+    assert len(lines) == 1, err
     # Informational discovery still reports it and exits 0.
     code, out, _ = run_cli(["doctor"], path=bindir)
     assert code == cli_module.EXIT_OK, out
@@ -627,9 +644,55 @@ def test_doctor_names_the_opt_a_build_would_run(monkeypatch):
     _, out, _ = run_cli(["doctor"], path=bindir)
     assert "tool opt: broken\n" in out, out
     monkeypatch.delenv("MOJOBPF_OPT")
+    os.remove(os.path.join(bindir, "llvm-config"))
     _, out, _ = run_cli(["doctor"], path=bindir)
     assert "tool opt: missing\n" in out, out
-    assert "a build needs opt" in out, out
+
+
+@pytest.mark.parametrize("how, status, says", [
+    ("no llvm-config", "missing", "llvm-config is not on PATH"),
+    ("no opt", "missing", "no opt in the directory"),
+    ("bad variable", "broken", "MOJOBPF_OPT names an unusable opt"),
+    ("does not run", "present version unknown", "did not run"),
+])
+def test_doctor_strict_fails_without_a_working_opt(
+    monkeypatch, how, status, says
+):
+    parent = tempfile.mkdtemp(prefix="agree-noopt-")
+    bindir = _strict_bindir(parent)
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    if how == "no llvm-config":
+        os.remove(os.path.join(bindir, "llvm-config"))
+    elif how == "no opt":
+        os.remove(os.path.join(bindir, "opt"))
+    elif how == "bad variable":
+        monkeypatch.setenv("MOJOBPF_OPT", os.path.join(parent, "absent"))
+    else:
+        write_executable(
+            os.path.join(bindir, "opt"), "#!/bin/sh\nexit 127\n"
+        )
+    code, out, err = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+    assert "tool opt: %s" % status in out, out
+    line, = _mbpf_lines(err, "MBPF103")
+    assert says in line and "location: tool:opt" in line, err
+    assert "MOJOBPF_OPT" in line, err
+    code, _, _ = run_cli(["doctor", "--strict", "--json"], path=bindir)
+    assert code == cli_module.EXIT_ENVIRONMENT
+    # Without --strict the report says that a build will fail.
+    code, out, _ = run_cli(["doctor"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "note: a build will fail: " in out and says in out, out
+
+
+def test_doctor_says_that_a_build_fails_without_the_lowerer(monkeypatch):
+    parent = tempfile.mkdtemp(prefix="agree-nolower-")
+    bindir = _strict_bindir(parent)
+    os.remove(os.path.join(bindir, LOWERER))
+    monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
+    code, out, _ = run_cli(["doctor"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    assert "note: a build will fail: mojobpf-lower is not on PATH" in out
 
 
 def test_doctor_reports_the_lowerer_a_build_would_run(monkeypatch):

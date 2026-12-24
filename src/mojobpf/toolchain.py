@@ -807,6 +807,39 @@ def find_opt(env: Mapping[str, str] | None = None) -> ToolInfo:
     )
 
 
+def opt_problem(
+    opt: ToolInfo, env: Mapping[str, str] | None = None
+) -> Diagnostic | None:
+    """Say why a default build fails with what :func:`find_opt` found."""
+    child = filter_spawn_ambient(os.environ if env is None else env)
+    config = child.get("MOJOBPF_LLVM_CONFIG") or shutil.which(
+        "llvm-config", path=child.get("PATH")
+    )
+    if opt.status == TOOL_PRESENT:
+        if opt.version is not None:
+            return None
+        explanation = "%s did not run or did not report a version" % opt.path
+    elif child.get(OPT_ENV):
+        explanation = "%s names an unusable opt: %r" % (
+            OPT_ENV, child[OPT_ENV],
+        )
+    elif config:
+        explanation = (
+            "there is no opt in the directory that %s --bindir names" % config
+        )
+    else:
+        explanation = "llvm-config is not on PATH and %s is unset" % OPT_ENV
+    return Diagnostic(
+        code="MBPF103",
+        stage=STAGE_TOOLCHAIN_DISCOVERY,
+        severity=SEVERITY_ERROR,
+        explanation=explanation,
+        location="tool:%s" % OPT_NAME,
+        remedy="install LLVM so that its llvm-config is on PATH, or set %s "
+        "to the path of opt" % OPT_ENV,
+    )
+
+
 def local_lock_document(
     report: ToolchainReport, adapter_path: str, siblings: tuple[str, ...]
 ) -> dict:

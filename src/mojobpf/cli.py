@@ -38,7 +38,8 @@ tool and SDK versions, platform, toolchain availability, versions,
 observed lockfile status, target candidates and kernel-test
 capability without changing anything, always exits 0, and never
 qualifies pins. ``doctor --strict`` instead gates: it exits
-nonzero when a required tool, the lowering binary included, is
+nonzero when a required tool, or one of the two that a build runs
+(``mojobpf-lower`` and ``opt``), is
 missing or unsupported (with ``--lockfile``, pins are qualified
 too), for scripts that must not mistake discovery for readiness.
 Apart from strict mode, only ``check``/``build`` with
@@ -137,6 +138,7 @@ from .toolchain import (
     find_lowerer,
     find_opt,
     local_lock_document,
+    opt_problem,
     probe_toolchain,
 )
 from .verify import VerifyError, VerifyInterrupted, VerifyRequest
@@ -461,7 +463,12 @@ def _command_doctor(args) -> int:
     unqualified = args.lockfile is not None and not report.supported
     lowerer, lowerer_problem = find_lowerer()
     opt = find_opt()
-    not_ready = gated_bad or unqualified or lowerer_problem is not None
+    # A build runs these two, so it fails without them.
+    build_problems = [
+        problem for problem in (lowerer_problem, opt_problem(opt))
+        if problem is not None
+    ]
+    not_ready = gated_bad or unqualified or build_problems
     if args.json:
         sys.stdout.write(
             json.dumps(
@@ -541,10 +548,10 @@ def _command_doctor(args) -> int:
             )
         else:
             sys.stdout.write("tool %s: %s\n" % (tool.name, tool.status))
-    if opt.status != TOOL_PRESENT:
+    for problem in build_problems:
         sys.stdout.write(
-            "note: a build needs opt: install LLVM so that llvm-config is "
-            "on PATH, or set MOJOBPF_OPT\n"
+            "note: a build will fail: %s; %s\n"
+            % (problem.explanation, problem.remedy)
         )
     if not os.environ.get("MODULAR_HOME"):
         sys.stdout.write(
@@ -590,10 +597,8 @@ def _command_doctor(args) -> int:
                 sys.stderr.write(
                     "%s\n" % _format_diagnostic(diagnostic)
                 )
-        if lowerer_problem is not None:
-            sys.stderr.write(
-                "%s\n" % _format_diagnostic(lowerer_problem)
-            )
+        for problem in build_problems:
+            sys.stderr.write("%s\n" % _format_diagnostic(problem))
         return EXIT_ENVIRONMENT
     return EXIT_OK
 
