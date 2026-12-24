@@ -491,6 +491,28 @@ return Int32(cells[unsafe_offset=Int(load_u8(data, 17) & 15)])
     compare(path, model, ("out",))
 
 
+def test_unset_array_elements_are_zero(tmp_path):
+    path = built(tmp_path, program(
+        "from std.collections import Array\n"
+        'comptime out = ArrayMap["out", UInt64, 1]',
+        GUARD.format(need=20) + """\
+var table = Array[UInt64, 32](uninitialized=True)
+var cells = table.unsafe_ptr()
+cells[unsafe_offset=Int(load_u8(data, 0) & 31)] = 7
+_ = out.update(0, cells[unsafe_offset=Int(load_u8(data, 1) & 31)])
+return 2
+""",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 20:
+            return DROP
+        state["out"][0] = 7 if (packet[0] ^ packet[1]) & 31 == 0 else 0
+        return PASS
+
+    compare(path, model, ("out",))
+
+
 HEADER = """
 @fieldwise_init
 struct Header(TrivialRegisterPassable):
