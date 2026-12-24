@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "two_pointers"
+
+[target]
+profile = "linux-bpfel-v3"
+core = false
+
+[artifact]
+name = "two_pointers"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "two_pointers"
+program_type = "xdp"
+section = "xdp"

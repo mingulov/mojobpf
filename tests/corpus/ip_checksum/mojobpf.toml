@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "ip_checksum"
+
+[target]
+profile = "linux-bpfel-v3"
+core = false
+
+[artifact]
+name = "ip_checksum"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "ip_checksum"
+program_type = "xdp"
+section = "xdp"

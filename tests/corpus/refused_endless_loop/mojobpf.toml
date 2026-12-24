@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "refused_endless_loop"
+
+[target]
+profile = "linux-bpfel-v3"
+core = false
+
+[artifact]
+name = "refused_endless_loop"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "refused_endless_loop"
+program_type = "xdp"
+section = "xdp"

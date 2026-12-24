@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "value_as_key"
+
+[target]
+profile = "linux-bpfel-v3"
+core = false
+
+[artifact]
+name = "value_as_key"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "value_as_key"
+program_type = "xdp"
+section = "xdp"

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+schema_version = 1
+
+[project]
+name = "shift_history"
+
+[target]
+profile = "linux-bpfel-v3"
+core = false
+
+[artifact]
+name = "shift_history"
+source_license = "Apache-2.0 WITH LLVM-exception"
+kernel_license = "Apache-2.0 WITH LLVM-exception"
+
+[[programs]]
+source = "prog.mojo"
+entry = "shift_history"
+program_type = "xdp"
+section = "xdp"
