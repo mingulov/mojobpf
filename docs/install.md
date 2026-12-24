@@ -276,7 +276,7 @@ test -x .venv/python/bin/python3
 <!-- canonical-test-env-end -->
 
 (The URL, archive hash, and package pins above are the same
-values `.github/workflows/vm-matrix.yml` pins for CI; a
+values `.github/actions/setup-host/action.yml` pins for CI; a
 portability test keeps them identical.)
 
 Then, from the checkout root:
@@ -315,47 +315,44 @@ directly.
 
 ### What the hosted checks cover
 
-All three jobs use standard x86-64 GitHub-hosted runners. Unit tests
-check sandbox refusal on Ubuntu 24.04. Compiler and package run the
-sandbox on Ubuntu 22.04 and verify both the signed Ubuntu package and
-the installed executable. The runner label selects an OS, not a frozen
-image. Recheck unprivileged namespaces on a supported replacement before
-[Ubuntu 22.04 runner retirement](https://github.com/actions/runner-images/issues/14254).
+`.github/workflows/ci.yml` runs on standard x86-64 GitHub-hosted Ubuntu
+24.04 runners, for every pull request and every push to `main`. Its jobs
+start together:
 
-The compiler job uses the canonical test interpreter and dependencies
-above. In the Git checkout, `ci/hosted_compiler.sh` verifies a pinned
-Pixi archive, signed Fedora 44 tools and a private runtime before
-building the lowerer. It needs unprivileged user, PID and network
-namespaces. A missing input or blocked namespace fails the job.
+| Job | What it runs |
+| --- | --- |
+| `unit` | the unit lane, with tool supervision |
+| `compiler 1/3` to `3/3` | the compiler lane, split by `--shard` |
+| `package` | the package lane |
+| `quickstart` | the first-user build in clean Ubuntu and Fedora containers |
+| `ci` | nothing; it fails unless every other job succeeded |
 
-The Python compiler tests use two Linux 6.12.118 UAPI headers checked
-against pinned hashes and a signed GCC 15.3.1 alongside Clang.
-Ubuntu 22.04's default headers and GCC are too old for those controls.
-The fixture inputs are private to the sandbox, not replacements for the
-runner's files or the CMake toolchain. A synthetic file handoff checks
-the test filesystem before the full suite. It never starts a guest.
+A pull request is tested as GitHub would merge it into `main`. None of
+these jobs starts a guest or loads a BPF program, so a green `ci` says
+nothing about kernel behavior.
+
+Each lane uses the canonical interpreter above. The jobs also install a
+pinned bubblewrap package and allow unprivileged user namespaces, which
+Ubuntu 24.04 otherwise denies. A missing input or a blocked namespace
+fails the job.
+
+The compiler jobs run inside a sandbox built by `ci/hosted_compiler.sh`.
+`toolchains.lock.json` admits exact Fedora 44 builds of LLVM and bpftool,
+and those need a newer C library than Ubuntu's. The script checks each
+package's hash and signature, unpacks it into a private directory and
+exposes it only inside the sandbox. Tests in the sandbox have no network.
+Downloads are cached between runs; every file is checked again after a
+restore.
+
+The sandbox also provides two Linux 6.12.118 UAPI headers and GCC 15.3.1
+for the C controls, because the runner's own are too old.
 
 The frozen Mojo configuration embeds the install prefix. CI installs it
-at `/work/mojobpf/.pixi/envs/default` inside the namespace and checks a
+at `/work/mojobpf/.pixi/envs/default` inside the sandbox and checks a
 separate exact configuration digest there. The hosted compiler lane is
 reported as `compiler-hosted`; it cannot be combined with `--canonical`
 or evidence capture. It does not change the original producer digest.
 The local commands above still use their original admission rules.
-
-An opened, reopened or updated pull request selects its exact head commit
-for the three hosted jobs. A missing head fails before checkout. The
-summary distinguishes that commit from the event commit. Pushes and
-pull requests never request guest boots.
-
-The guest matrix and merged board require a separate manual request
-with the selected branch's full commit SHA, the existing runner flag,
-leases and approved inputs. A commit name is not an approval. Keep the
-runner flag off unless the environment and workflow have been reviewed.
-An unavailable requested board fails.
-**Guest matrix: NOT RUN** means precisely that, even if every hosted
-check passed. Checking a device node is not evidence of acceleration,
-a guest boot or a supported kernel. The named TCG lane never replaces
-any of the five KVM lanes.
 
 ## Lockfile for your machine
 

@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Everything a pull request must pass. The jobs start together, and `ci`
+# is the one check to require: it fails unless every other job succeeded.
+#
+# A pull request is tested as GitHub would merge it into main, not as
+# its branch stands alone. No job here loads a BPF program.
+name: ci
+
+on:
+  # A pull request already tests its own changes, so pushes run on main only.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces the run of a pull request. Every commit on main
+# has a group of its own, because GitHub drops waiting runs of a shared one.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-host
+      - name: unit suites
+        run: .venv/python/bin/python3 ci/test_lanes.py --lane unit --guard-tools --canonical
+
+  compiler:
+    name: compiler ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Some tests compare against published older revisions.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-host
+      # The script checks every restored file against its pinned hash and
+      # every package signature, exactly as it does after a download.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mojobpf-downloads
+          key: compiler-${{ hashFiles('ci/hosted_compiler.sh') }}
+      - name: provision the LLVM toolchain
+        run: bash ci/hosted_compiler.sh provision
+      - name: install Mojo from the lock
+        run: bash ci/hosted_compiler.sh install
+      - name: build the lowering binary
+        run: |
+          bash ci/hosted_compiler.sh run cmake -S compiler -B build/lower -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          bash ci/hosted_compiler.sh run cmake --build build/lower -j4
+      - name: compiler suites
+        run: >-
+          bash ci/hosted_compiler.sh run .venv/python/bin/python3
+          ci/test_lanes.py --lane compiler --hosted-compiler --jobs 4
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-host
+      # The proofs cut off the network and the checkout themselves.
+      - name: packaging suites
+        env:
+          PIP_NO_INDEX: '1'
+        run: .venv/python/bin/python3 ci/test_lanes.py --lane package --canonical
+
+  quickstart:
+    uses: ./.github/workflows/quickstart.yml
+
+  ci:
+    if: always()
+    # Every other job of this file belongs here; a unit test compares.
+    needs: [unit, compiler, package, quickstart]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: require every job
+        shell: python
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          import json, os, sys
+          results = {job: need["result"] for job, need in json.loads(os.environ["NEEDS"]).items()}
+          for job, result in results.items():
+              print(f"{job}: {result}")
+          # A skipped or cancelled job proves nothing, so only success counts.
+          sys.exit(not results or any(result != "success" for result in results.values()))

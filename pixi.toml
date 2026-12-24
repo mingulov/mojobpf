@@ -11,7 +11,7 @@ platforms = ["linux-64"]
 # (ci/test_lanes.py) is the only gate; raw pytest diverges from
 # it and must not be used for verdicts. All lanes run under the
 # canonical interpreter (.venv, CPython 3.11.17 + pytest 9.0.2
-# per .github/workflows/vm-matrix.yml); a missing .venv fails
+# per .github/actions/setup-host); a missing .venv fails
 # with the fix instead of falling back to another interpreter.
 # The runner runs up to four modules at once; extra arguments
 # reach it (`pixi run test-unit --jobs 1`).
