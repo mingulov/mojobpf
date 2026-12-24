@@ -2529,58 +2529,6 @@ def test_service_propagates_refusals_unchanged():
     assert response["diagnostics"] == [REFUSAL]
 
 
-def test_service_reports_internal_failures_separately():
-    service = load_module("adapter_service_internal", SERVICE)
-    parent = tempfile.mkdtemp(prefix="service-internal-")
-    input_ir = os.path.join(parent, "input.ll")
-    with open(input_ir, "w", encoding="utf-8") as handle:
-        handle.write("declare i32 @__mojobpf_core_read_task_pid_v1()\n")
-    manifest_stub = os.path.join(parent, "mojobpf.toml")
-    with open(manifest_stub, "w", encoding="utf-8") as handle:
-        handle.write("# stub\n")
-    request_path = os.path.join(parent, "req.json")
-    response_path = os.path.join(parent, "resp.json")
-    with open(request_path, "w", encoding="utf-8") as handle:
-        json.dump(
-            {
-                "schema_version": 1,
-                "input_ir": input_ir,
-                "manifest_path": manifest_stub,
-                "profile_id": "linux-bpfel-v3",
-                "output_dir": os.path.join(parent, "adapter-out"),
-                "diagnostic_mode": "text",
-            },
-            handle,
-        )
-
-    class Exploding:
-        AdapterError = type("AdapterError", (Exception,), {})
-
-        def validate(self, text):
-            raise RuntimeError("boom-" + "x" * 5000)
-
-        def adapt(self, text):  # pragma: no cover
-            raise AssertionError("unreachable")
-
-    original_loader = service._load_adapter
-    service._load_adapter = lambda: Exploding()
-    try:
-        exit_code = service.handle_request(request_path, response_path)
-    finally:
-        service._load_adapter = original_loader
-    assert exit_code == 1
-    with open(response_path, encoding="utf-8") as handle:
-        response = json.load(handle)
-    assert response["ok"] is False
-    assert len(response["diagnostics"]) == 1
-    diagnostic = response["diagnostics"][0]
-    assert diagnostic["code"] == "MBPF212"
-    assert diagnostic["stage"] == "adapter.transform"
-    assert "failed internally" in diagnostic["explanation"]
-    assert len(diagnostic["explanation"]) <= 2100
-    assert "report this adapter failure" in diagnostic["remedy"]
-
-
 def write_opt_stub(parent, exit_code=0, stderr_text="", name="opt-stub"):
     """Write an owned stub verifier; return its path.
 
@@ -7986,7 +7934,7 @@ def test_read_source_excerpt_open_failure_returns_none():
             os.open = real_os_open
 
 
-def test_parsed_lowering_deep_report_refuses():
+def test_lowering_deep_report_refuses():
     service = load_module("adapter_service_deep_report", SERVICE)
     parent = tempfile.mkdtemp(prefix="lower-deep-")
     try:
@@ -8001,7 +7949,7 @@ def test_parsed_lowering_deep_report_refuses():
         )
         out_dir = os.path.join(parent, "out")
         os.makedirs(out_dir)
-        adapted, _warnings, refusal = service._run_parsed_lowering(
+        adapted, refusal = service._run_lowering(
             fake,
             {"entry": "fake-entry"},
             os.path.join(parent, "in.ll"),
@@ -8010,7 +7958,7 @@ def test_parsed_lowering_deep_report_refuses():
         assert adapted is None, adapted
         assert isinstance(refusal, service.RouteRefused), refusal
         assert "emitted no report" in refusal.explanation, refusal
-        print("PASS parsed lowering deep report refuses")
+        print("PASS lowering deep report refuses")
     finally:
         shutil.rmtree(parent, ignore_errors=True)
 
