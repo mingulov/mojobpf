@@ -699,6 +699,51 @@ def test_every_round_has_the_result_of_bpf(tmp_path, body, expected):
         2, {i: expected(i) for i in range(4)})
 
 
+@pytest.mark.parametrize("body,expected", [
+    ("  %v = udiv i64 %n, %x\n  %y = udiv i64 -1, %i",
+     lambda x: KTIME // x if x else 0),
+    ("  %v = urem i64 %n, %x\n  %y = udiv i64 -1, %i",
+     lambda x: KTIME % x if x else KTIME),
+], ids=["quotient", "remainder"])
+def test_a_divisor_from_the_round_before(tmp_path, body, expected):
+    # LLVM takes "-1 / %i" as nonzero, because %i may not be zero there.
+    rounds = ROUNDS.replace("%BODY", body).replace(
+        "  %i32 =", "  %x = phi i64 [ 1, %start ], [ %y, %round ]\n  %i32 =")
+    xs = [1, 0, M64, M64 // 2]
+    assert results(tmp_path, module(rounds)) == (
+        2, {i: expected(x) for i, x in enumerate(xs)})
+
+
+def test_a_block_that_shifts_before_its_count_is_defined(tmp_path):
+    # LLVM takes "100 % (%i & 3)" as less than 3; BPF gives 100 for 0.
+    rounds = ROUNDS.replace("%round ]", "%use ]").replace(
+        "%BODY", "  br label %inner\nuse:\n  %v = shl i64 1, %x")
+    assert results(tmp_path, module(rounds + """
+inner:
+  %d = and i64 %i, 3
+  %x = urem i64 100, %d
+  br label %use""")) == (2, {0: 1 << (100 & 63), 1: 1, 2: 1, 3: 2})
+
+
+def test_a_block_that_divides_before_its_divisor_is_defined(tmp_path):
+    # In the text only: %outer runs after %inner.
+    assert results(tmp_path, module("""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %zero = and i64 %n, 0
+  br label %inner
+outer:
+  %v = udiv i64 %n, %d""" + STORE + """
+inner:
+  %d = udiv i64 -1, %zero
+  br label %outer""")) == (2, {1: 0})
+
+
+def test_a_false_disjoint_or_is_no_difference(tmp_path):
+    refused(tmp_path, value(
+        "  %n = sub i64 0, %data\n  %v = or disjoint i64 %end, %n"
+    ), "MBPF316", "kernel address")
+
+
 @pytest.mark.parametrize("operation,expected", [
     ("udiv", 0), ("urem", KTIME)])
 def test_a_literal_zero_as_the_divisor(tmp_path, operation, expected):

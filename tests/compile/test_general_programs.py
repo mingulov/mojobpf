@@ -647,9 +647,16 @@ def quotient(a, b):
     ("for i in range(4):\n    _ = out.update(UInt32(i), n % UInt64(i))",
      lambda n: {i: n % i if i else 0 for i in range(4)}),
     ("_ = out.update(0, n / UInt64(0) + 1)", lambda n: {0: 1}),
-], ids=["counter", "reversed", "32-bit", "sum", "remainder", "literal"])
+    ("var d = UInt64(1)\nfor i in range(3):\n    if i == 1:\n"
+     "        _ = out.update(0, n / d)\n    d = UInt64.MAX / UInt64(i)",
+     lambda n: {0: 0}),
+    ("var d = UInt64(1)\nfor i in range(3):\n"
+     "    _ = out.update(UInt32(i), n / d)\n    d = UInt64.MAX / UInt64(i)",
+     lambda n: {0: n, 1: 0, 2: 0}),
+], ids=["counter", "reversed", "32-bit", "sum", "remainder", "literal",
+        "divisor-from-the-round-before", "in-every-round"])
 def test_division_by_zero_is_defined(tmp_path, body, row):
-    # BPF defines x / 0 as 0. Mojo's own % and // return 0 as well.
+    # BPF defines x / 0 as 0, and so it is where Mojo keeps the division.
     path = built(tmp_path, program(
         'comptime out = ArrayMap["out", UInt64, 4]',
         "var n = packet_len(XdpCtx.from_ctx(ctx)) + 600\n" + body
