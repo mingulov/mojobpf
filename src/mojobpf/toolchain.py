@@ -71,12 +71,12 @@ from .execution import (
     admit_execution,
     capture_chain,
     filter_spawn_ambient,
-    first_output_line,
     follow_exec_target as _follow_exec_target,
     is_hex_digest,
     resolve_entry,
     run_admitted,
     sha256_file,
+    version_line,
 )
 from .manifest import ProfileError, lookup_profile
 from .models import is_int
@@ -237,7 +237,7 @@ class ToolInfo:
     """Discovery record for one required tool.
 
     ``status`` is ``"present"``, ``"missing"`` or ``"broken"``. Present
-    tools carry the resolved ``path``, the first ``version`` line and
+    tools carry the resolved ``path``, the ``version`` line and
     the ``sha256`` of the resolved entry. When the entry is a launcher
     script whose ``exec`` chain resolves statically,
     ``exec_path``/``exec_sha256`` record the actually-executed image;
@@ -919,7 +919,7 @@ def _observational_probe(
             completed.returncode,
             name,
         )
-    version = first_output_line(completed.stdout, completed.stderr)
+    version = version_line(completed.stdout, completed.stderr)
     if version is None:
         return None, "tool version probe printed nothing for %s" % name
     return version, None

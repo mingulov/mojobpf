@@ -679,6 +679,32 @@ def first_output_line(stdout: str, stderr: str) -> str | None:
     return None
 
 
+# LLVM tools may print this line first and their version only below it.
+_LLVM_HEADLINE = "LLVM (http"
+_LLVM_VERSION = "LLVM version "
+
+
+def version_line(stdout: str, stderr: str) -> str | None:
+    """Return the output line that has the version of a tool."""
+    first = first_output_line(stdout, stderr)
+    if first is not None and first.startswith(_LLVM_HEADLINE):
+        for line in (stdout if stdout.strip() else stderr).splitlines():
+            if line.strip().startswith(_LLVM_VERSION):
+                return line.strip()
+    return first
+
+
+def version_matches(pin: str, version: str) -> bool:
+    """Whether a reported version is the pinned one.
+
+    Up to 1.0.3 a lock recorded the headline of LLVM tools in place of
+    their version. Such a lock still holds: the hash pins the tool.
+    """
+    return version == pin or (
+        pin.startswith(_LLVM_HEADLINE) and version.startswith(_LLVM_VERSION)
+    )
+
+
 _EXEC_CHAIN_LIMIT = 8
 _EXEC_SCRIPT_LIMIT = 65536
 
@@ -3465,7 +3491,9 @@ def admit_execution(
         version = _run_version_probe(
             request, provisional, probe_timeout
         )
-        if pins.version is not None and version != pins.version:
+        if pins.version is not None and not version_matches(
+            pins.version, version
+        ):
             raise AdmissionError(
                 REASON_VERSION_MISMATCH,
                 "%r version %r does not match the pin %r"
@@ -3574,7 +3602,7 @@ def _run_version_probe(
                 or "it printed nothing",
             ),
         )
-    version = first_output_line(out.stdout, out.stderr)
+    version = version_line(out.stdout, out.stderr)
     if version is None:
         raise AdmissionError(
             REASON_PROBE_FAILED,
