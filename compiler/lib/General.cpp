@@ -1247,10 +1247,16 @@ private:
       if (!F.use_empty()) return internal("'" + F.getName() + "' still has uses");
       F.eraseFromParent();
     }
+    // Unrolling deletes map calls, by which clearStack knows the copies. So
+    // finish that for both functions first.
+    SmallPtrSet<Function *, 2> WithCopies;
     for (Function *F : functions()) {
       freezeResults(*F);
+      if (clearStack(*F, Locals[F])) WithCopies.insert(F);
+    }
+    for (Function *F : functions()) {
       // Zeros in a loop would count towards the size up to which it is unrolled.
-      if (clearStack(*F, Locals[F])) removeDeadStores(*F);
+      if (WithCopies.contains(F)) removeDeadStores(*F);
       unrollLoops(*F);
       if (!Locals[F].empty()) removeDeadStores(*F);
       zeroUndefined(*F);
