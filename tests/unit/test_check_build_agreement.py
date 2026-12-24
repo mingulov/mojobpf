@@ -694,7 +694,7 @@ def test_doctor_strict_fails_when_the_lowerer_does_not_run(monkeypatch):
     monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
     write_executable(
         os.path.join(bindir, LOWERER),
-        "#!/bin/sh\necho 'libLLVM.so: cannot open' >&2\nexit 127\n",
+        "#!/bin/sh\nexit 127\n",
     )
     code, out, err = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
