@@ -177,10 +177,11 @@ def test_accelerator_flag_decides(machine, capsys, monkeypatch):
         assert _verify(machine, capsys, "--accelerator", "tcg")[0] == 0
     assert "--disable-kvm" in boots[0][0]
     monkeypatch.setattr(verify, "kvm_usable", lambda: False)
+    monkeypatch.setattr(verify, "KVM_DEVICE", "/dev/null")
     with _guest() as boots:
         code, _out, err = _verify(machine, capsys, "--accelerator", "kvm")
     assert (code, boots) == (cli.EXIT_USAGE, [])
-    assert "/dev/kvm" in err and "kvm group" in err
+    assert "cannot open /dev/null" in err and "kvm group" in err
 
 
 def test_kvm_must_open_for_reading_and_writing(tmp_path, monkeypatch):
@@ -242,7 +243,7 @@ def test_lock_enforces_its_pins_and_says_so(capsys):
         out = capsys.readouterr().out
     assert code == 0, out
     assert "lane: v9.99-tcg (release v9.99/tcg" in out
-    assert "(tcg), kernel 6.12.0-061200-generic; pins enforced from the kernels lock\n" in out
+    assert "(tcg), kernel 6.12.0-061200-generic; tools match the pins of the kernels lock, booted kernel not compared\n" in out
 
 
 @pytest.mark.parametrize("tool, package", [
@@ -333,3 +334,128 @@ def test_guest_script_picks_a_bpftool_that_works(tmp_path):
         env=env, capture_output=True, text=True, timeout=60,
     )
     assert done.stdout.splitlines()[-1] == "1 works", done
+
+
+# A bpftool that never touches the kernel; %s is what "prog load" does.
+FAKE_BPFTOOL = """#!/bin/sh
+case "$1 $2" in
+"version ") echo "bpftool v9.9.9" ;;
+"feature probe") echo "eBPF program_type xdp is available" ;;
+"prog load") %s ;;
+esac
+"""
+GUEST_COMMANDS = (
+    "awk", "cat", "cut", "grep", "head", "id", "ls", "mktemp", "rm",
+    "seq", "sha256sum", "sleep", "uname",
+)
+
+
+def _run_guest_script(tmp_path, load, change=lambda script: script):
+    """Verify with the staged guest script run here, all tools fake.
+
+    The script sees only the fake bpftool, and its pin is a file in
+    ``tmp_path``. It loads nothing and needs no privilege.
+    """
+    tools = tmp_path / "guest-bin"
+    tools.mkdir()
+    for name in GUEST_COMMANDS:
+        (tools / name).symlink_to(base.shutil.which(name))
+    (tools / "bpftool").write_text(FAKE_BPFTOOL % load)
+    (tools / "bpftool").chmod(0o755)
+    pin = tmp_path / "pin"
+    real = subprocess.Popen
+
+    class Guest(base._FakeGuestProc):
+        def communicate(self, timeout=None):
+            stage = self._argv[self._argv.index("--rodir") + 1]
+            with open(os.path.join(stage, "guest_verify.sh")) as handle:
+                script = handle.read()
+            assert script.count(verify.DEFAULT_PIN_PATH) == 1
+            script = script.replace(verify.DEFAULT_PIN_PATH, str(pin))
+            done = subprocess.run(
+                ["/bin/bash", "-c", change(script), "guest", stage],
+                env={"PATH": str(tools)}, capture_output=True, text=True,
+                timeout=100,
+            )
+            self.returncode = done.returncode
+            return done.stdout, done.stderr
+
+    def popen(argv, *args, **kwargs):
+        if len(argv) > 2 and argv[1] == "--run":
+            return Guest(argv, **kwargs)
+        return real(argv, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(subprocess, "Popen", popen)
+        return verify.run_verification(verify.VerifyRequest(
+            object_path=str(tmp_path / "probe.bpf.o"), require_btf="no",
+        ))
+
+
+@pytest.mark.parametrize("says", ["", "echo loaded", "echo pin_created=1"])
+def test_load_that_creates_no_pin_is_not_a_pass(machine, says):
+    result = _run_guest_script(machine, says or ":")
+    assert result["status"] == "fail", result
+    assert (result["stage"], result["classification"]) == (
+        "load", "environment"
+    )
+    assert "bpftool reported success, but nothing was loaded" in (
+        result["note"]
+    )
+    assert result["unload"]["attempted"] is False
+
+
+@pytest.mark.parametrize("says", ["", "; echo one line"])
+def test_load_that_creates_the_pin_passes(machine, says):
+    result = _run_guest_script(machine, ': > "$4"' + says)
+    assert result["status"] == "pass", result
+    assert result["load"]["log_excerpt"] == says[7:]
+    assert not (machine / "pin").exists()
+
+
+def test_missing_load_section_still_fails(machine):
+    result = _run_guest_script(
+        machine, ': > "$4"',
+        lambda script: script.replace('echo "=== END load-log ==="', ":"),
+    )
+    assert result["status"] == "fail", result
+    assert "lacks the load section" in result["note"]
+
+
+def test_vng_that_dies_shows_its_last_lines(machine, capsys):
+    (machine / "bin/vng").write_text(
+        "#!/bin/sh\necho Traceback >&2\n"
+        "echo \"ModuleNotFoundError: No module named 'virtme'\" >&2\nexit 1\n"
+    )
+    code, _out, err = _verify(machine, capsys)
+    assert code == cli.EXIT_USAGE
+    assert "exited 1 for 'vng': Traceback | ModuleNotFoundError: No" in err
+
+
+def test_absent_kvm_device_does_not_advise_the_group(
+    machine, capsys, monkeypatch
+):
+    monkeypatch.setattr(verify, "kvm_usable", lambda: False)
+    monkeypatch.setattr(verify, "KVM_DEVICE", str(machine / "no-kvm"))
+    code, _out, err = _verify(machine, capsys, "--accelerator", "kvm")
+    assert code == cli.EXIT_USAGE
+    assert "this machine has no" in err and "emulation" in err
+    assert "kvm group" not in err
+
+
+def test_launcher_that_cannot_be_followed_says_what_is_needed(
+    machine, capsys
+):
+    (machine / "bin/vng").write_text("#!/usr/bin/env python3\n")
+    code, _out, err = _verify(machine, capsys)
+    assert code == cli.EXIT_USAGE
+    assert "must name its interpreter directly" in err and "--vng" in err
+
+
+def test_vng_given_by_name_and_empty_release(machine, capsys):
+    code, _out, err = _verify(machine, capsys, "--vng", "vng")
+    assert code == cli.EXIT_USAGE
+    assert "leave --vng out to use the one on PATH" in err
+    code, _out, err = _verify(machine, capsys, "--release", "")
+    assert code == cli.EXIT_USAGE
+    assert "the release is empty" in err

@@ -101,6 +101,7 @@ from .execution import (
     ExecutionRequest,
     FORM_CONSOLE_SCRIPT,
     FORM_EXEC_LAUNCHER,
+    FORM_UNKNOWN,
     PYTHON_ENV_SET,
     REASON_NOT_FOUND,
     SPAWN_ENV_UNSET,
@@ -112,6 +113,7 @@ from .execution import (
     capture_chain,
     child_pins_group,
     farm_path_prefix,
+    last_output_lines,
     popen_admitted,
     qemu_pins,
     resolve_entry,
@@ -238,13 +240,8 @@ _PREFLIGHT_ADVICE = {
 
 def _not_started_note(output: str, exit_code: int | None) -> str:
     """Explain a guest that printed nothing, in the runner's words."""
-    lines = [
-        "".join(char for char in line if char.isprintable()).strip()
-        for line in output.splitlines()
-    ]
-    said = " | ".join([line for line in lines if line][-5:])[-800:]
     return "the guest did not start (vng exit %s): %s" % (
-        exit_code, said or "vng printed nothing"
+        exit_code, last_output_lines(output) or "vng printed nothing"
     )
 
 
@@ -476,11 +473,14 @@ sha256sum {object_name} {script_name}
 $LOAD_RUN prog load "$OBJ" "$PIN" >"$WORK/load.out" 2>&1
 LOAD_EXIT=$?
 echo "load_exit=$LOAD_EXIT"
+# Before the log, so that nothing the log says can stand in for it.
+if [ -e "$PIN" ]; then PIN_CREATED=1; else PIN_CREATED=0; fi
+echo "pin_created=$PIN_CREATED"
 echo "=== BEGIN load-log ==="
 cat "$WORK/load.out"
 echo "=== END load-log ==="
 sha256sum {object_name} {script_name}
-if [ "$LOAD_EXIT" -ne 0 ]; then
+if [ "$LOAD_EXIT" -ne 0 ] || [ "$PIN_CREATED" != "1" ]; then
   echo "=== end verify_kernel ==="
   exit {guest_load_failed}
 fi
@@ -637,6 +637,8 @@ class VerifyRequest:
             else os.environ.get(RELEASE_ENV_VAR)
             or (DEFAULT_RELEASE if pinned else None)
         )
+        if effective_release == "":
+            raise VerifyError("the release is empty: name one or leave it out")
         if accelerator is None and pinned:
             accelerator = "tcg"
         for label, value in (
@@ -668,13 +670,14 @@ class VerifyRequest:
 
 def _parse_marked_block(output: str, tag: str) -> str | None:
     match = re.search(
-        r"=== BEGIN %s ===\n(.*?)\n=== END %s ===" % (
+        # A block may be empty: a load can succeed without a word.
+        r"=== BEGIN %s ===(?:\n(.*?))??\n=== END %s ===" % (
             re.escape(tag), re.escape(tag),
         ),
         output,
         re.DOTALL,
     )
-    return match.group(1) if match else None
+    return (match.group(1) or "") if match else None
 
 
 def _parse_line_value(output: str, key: str) -> str | None:
@@ -721,6 +724,12 @@ def own_lane(release: str | None, accelerator: str | None) -> dict:
         accelerator = "kvm" if kvm_usable() else "tcg"
     elif accelerator == "kvm" and not kvm_usable():
         # vng would fall back to emulation without a word.
+        if not os.path.exists(KVM_DEVICE):
+            raise VerifyError(
+                "this machine has no %s: hardware virtualization is off "
+                "or unavailable here. Leave out --accelerator to use "
+                "emulation" % KVM_DEVICE
+            )
         raise VerifyError(
             "this user cannot open %s. Join the kvm group (sudo usermod "
             "-aG kvm $USER, then log in again), or leave out --accelerator "
@@ -896,20 +905,24 @@ def _observed_pins(
     admission runs no unbound launcher. Nothing else is pinned.
     """
     try:
-        chain = capture_chain(
-            resolve_entry(
-                ExecutionRequest(
-                    name=name, argv0=argv0, search_paths=search_paths
-                )
+        entry = resolve_entry(
+            ExecutionRequest(
+                name=name, argv0=argv0, search_paths=search_paths
             )
         )
+        chain = capture_chain(entry)
     except AdmissionError as exc:
         if exc.reason != REASON_NOT_FOUND:
             raise VerifyError("cannot use %s: %s" % (name, exc))
-        if argv0 != name:
-            raise VerifyError("--vng names no program: %s" % argv0)
         raise VerifyError(
             "%s is not on PATH. Install it: %s" % (name, _INSTALL[name])
+        )
+    if chain.form == FORM_UNKNOWN:
+        raise VerifyError(
+            "cannot use %s at %s: %s. Its first line must name its "
+            "interpreter directly, such as #!/usr/bin/python3. For "
+            "another vng, pass its path with --vng"
+            % (name, entry, chain.note)
         )
     if chain.form != FORM_EXEC_LAUNCHER:
         return ExecutionPins()
@@ -952,6 +965,11 @@ def _probe_vng(
         vng_pins = _runner_pins(runner)
     else:
         trust_root = LOCAL_RUN_TRUST_ROOT
+        if vng_path is not None and not os.path.isfile(vng_path):
+            raise VerifyError(
+                "--vng names no program: %s. Give its path, or leave "
+                "--vng out to use the one on PATH" % vng_path
+            )
         vng_pins = _observed_pins("vng", vng_path or "vng")
     try:
         static_admitted = admit_execution(
@@ -2879,6 +2897,21 @@ def verify_bytes(
                 )
                 return result
 
+            if _parse_line_value(output, "pin_created") != "1":
+                result["status"] = "fail"
+                result["stage"] = "load"
+                result["classification"] = "environment"
+                result["note"] = (
+                    "bpftool reported success, but nothing was loaded: "
+                    "the pin %s does not exist after the load. Check the "
+                    "bpftool on the guest's PATH" % pin_path
+                )
+                _discard_owned(
+                    result, stage, runner["farm"], keep_evidence,
+                    stage_pin=stage_pin,
+                )
+                return result
+
             result["unload"]["attempted"] = True
             unload_ok = _parse_line_value(output, "unload_ok")
             pin_absent = unload_ok == "1"
@@ -3177,7 +3210,8 @@ def format_summary(result: dict) -> str:
             runner.get("qemu", {}).get("version"),
             lane.get("accelerator"),
             guest.get("kernel") or "%s (not started)" % lane.get("release"),
-            "pins enforced from the kernels lock"
+            "tools match the pins of the kernels lock, booted kernel "
+            "not compared"
             if pinned
             else "your own tools, pins not enforced",
         )

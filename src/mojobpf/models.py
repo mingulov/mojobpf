@@ -126,7 +126,8 @@ class BuildProvenance:
     ``lowerer_*`` and ``opt_*`` name the two tools the packaged
     adapter runs, with the hash of the binary; no lockfile pins
     them. They are empty for an extension adapter, whose tools the
-    driver does not know, and for a tool that was not found.
+    driver does not know, and for a tool that was not found. A tool
+    that can be run but not read has no hash.
     """
 
     manifest_path: str

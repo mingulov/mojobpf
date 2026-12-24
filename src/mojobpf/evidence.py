@@ -579,14 +579,19 @@ def _compiler_identities(
                 "llc %s %s"
                 % (provenance.llc_version, provenance.llc_sha256),
             ) + tuple(
-                "%s %s %s" % (name, version, digest)
-                for name, version, digest in (
-                    (LOWERER_NAME, provenance.lowerer_version,
-                     provenance.lowerer_sha256),
-                    (OPT_NAME, provenance.opt_version,
-                     provenance.opt_sha256),
+                "%s %s %s" % (
+                    name,
+                    version or "unknown-version",
+                    digest or "unknown-sha256",
                 )
-                if digest
+                for name, path, version, digest in (
+                    (LOWERER_NAME, provenance.lowerer_path,
+                     provenance.lowerer_version,
+                     provenance.lowerer_sha256),
+                    (OPT_NAME, provenance.opt_path,
+                     provenance.opt_version, provenance.opt_sha256),
+                )
+                if path
             )
     else:
         found = getattr(toolchain, "tools", ())

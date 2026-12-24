@@ -34,6 +34,8 @@ import subprocess
 import sys
 import tempfile
 
+import pytest
+
 sys.path.insert(
     0,
     os.path.join(
@@ -1291,6 +1293,25 @@ def test_build_records_the_lowering_tools():
         % (recorded.lowerer_version, recorded.lowerer_sha256),
         "opt %s %s" % (recorded.opt_version, recorded.opt_sha256),
     ]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_unreadable_lowering_tool_is_named_in_the_evidence(monkeypatch):
+    check_tools()
+    manifest_path, out_dir = write_project(
+        CLASSIFIER_SOURCE, "xdp_entry", "mode_obj", False
+    )
+    lowerer = os.path.join(os.path.dirname(manifest_path), "lowerer")
+    shutil.copyfile(_tools_of_the_lowering()[0], lowerer)
+    os.chmod(lowerer, 0o111)
+    monkeypatch.setenv("MOJOBPF_LOWER", lowerer)
+    result = build(manifest_path, out_dir)
+    assert result.success, result.diagnostics
+    with open(os.path.join(out_dir, "mode_obj.evidence.json")) as handle:
+        compiler = json.load(handle)["inputs"]["compiler"]
+    assert compiler[2] == (
+        "mojobpf-lower %s unknown-sha256" % result.provenance.lowerer_version
+    )
 
 
 def test_lowering_tool_replaced_during_a_build_is_refused(monkeypatch):
