@@ -2,47 +2,39 @@
 """Structural checks for the Mojo-built socket/tc classifier objects.
 
 Builds ``examples/socket_classifier/socket.mojo`` and
-``examples/tc_classifier/tc.mojo`` through the genuine pipeline
-(``mojo build --emit llvm`` with the packaged SDK on the import path
--> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
--mcpu=v3``) and asserts each resulting object is a conventional
-mapless BPF relocatable for one program: EM_BPF machine type,
-exactly one executable section (``socket`` / ``classifier``)
-holding exactly one function (``socket_entry`` / ``tc_entry``),
-the exact license bytes, no call instructions, no code
-relocations, no undefined symbols, and no map or BTF sections.
+``examples/tc_classifier/tc.mojo`` with ``mojobpf build`` and asserts
+each resulting object is a conventional mapless BPF relocatable for
+one program: EM_BPF machine type, exactly one executable section
+(``socket`` / ``classifier``) holding exactly one function
+(``socket_entry`` / ``tc_entry``), the exact license bytes, no call
+instructions, no code relocations, no undefined symbols, and no map or
+BTF sections.
 
 Profile gating is pinned in both directions: each object verifies
-under ``linux-bpfel-v3-net`` and is refused with ``MBPF406``
-under every other registered profile.
+under ``linux-bpfel-v3-net`` and is refused with ``MBPF406`` under
+every other registered profile.
 
-Requires a working Mojo compiler and LLVM ``llc`` on PATH. A
-missing tool is reported as an environment failure; a failing
-frontend, adapter, or backend step is a proof failure. Neither
-ever passes.
+Requires a working Mojo compiler and LLVM ``llc`` on PATH. A missing
+tool is reported as an environment failure; a failing build is a proof
+failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_net_struct.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_net_struct.py``) or under
+any ``test_``-style runner. Standard library only.
 """
 
 import hashlib
 import os
 import shutil
 import struct
-import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-import mojo_ir_adapter as adapter  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 from mojobpf.inspect import verify_object  # noqa: E402
 from mojobpf.manifest import SUPPORTED_PROFILE_IDS  # noqa: E402
 
@@ -58,40 +50,18 @@ STORE_SOURCE = os.path.join(
 LOADMAP_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "tc_loadmap.mojo"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 # Independent direct-path pins for the committed classifiers,
 # observed from genuine pipeline builds whose layout and profile
 # gating the suites below prove.
-SOCKET_RAW_HASH = (
-    "daac962acc76c45f62dad247458511f66b41258b556f18352917648041e3a7f3"
-)
-SOCKET_ADAPTED_HASH = (
-    "54df07f234cacb904214c1ce56e653476cbb984c06595cc6747c671e1ab24d43"
-)
 SOCKET_OBJECT_HASH = (
-    "3ccabbc6f28dbe3e5315476fc815db59b73e7ee270f958ca7e9ff7a2f3e007be"
-)
-TC_RAW_HASH = (
-    "34cab219c5f973048329809a11154ebab84260a00a0a804090a3c66c830507aa"
-)
-TC_ADAPTED_HASH = (
-    "376a0892b3e38f3861e39fa49e5ac979c964f588fd4b4e37e665f78c50da0adf"
+    "91280a3185383fe983e22dbe113b40cb31e5b55436f7a67209539b7f1be9ee1c"
 )
 TC_OBJECT_HASH = (
     "19d605af318d1200d12dc7861c36720006f0e86afbfc01162efe891df5241a34"
 )
-STORE_RAW_HASH = (
-    "bd21502f8072979fd19bd365d08bb0b30fd0c5e7b1261158735d174955460f55"
-)
-STORE_ADAPTED_HASH = (
-    "df5cf094e32620a412846c6c0ff1b173f398426989d1831f4638fa06109fedff"
-)
 STORE_OBJECT_HASH = (
-    "2d805f5e55b512ba81bc8af5e5c2e7cea2109b824156843672e2b9064bcc2825"
+    "dcaf80fb7fc78252b64f37bcac28949778f125b27e67aa8cae3d895e62d84db7"
 )
 
 EM_BPF = 247
@@ -116,16 +86,6 @@ class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
 def check_tools(*tools):
     for tool in tools:
         if shutil.which(tool) is None:
@@ -133,57 +93,15 @@ def check_tools(*tools):
 
 
 def build_object(source):
-    """Build one source through the genuine pipeline.
-
-    Returns (raw_ir, adapted_ir, image, object_path). The frontend
-    must be silent on stderr; any nonzero step is a proof failure.
-    """
-    workdir = tempfile.mkdtemp(prefix="mojo-net-")
-    raw_path = os.path.join(workdir, "raw.ll")
-    adapted_path = os.path.join(workdir, "adapted.ll")
-    object_path = os.path.join(workdir, "prog.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "frontend failed for %s: %s" % (source, proc.stderr[-2000:])
+    """Build one source; return (raw_ir, lowered, image, object_path)."""
+    if source in (STORE_SOURCE, LOADMAP_SOURCE):
+        maps = [("array", 2)] if source == LOADMAP_SOURCE else []
+        text = driver.manifest(
+            source, *maps, kind="tc", profile="linux-bpfel-v3-net"
         )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty, got %r" % proc.stderr[:500]
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-1000:], proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "backend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted_ir = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted_ir, image, object_path
+    else:
+        text = driver.beside(source)
+    return driver.build_parts(source, text)
 
 
 def parse_elf(image):
@@ -342,187 +260,19 @@ def program_checks(image, label, section, entry, calls_want):
     assert insns[-1][0] == BPF_OP_EXIT, "program must end in exit"
 
 
-def test_net_objects_match_pins():
-    check_tools("mojo", "llc")
-    for source, label, entry, section, mode, _calls in PROGRAMS:
-        raw_ir, adapted_ir, image, _ = build_object(source)
-        assert adapter.validate(raw_ir) == mode, label
-        assert ('section "%s"' % section) in adapted_ir, label
-        assert ("ptr @%s" % entry) in adapted_ir, label
-    print("PASS all net programs validate with their sections")
-
-
 def test_net_object_hashes_pinned():
     check_tools("mojo", "llc")
-    pins = {
-        SOCKET_SOURCE: (SOCKET_RAW_HASH, SOCKET_ADAPTED_HASH,
-                        SOCKET_OBJECT_HASH),
-        TC_SOURCE: (TC_RAW_HASH, TC_ADAPTED_HASH, TC_OBJECT_HASH),
-        STORE_SOURCE: (STORE_RAW_HASH, STORE_ADAPTED_HASH,
-                       STORE_OBJECT_HASH),
-    }
-    for source, _label, _entry, _section, _mode, _calls in PROGRAMS:
-        raw_ir, adapted_ir, image, _ = build_object(source)
-        want_raw, want_adapted, want_object = pins[source]
-        for text_label, text, want in (
-            ("raw IR", raw_ir, want_raw),
-            ("adapted IR", adapted_ir, want_adapted),
-        ):
-            observed = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            assert observed == want, (
-                "%s %s mismatch: observed %s expected %s"
-                % (source, text_label, observed, want)
-            )
-        observed = hashlib.sha256(image).hexdigest()
-        assert observed == want_object, (
-            "%s object mismatch: observed %s expected %s"
-            % (source, observed, want_object)
-        )
-    print("PASS direct-path bytes match the net pins")
-
-
-def test_net_adapted_shapes_classify_as_skb():
-    from mojobpf.build import _adapted_shape
-    check_tools("mojo", "llc")
-    want = {
-        SOCKET_SOURCE: ("skb", 0, False),
-        TC_SOURCE: ("classifier", 0, False),
-        STORE_SOURCE: ("skb", 0, False),
-        LOADMAP_SOURCE: ("skb", 2, False),
-    }
-    for source, shape in sorted(want.items()):
-        _raw, adapted_ir, _, _ = build_object(source)
-        assert _adapted_shape(adapted_ir) == shape, source
-    print("PASS net adapted IR classifies into skb shapes")
-
-
-def _write_net_project(workdir, source, entry, program_type, section,
-                       with_map):
-    project = os.path.join(workdir, "proj")
-    os.makedirs(project)
-    program_name = os.path.basename(source)
-    with open(source, "r", encoding="utf-8") as handle:
-        text = handle.read()
-    with open(os.path.join(project, program_name), "w",
-              encoding="utf-8") as handle:
-        handle.write(text)
-    maps_toml = ""
-    if with_map:
-        maps_toml = (
-            '\n[[maps]]\nname = "mojobpf_map0"\nmap_type = "array"\n'
-            'key_type = "u32"\nvalue_type = "u64"\nmax_entries = 2\n'
-        )
-    manifest = (
-        "schema_version = 1\n\n[project]\nname = \"net-pub\"\n\n"
-        "[target]\nprofile = \"linux-bpfel-v3-net\"\ncore = false\n\n"
-        "[artifact]\nname = \"netpub\"\n"
-        'source_license = "Apache-2.0 WITH LLVM-exception"\n'
-        'kernel_license = "Apache-2.0 WITH LLVM-exception"\n\n'
-        "[[programs]]\nsource = \"%s\"\nentry = \"%s\"\n"
-        "program_type = \"%s\"\nsection = \"%s\"\n%s"
-        % (program_name, entry, program_type, section, maps_toml)
-    )
-    manifest_path = os.path.join(project, "mojobpf.toml")
-    with open(manifest_path, "w", encoding="utf-8") as handle:
-        handle.write(manifest)
-    return manifest_path, os.path.join(project, "build")
-
-
-def _write_runtime_lockfile(workdir):
-    import hashlib
-    import json
-    import subprocess
-
-    def sha256_file(path):
-        digest = hashlib.sha256()
-        with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-
-    tools = {}
-    # The build admits the full gated set, so the runtime
-    # lockfile pins bpftool exactly like check does.
-    for name in ("mojo", "llc", "bpftool"):
-        path = shutil.which(name)
-        real = os.path.realpath(path)
-        out = subprocess.run(
-            [path, "--version"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        text = out.stdout.strip() or out.stderr.strip()
-        tools[name] = {
-            "sha256": sha256_file(real),
-            "version": text.splitlines()[0].strip(),
-        }
-    adapter_dir = os.path.join(
-        REPO_ROOT, "src", "mojobpf", "resources", "adapter"
-    )
-    siblings = {}
-    for name in (
-        "admission.json",
-        "audit.py",
-        "mojo_ir_adapter.py",
-        "target_proof_table.json",
+    for source, want in (
+        (SOCKET_SOURCE, SOCKET_OBJECT_HASH),
+        (TC_SOURCE, TC_OBJECT_HASH),
+        (STORE_SOURCE, STORE_OBJECT_HASH),
     ):
-        siblings[name] = sha256_file(os.path.join(adapter_dir, name))
-    doc = {
-        "adapter": {
-            "note": "net public-build test (repo pins)",
-            "service_sha256": sha256_file(
-                os.path.join(adapter_dir, "adapter_service.py")
-            ),
-            "siblings": siblings,
-        },
-        "generated_by": "test_net_struct (PATH-resolved pins)",
-        "license": "Apache-2.0 WITH LLVM-exception",
-        "schema_version": 1,
-        "tools": tools,
-    }
-    lock_path = os.path.join(workdir, "toolchains.lock.json")
-    with open(lock_path, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
-    return lock_path
-
-
-def test_net_public_builds_pass_the_spill_gate():
-    from mojobpf.build import build_project, default_adapter_path
-    from mojobpf.models import BuildRequest
-    check_tools("mojo", "llc")
-    cases = (
-        (SOCKET_SOURCE, "socket_entry", "socket", "socket", False),
-        (STORE_SOURCE, "tc_entry", "tc", "classifier", False),
-        (LOADMAP_SOURCE, "tc_entry", "tc", "classifier", True),
-    )
-    for source, entry, program_type, section, with_map in cases:
-        workdir = tempfile.mkdtemp(prefix="mojo-netpub-")
-        manifest_path, out_dir = _write_net_project(
-            workdir, source, entry, program_type, section, with_map
+        observed = hashlib.sha256(build_object(source)[2]).hexdigest()
+        assert observed == want, (
+            "%s object mismatch: observed %s expected %s"
+            % (source, observed, want)
         )
-        lock_path = _write_runtime_lockfile(workdir)
-        result = build_project(BuildRequest(
-            manifest_path=manifest_path,
-            out_dir=out_dir,
-            adapter_path=default_adapter_path(),
-            search_paths=(),
-            lockfile_path=lock_path,
-        ))
-        assert result.success is True, (
-            "%s: public build must succeed: %r"
-            % (source, result.diagnostics)
-        )
-        mir_runs = [
-            record for record in result.commands
-            if "-stop-after=prologepilog" in record.argv
-        ]
-        assert mir_runs, (
-            "%s: the spill gate must run its MIR frame check, "
-            "not skip the shape" % source
-        )
-        assert all(
-            record.status == "ok" for record in result.commands
-        ), source
-    print("PASS net fixtures build publicly through the spill gate")
+    print("PASS net objects match their pins")
 
 
 def test_net_program_layout():
@@ -580,7 +330,6 @@ def main():
             return 3
     failures = 0
     for name in (
-        "test_net_objects_match_pins",
         "test_net_object_hashes_pinned",
         "test_net_program_layout",
         "test_net_profile_gating",

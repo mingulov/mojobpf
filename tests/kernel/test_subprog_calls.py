@@ -3,15 +3,12 @@
 
 Builds the decision program (``examples/subprog_call/decision.mojo``,
 callee defined first), the entry-first twin
-(``tests/compile/subprog_entry_first.mojo``), and the call-free
-inverted mutant (``examples/subprog_call/decision_mutated.mojo``)
-through the genuine pipeline (``mojo build --emit llvm`` with the
-packaged SDK on the import path -> ``mojo_ir_adapter.py``
--> ``llc -mtriple=bpfel -mcpu=v3``), stages the objects with the
-frozen ``bpf_test_run`` harness plus the three packet fixtures,
-and executes ten load/test-run/unload cases plus a verifier-log
-capture, one kernel-negative load, and a residue sweep in one
-disposable vng guest.
+(``tests/compile/subprog_entry_first.mojo``), and the call-free inverted
+mutant (``examples/subprog_call/decision_mutated.mojo``) with
+``mojobpf build``, stages the objects with the frozen ``bpf_test_run``
+harness plus the three packet fixtures, and executes ten
+load/test-run/unload cases plus a verifier-log capture, one
+kernel-negative load, and a residue sweep in one disposable vng guest.
 
 The suite proves, per lane it runs on:
 
@@ -33,9 +30,8 @@ The suite proves, per lane it runs on:
   the relocated ``call pc+1`` against the ``decide`` subprogram,
   and the caller/callee frames; the translated dump carries
   both functions;
-* the kernel negative: a post-adapter mutant of the decision
-  object with a null-pointer load hand-injected into the callee
-  (test provenance, never adapter-emitted) clears host-side
+* the kernel negative: the lowered decision program with a
+  null-pointer load put into the callee clears host-side
   inspection, and the kernel verifier rejects it at load with a
   program-load log naming the invalid-access class after
   descending into the callee (libbpf relays the kernel log, so
@@ -46,7 +42,7 @@ The suite proves, per lane it runs on:
   carries none of our names;
 * provenance: the guest kernel matches the requested release,
   staged hashes re-verify in-guest, and the staged object bytes
-  equal the ELF-suite pins (both build paths agree);
+  equal the pins below;
 * the license gate agrees with the kernel: the call objects
   inspect clean under ``linux-bpfel-v3-subprog`` and are refused
   under the base profile, the empty helper set preflights, the
@@ -83,10 +79,10 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 from mojobpf.inspect import preflight_helper_licenses  # noqa: E402
 
@@ -100,16 +96,10 @@ MUTATED_SOURCE = os.path.join(EXAMPLE_DIR, "decision_mutated.mojo")
 ENTRY_FIRST_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "subprog_entry_first.mojo"
 )
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 FIXTURES = ("pkt_drop.bin", "pkt_pass.bin", "pkt_short.bin")
 
-# Object pins: the decision and entry-first objects must equal the
-# ELF-suite pins byte-for-byte (both build paths agree); the
-# mutant object is pinned here (no ELF-suite entry exists).
+# The guest must test exactly these bytes.
 DECISION_OBJECT_HASH = (
     "6bc42a7e1cbd90befb7f01a2a4a2a4d0442561792f46248cce9afb3e404b8b56"
 )
@@ -123,27 +113,12 @@ ADV_NULL_LOAD_OBJECT_HASH = (
     "71bfe3282891cc79d00aac2d3749c65c6b139c8fd3bc395fb29fbccfadca6479"
 )
 
-# Kernel-negative provenance: (tag, [(old, new, expected_count)]).
-# The null-load mutant is a post-adapter textual mutation of the
-# pinned-good adapted IR: the F1 bypass shape (a constant-operand
-# load in the callee) hand-injected after the adapter ran. The
-# adapter never emits it -- post-fix the audit refuses the
-# pre-adapter shape (pinned by the subprog_callee_load_null.ll
-# corpus fixture), so this IR is unreachable from the genuine
-# path. Counts are asserted so silent IR drift fails loudly.
-ADV_MUTANT = (
-    "callee-null-load",
-    [
-        (
-            "  %4 = select i1 %3, i64 1, i64 2\n"
-            "  ret i64 %4\n",
-            "  %4 = select i1 %3, i64 1, i64 2\n"
-            "  %5 = load i64, ptr null\n"
-            "  %6 = add i64 %4, %5\n"
-            "  ret i64 %6\n",
-            1,
-        ),
-    ],
+# The kernel negative: the lowered decision program with a load from a
+# constant address put into its called function. No Mojo source gives it.
+ADV_CHANGE = (
+    "  %5 = freeze i64 %4\n  ret i64 %5\n",
+    "  %5 = freeze i64 %4\n  %6 = load i64, ptr null\n"
+    "  %7 = add i64 %5, %6\n  ret i64 %7\n",
 )
 
 # High-level kernel rejection class for the null-load mutant (never
@@ -196,16 +171,6 @@ def check_release():
     return release
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
 def sha256_file(path):
     digest = hashlib.sha256()
     with guest_proc.open_consumed(path, "rb") as handle:
@@ -214,126 +179,18 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-@guest_proc.consumes_source
 def build_object(source, workdir, name):
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
+    return driver.build(
+        source, workdir, name,
+        driver.manifest(source, profile=SUBPROG_PROFILE)
+        if source == ENTRY_FIRST_SOURCE else driver.beside(source),
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty for %s, got %r"
-            % (source, proc.stderr[:500])
-        )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path,
-         "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
 
 
-@guest_proc.consumes_source
-def build_mutant_object(source, workdir, name):
-    """Build the kernel-negative object from hand-mutated IR.
-
-    Runs the genuine frontend and adapter, then applies the
-    ADV_MUTANT textual replacement to a copy of the adapted IR
-    (counts asserted) and compiles the mutant with llc. The
-    mutant IR never passes through the adapter: it is test
-    provenance, not a tool output.
-    """
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    mutant_path = os.path.join(workdir, name + ".mutant.bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
+def build_edited_object(source, workdir, name):
+    return driver.build_edited(
+        source, workdir, name, driver.beside(source), [ADV_CHANGE]
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty for %s, got %r"
-            % (source, proc.stderr[:500])
-        )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path,
-         "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    with guest_proc.open_consumed(adapted_path, encoding="utf-8") as handle:
-        adapted = handle.read()
-    tag, replacements = ADV_MUTANT
-    for old, new, expected in replacements:
-        found = adapted.count(old)
-        assert found == expected, (
-            "mutant %s: anchor found %d times, expected %d "
-            "(adapted IR drifted)" % (tag, found, expected)
-        )
-        adapted = adapted.replace(old, new)
-    assert "load i64, ptr null" in adapted, (
-        "mutant %s: injected load missing" % tag
-    )
-    with open(mutant_path, "w", encoding="utf-8") as handle:
-        handle.write(adapted)
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            mutant_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for mutant %s (exit %d):\n%s\n%s"
-            % (tag, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
 
 
 def classify(frame):
@@ -514,7 +371,7 @@ def guest_run():
             raise EnvironmentFailure("%s not found on PATH" % tool)
     for path in (
         BASE_SOURCE, MUTATED_SOURCE, ENTRY_FIRST_SOURCE,
-        ADAPTER, SDK_INCLUDE, HARNESS,
+        HARNESS,
     ):
         if not os.path.exists(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
@@ -534,7 +391,7 @@ def guest_run():
     base_obj = build_object(BASE_SOURCE, stage, "base")
     mutated_obj = build_object(MUTATED_SOURCE, stage, "mutated")
     entry_first_obj = build_object(ENTRY_FIRST_SOURCE, stage, "entry_first")
-    adv_null_obj = build_mutant_object(
+    adv_null_obj = build_edited_object(
         BASE_SOURCE, stage, "adv_null_load"
     )
     staged = {

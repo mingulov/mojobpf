@@ -575,24 +575,15 @@ a support claim (see [compatibility](compatibility.md)).
   `PercpuHashHandle.load()`: the map address from its metadata
   section. The per-CPU, hash, LRU, and per-CPU-hash loads add a
   kind tag that emits no code; the array load is untagged.
-  Same-shape read-modify-write objects share code exactly, and
-  kinds differ in exactly one BTF word; delete twins
-  additionally differ exactly in the per-deletion
-  status-comparison immediates (array expects `-EINVAL`, hash,
-  LRU, and per-CPU hash expect success)
-  (`tests/elf/test_generalized_maps.py::test_kind_is_one_btf_word`).
+  The same program has the same code for every kind, and only the
+  type of its map differs. Deleting gives `-EINVAL` for an array and
+  success for the hash kinds
+  (`tests/elf/test_generalized_maps.py::test_kind_changes_only_the_map`).
   Exactly one map symbol is declared
   (`tests/elf/test_map_contract.py::test_single_map_symbol_and_shared_declaration`),
-  and mixing tagged with untagged loads, or per-CPU, hash, LRU,
-  and per-CPU-hash tags with each other, in one program is
-  refused
-  (`tests/elf/test_generalized_maps.py::test_mixed_kind_refused`,
-  `tests/elf/test_generalized_maps.py::test_mixed_hash_kind_refused`,
-  `tests/elf/test_generalized_maps.py::test_mixed_hash_percpu_refused`,
-  `tests/elf/test_generalized_maps.py::test_mixed_lru_kind_refused`,
-  `tests/elf/test_generalized_maps.py::test_mixed_lru_percpu_refused`,
-  `tests/elf/test_generalized_maps.py::test_mixed_percpuhash_kind_refused`,
-  `tests/elf/test_generalized_maps.py::test_mixed_percpuhash_percpu_refused`).
+  and a handle of another kind than the manifest declares is refused
+  with `MBPF216`
+  (`compiler/tests/test_manifest_maps.py::test_the_handle_must_fit_the_manifest`).
 * `key_slot()` / `key_slot1()` / `key_slot2()` / `key_slot3()`:
   a new key that holds 0, 1, 2 or 3. Every call gives a key of its
   own, which a later call does not change
@@ -701,11 +692,10 @@ The record ABI is little-endian with no padding
 | monotonic_ns | u64 | 24 | monotonic clock |
 
 The Mojo layout is proven byte-exact four ways (SDK source, C
-reference struct, Mojo layout probe, adapted IR), the encoder's
-stores cover all 32 bytes, and the program keeps no spill frame
+reference struct, Mojo layout probe, published record), and the program
+sets all 32 bytes
 (`tests/elf/test_event_struct.py::test_event_record_layout_proof`,
-`tests/elf/test_event_struct.py::test_event_encoder_store_coverage`,
-`tests/elf/test_event_struct.py::test_event_backend_frameless`).
+`tests/elf/test_event_struct.py::test_event_record_is_complete`).
 
 * `event_slot()` / `event_version_slot()` /
   `event_size_slot()` / `event_tgid_slot()` / `event_tid_slot()`

@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Cross-architecture portability proof for the supported subset.
 
-Builds one representative object per supported shape through the
-genuine pipeline (``mojo build --emit llvm`` with the packaged SDK
-on the import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux
-guest and proves the SAME behavior the x86 lanes prove, on whatever
-architecture the guest runs:
+Builds one representative object per supported shape with
+``mojobpf build``, then boots one disposable Linux guest and proves the
+SAME behavior the x86 lanes prove, on whatever architecture the guest
+runs:
 
 * architecture-neutral XDP first: the base classifier and its
   single-line mutation against three packet fixtures (drop, pass,
@@ -78,10 +76,10 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 from mojobpf.events import (  # noqa: E402
     EventCheckError,
@@ -106,9 +104,6 @@ COUNTER_SOURCE = os.path.join(
 EMITTER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "tracepoint_events", "emitter.mojo"
 )
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 WORKLOAD_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "syscall_workload.c"
@@ -119,15 +114,14 @@ HOLDER_SOURCE = os.path.join(
 DRAIN_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "ringbuf_drain.c"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 
 # The guest must test exactly the qualified bytes the tracing
 # suites pin (same sources, same pipeline, same hashes).
 TRACEPOINT_OBJECT_HASH = (
-    "b687af78c3056e2299929cd635044875f8369f9ca6e27f626c4f55c4def8b67a"
+    "9742927fffe8e5445b6f4c6429b34233c63632bbc0bd8aae6e015212827c9aae"
 )
 EMITTER_OBJECT_HASH = (
-    "dbddc75dabe4198107eca403a37bfa04934932c6cfe011ca5f46ca6df67b8770"
+    "61ff0825a6e284e7bb88d35e1cef80adb5be580bf8bc15a8db6fb65ce94c7cbf"
 )
 
 XDP_DROP = 1
@@ -190,50 +184,20 @@ def check_tools(*names):
         )
 
 
-@guest_proc.consumes_source
-def build_object(source, workdir, name, want_hash=None):
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-         "-I", SDK_INCLUDE, "-o", raw_path, source]
+def build_object(source, workdir, name, *maps, want_hash=None):
+    path = driver.build(
+        source, workdir, name,
+        driver.manifest(source, *maps) if source.startswith(COMPILE_DIR)
+        else driver.beside(source),
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path,
-         "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        ["llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-         adapted_path, "-o", object_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "llc failed for %s (exit %d):\n%s\n%s"
-            % (adapted_path, proc.returncode, proc.stdout, proc.stderr)
-        )
     if want_hash is not None:
-        observed = sha256_file(object_path)
+        observed = sha256_file(path)
         if observed != want_hash:
             raise AssertionError(
                 "object %s is not the qualified bytes:\nobserved %s\n"
-                "expected %s" % (object_path, observed, want_hash)
+                "expected %s" % (path, observed, want_hash)
             )
-    return object_path
+    return path
 
 
 @guest_proc.consumes_source
@@ -1143,11 +1107,13 @@ def guest_run():
     workdir = tempfile.mkdtemp(prefix="mojo-arch-build-")
     base_obj = build_object(BASE_SOURCE, workdir, "base")
     mutated_obj = build_object(MUTATED_SOURCE, workdir, "mutated")
-    map_obj = build_object(MAP_SOURCE, workdir, "map42")
-    del_obj = build_object(DELETE_SOURCE, workdir, "del1")
+    map_obj = build_object(MAP_SOURCE, workdir, "map42", ("array", 1))
+    del_obj = build_object(DELETE_SOURCE, workdir, "del1", ("array", 1))
     endian_obj = build_object(ENDIAN_SOURCE, workdir, "endian")
     cksum_obj = build_object(CHECKSUM_SOURCE, workdir, "cksum")
-    pcpu_obj = build_object(PERCPU_SOURCE, workdir, "pcpu1")
+    pcpu_obj = build_object(
+        PERCPU_SOURCE, workdir, "pcpu1", ("percpu_array", 1)
+    )
     counter_obj = build_object(
         COUNTER_SOURCE, workdir, "counter",
         want_hash=TRACEPOINT_OBJECT_HASH,

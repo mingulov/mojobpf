@@ -1,32 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Structural checks for the packet-SDK programs.
 
-Builds every ``tests/compile/packet_*.mojo`` fixture through the
-genuine pipeline (``mojo build --emit llvm`` with the packaged SDK on
-the import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts three things. First, each
-fixture passes the unmodified adapter audit as the classifier shape
-(the audit file itself is untouched: the packet programs reuse the
-single-reinterpretation shape). Second, each object is a minimal
+Builds every ``tests/compile/packet_*.mojo`` fixture with ``mojobpf
+build`` and asserts two things. First, each object is a minimal
 single-entrypoint BPF relocatable: EM_BPF machine type, exactly one
 executable section holding exactly one function (``xdp_entry``), the
-exact license bytes, no call instructions, no code relocations, and
-no undefined symbols. Third, no packet dereference is unguarded: in
-each positive fixture's IR, every load fed by the reinterpreted
-packet address is covered by a length guard of sufficient need whose
-tripped branch returns XDP_DROP (1), while the negative fixture
-carries packet loads with no guard pattern at all (proving the
-check discriminates; the kernel suite proves the verifier then
-rejects that object at load).
+exact license bytes, no call instructions, no code relocations, and no
+undefined symbols. Second, no packet dereference is unguarded: in each
+positive fixture's IR, every load fed by the reinterpreted packet
+address is covered by a length guard of sufficient need whose tripped
+branch returns XDP_DROP (1), while the negative fixture carries packet
+loads with no guard pattern at all (proving the check discriminates;
+the kernel suite proves the verifier then rejects that object at
+load).
 
 The IR guard coverage here and the in-kernel verifier acceptance in
 ``tests/kernel/test_packet_sdk.py`` together establish that no
 unguarded packet dereference reaches the kernel.
 
-Requires a working Mojo compiler and LLVM ``llc`` on PATH (for
-example the project pixi environment plus system LLVM). A missing
-tool is reported as an environment failure; a failing frontend,
-adapter, or backend step is a proof failure. Neither ever passes.
+Requires a working Mojo compiler and LLVM ``llc`` on PATH (for example
+the project pixi environment plus system LLVM). A missing tool is
+reported as an environment failure; a failing build is a proof
+failure. Neither ever passes.
 
 Runnable directly (``python3 tests/elf/test_packet_struct.py``) or
 under any ``test_``-style runner. Standard library only.
@@ -34,24 +29,18 @@ under any ``test_``-style runner. Standard library only.
 
 import os
 import re
-import shutil
 import struct
-import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
@@ -123,88 +112,10 @@ class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
 def build_shape(name):
-    """Run the genuine three-step build; return (raw_ir, adapted, image)."""
+    """Build one fixture; return (raw_ir, lowered, image)."""
     source = os.path.join(COMPILE_DIR, name + ".mojo")
-    if not os.path.isfile(source):
-        raise EnvironmentFailure("missing fixture: %s" % source)
-    workdir = tempfile.mkdtemp(prefix="mojo-packet-elf-")
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo",
-            "build",
-            "--emit",
-            "llvm",
-            *FRONTEND_TARGET_FLAGS,
-            "-I",
-            SDK_INCLUDE,
-            "-o",
-            raw_path,
-            source,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend reported diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    try:
-        mode = audit.validate(raw_ir)
-    except audit.AuditError as exc:
-        raise AssertionError(
-            "frozen audit rejected %s: %s" % (source, exc)
-        )
-    assert mode == "classifier", (
-        "%s must validate as the classifier shape, got %r" % (source, mode)
-    )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path, "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted, image
+    return driver.build_parts(source, driver.manifest(source))[:3]
 
 
 _CACHED = {}
@@ -212,13 +123,6 @@ _CACHED = {}
 
 def built(name):
     if name not in _CACHED:
-        for tool in ("mojo", "llc"):
-            if shutil.which(tool) is None:
-                raise EnvironmentFailure("%s not found on PATH" % tool)
-        if not os.path.isdir(SDK_INCLUDE):
-            raise EnvironmentFailure("missing SDK dir: %s" % SDK_INCLUDE)
-        if not os.path.isfile(ADAPTER):
-            raise EnvironmentFailure("missing adapter: %s" % ADAPTER)
         _CACHED[name] = build_shape(name)
     return _CACHED[name]
 

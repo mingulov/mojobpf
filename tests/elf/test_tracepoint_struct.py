@@ -1,56 +1,47 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Structural checks for the Mojo-built tracepoint counter object.
 
-Builds ``examples/tracepoint_counter/counter.mojo`` through the
-genuine pipeline (``mojo build --emit llvm`` with the packaged SDK
-on the import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts the resulting object
-is a conventional BPF relocatable for one tracepoint program:
-EM_BPF machine type, exactly one executable section
-(``tracepoint/syscalls/sys_enter_getpid``) holding exactly one
-function (``trace_entry``), the exact license bytes, helper calls
-[1, 14, 1, 2] in order (filter lookup, current-PID/TID, count
-lookup, count update), the qualified add-immediate multiset
-[-16, -4, -4, -4, 1], three map relocations against the ``.maps``
-symbol, a 32-byte all-zero ``.maps`` section, and map BTF
-describing a two-entry array map with u32 keys and u64 values.
-The BTF blob is compared byte-for-byte against the adapter's
-fixed two-entry block and cross-checked against ``bpftool btf
-dump`` plus the public map-spec readers.
+Builds ``examples/tracepoint_counter/counter.mojo`` with ``mojobpf
+build`` and asserts the resulting object is a conventional BPF
+relocatable for one tracepoint program: EM_BPF machine type, exactly
+one executable section (``tracepoint/syscalls/sys_enter_getpid``)
+holding exactly one function (``trace_entry``), the exact license
+bytes, helper calls [1, 14, 1, 2] in order (filter lookup,
+current-PID/TID, count lookup, count update), the qualified
+add-immediate multiset [-16, -4, -4, -4, 1], three map relocations
+against the ``.maps`` symbol, a 32-byte all-zero ``.maps`` section,
+and map BTF describing a two-entry array map with u32 keys and u64
+values. The BTF blob is compared byte-for-byte against the fixed
+two-entry block and cross-checked against ``bpftool btf dump`` plus
+the public map-spec readers.
 
 Also covers the TGID mutant
 (``examples/tracepoint_counter/counter_tgid_mutated.mojo``): same
-section, calls, immediates, map, and BTF, but different program
-bytes (arithmetic shift instead of the low-32 mask), so the
-mutant is proven shape-clean yet behaviorally distinct.
+section, calls, immediates, map, and BTF, but different program bytes
+(arithmetic shift instead of the low-32 mask), so the mutant is proven
+shape-clean yet behaviorally distinct.
 
 Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool`` on
-PATH. A missing tool is reported as an environment failure; a
-failing frontend, adapter, or backend step is a proof failure.
-Neither ever passes.
+PATH. A missing tool is reported as an environment failure; a failing
+build is a proof failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_tracepoint_struct.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_tracepoint_struct.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import hashlib
 import os
 import shutil
 import struct
-import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-import mojo_ir_adapter as adapter  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 from mojobpf.inspect import (  # noqa: E402
     object_map_names,
     object_map_specs,
@@ -65,25 +56,15 @@ MUTANT_SOURCE = os.path.join(
     "tracepoint_counter",
     "counter_tgid_mutated.mojo",
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 # Independent direct-path pins for the committed counter. The
 # build-driver suite pins the same bytes through build_project;
 # both paths must agree.
-TRACEPOINT_RAW_HASH = (
-    "0a7cbc6a1bae8aaf2c14792e1659700b3102040d1ed81c6f941c1adeeddfe9c7"
-)
-TRACEPOINT_ADAPTED_HASH = (
-    "689cd2079b109b9448f9e9ea543c6c077abe32b3f1185c2e69999573dadad4fe"
-)
 TRACEPOINT_OBJECT_HASH = (
-    "b687af78c3056e2299929cd635044875f8369f9ca6e27f626c4f55c4def8b67a"
+    "9742927fffe8e5445b6f4c6429b34233c63632bbc0bd8aae6e015212827c9aae"
 )
 MUTANT_OBJECT_HASH = (
-    "05414e1da026919dd91d69485992533f87eb4c7ce16b167b73f3a94c001eae5c"
+    "e0e67818baf0e34f2ad31a24292f824d77a6eed05255127b06ce136f0b38995c"
 )
 
 EM_BPF = 247
@@ -111,16 +92,6 @@ class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
 def check_tools(*tools):
     for tool in tools:
         if shutil.which(tool) is None:
@@ -128,57 +99,8 @@ def check_tools(*tools):
 
 
 def build_object(source):
-    """Build one source through the genuine pipeline.
-
-    Returns (raw_ir, adapted_ir, image). The frontend must be
-    silent on stderr; any nonzero step is a proof failure.
-    """
-    workdir = tempfile.mkdtemp(prefix="mojo-tracepoint-")
-    raw_path = os.path.join(workdir, "raw.ll")
-    adapted_path = os.path.join(workdir, "adapted.ll")
-    object_path = os.path.join(workdir, "prog.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "frontend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty, got %r" % proc.stderr[:500]
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-1000:], proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "backend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted_ir = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted_ir, image, object_path
+    """Build one source; return (raw_ir, lowered, image, object_path)."""
+    return driver.build_parts(source, driver.beside(source))
 
 
 def parse_elf(image):
@@ -288,54 +210,14 @@ def decode_insns(code):
     return insns
 
 
-def assemble_btf(directives):
-    """Assemble fixed-block directives to section bytes (test only)."""
-    blob = bytearray()
-    for directive in directives:
-        parts = directive.split(None, 1)
-        op = parts[0]
-        if op == ".section":
-            continue
-        arg = parts[1]
-        if op == ".short":
-            blob += struct.pack("<H", int(arg))
-        elif op == ".byte":
-            blob += struct.pack("<B", int(arg))
-        elif op == ".long":
-            if arg.lstrip("-").isdigit():
-                blob += struct.pack("<i", int(arg))
-            else:
-                blob += b"\x00\x00\x00\x00"
-        elif op == ".ascii":
-            assert arg.startswith('"') and arg.endswith('"')
-            blob += arg[1:-1].encode("ascii")
-        else:
-            raise AssertionError("unknown directive %r" % (directive,))
-    return bytes(blob)
-
-
-def test_tracepoint_object_matches_pins():
+def test_tracepoint_object_matches_pin():
     check_tools("mojo", "llc")
-    raw_ir, adapted_ir, image, _ = build_object(COUNTER_SOURCE)
-    assert adapter.validate(raw_ir) == "tracepoint"
-    for label, text, want in (
-        ("raw IR", raw_ir, TRACEPOINT_RAW_HASH),
-        ("adapted IR", adapted_ir, TRACEPOINT_ADAPTED_HASH),
-    ):
-        observed = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        assert observed == want, (
-            "%s mismatch: observed %s expected %s"
-            % (label, observed, want)
-        )
-    observed = hashlib.sha256(image).hexdigest()
+    observed = hashlib.sha256(build_object(COUNTER_SOURCE)[2]).hexdigest()
     assert observed == TRACEPOINT_OBJECT_HASH, (
         "object mismatch: observed %s expected %s"
         % (observed, TRACEPOINT_OBJECT_HASH)
     )
-    assert (
-        'section "%s"' % TRACEPOINT_SECTION
-    ) in adapted_ir
-    print("PASS direct-path bytes match the pipeline pins")
+    print("PASS object matches its pin")
 
 
 def test_tracepoint_program_layout():
@@ -408,28 +290,8 @@ def test_tracepoint_program_layout():
 
 def test_tracepoint_map_btf():
     check_tools("mojo", "llc", "bpftool")
-    _, _, image, object_path = build_object(COUNTER_SOURCE)
-    elf = parse_elf(image)
-    by_name = {s["name"]: s for s in elf["sections"]}
-    want = assemble_btf(adapter.BTF_ASM_LINES_TWO)
-    got = section_bytes(image, by_name[".BTF"])
-    assert got == want, (
-        ".BTF bytes differ from the adapter two-entry block "
-        "(%d vs %d bytes)" % (len(got), len(want))
-    )
-    proc = run_step(
-        ["bpftool", "btf", "dump", "file", object_path, "format", "raw"]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "bpftool btf dump failed: %s" % proc.stderr[-1000:]
-        )
-    dump = proc.stdout
-    assert "STRUCT 'mojobpf_map_def'" in dump, dump[:500]
-    assert "VAR 'mojobpf_map0'" in dump, dump[-500:]
-    assert dump.count("nr_elems=2") == 2, dump
-    assert dump.count("nr_elems=4") == 1, dump
-    assert dump.count("nr_elems=8") == 1, dump
+    _, _, _, object_path = build_object(COUNTER_SOURCE)
+    assert driver.map_facts(object_path) == {MAP_SYMBOL: (2, 4, 8, 2)}
     assert object_map_specs(object_path) == ((MAP_SYMBOL, 2, 2),)
     assert object_map_names(object_path) == (MAP_SYMBOL,)
     print("PASS two-entry array BTF (u32 key, u64 value)")
@@ -438,8 +300,7 @@ def test_tracepoint_map_btf():
 def test_tracepoint_mutant_shares_shape():
     check_tools("mojo", "llc")
     base_raw, _, base_image, _ = build_object(COUNTER_SOURCE)
-    mut_raw, mut_adapted, mut_image, _ = build_object(MUTANT_SOURCE)
-    assert adapter.validate(mut_raw) == "tracepoint"
+    mut_raw, _, mut_image, mut_path = build_object(MUTANT_SOURCE)
     assert "ashr i64" in mut_raw, "mutant must shift the helper word"
     assert "and i64" in base_raw, "base must mask the helper word"
     assert mut_image != base_image, "mutant bytes must differ"
@@ -463,8 +324,7 @@ def test_tracepoint_mutant_shares_shape():
         if opcode == BPF_OP_ADD_IMM
     )
     assert imms == EXPECTED_IMMS, imms
-    want = assemble_btf(adapter.BTF_ASM_LINES_TWO)
-    assert section_bytes(mut_image, by_name[".BTF"]) == want
+    assert driver.map_facts(mut_path) == {MAP_SYMBOL: (2, 4, 8, 2)}
     print("PASS TGID mutant: same shape, distinct bytes")
 
 
@@ -483,7 +343,7 @@ def main():
             return 3
     failures = 0
     for name in (
-        "test_tracepoint_object_matches_pins",
+        "test_tracepoint_object_matches_pin",
         "test_tracepoint_program_layout",
         "test_tracepoint_map_btf",
         "test_tracepoint_mutant_shares_shape",

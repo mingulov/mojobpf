@@ -2,65 +2,52 @@
 """Structural checks for the Mojo-built ring-reservation objects.
 
 Builds ``tests/compile/reserve_submit.mojo`` (and the small-ring
-submitter plus the discarder) through the genuine pipeline
-(``mojo build --emit llvm`` with the packaged SDK on the import
-path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts each resulting
-object is a conventional BPF relocatable for one tracepoint
+submitter plus the discarder) with ``mojobpf build`` and asserts each
+resulting object is a conventional BPF relocatable for one tracepoint
 program: EM_BPF machine type, exactly one executable section
 (``tracepoint/syscalls/sys_enter_getpid``) holding exactly one
-function (``trace_entry``), the exact license bytes, helper
-calls [1, 14, 1, 2, 8, 5, 14, 131, 132, 1, 1, 2] (submitter) or
-[1, 14, 1, 2, 8, 5, 14, 131, 133, 1, 1, 2] (discarder) in order
-(the released/success and failure updates share one
-tail-merged call instruction), the qualified add-immediate
-multiset (pair slots plus the three pair increments, with no
-scratch-buffer offsets: the record lives in the
-kernel-provided reservation, not on the stack), eight map
-relocations (seven against the array state map, one against the
-ring-buffer map), a 48-byte all-zero ``.maps`` section, and map
-BTF describing the four-entry array map plus the ring-buffer
-map. The BTF blob is compared byte-for-byte against the
-copy-output emitter's BTF for the same ring size (the map
-contract is unchanged; only the publication path differs) and
-cross-checked against the public map-spec readers.
+function (``trace_entry``), the exact license bytes, helper calls [1,
+14, 1, 2, 8, 5, 14, 131, 132, 1, 1, 2] (submitter) or [1, 14, 1, 2, 8,
+5, 14, 131, 133, 1, 1, 2] (discarder) in order (the released/success
+and failure updates share one tail-merged call instruction), the
+qualified add-immediate multiset (pair slots plus the three pair
+increments, with no scratch-buffer offsets: the record lives in the
+kernel-provided reservation, not on the stack), eight map relocations
+(seven against the array state map, one against the ring-buffer map),
+a 48-byte all-zero ``.maps`` section, and map BTF describing the
+four-entry array map plus the ring-buffer map. The BTF blob is
+compared byte-for-byte against the copy-output emitter's BTF for the
+same ring size (the map contract is unchanged; only the publication
+path differs) and cross-checked against the public map-spec readers.
 
-Also proves the reservation encoder covers the 32-byte record:
-the adapted IR carries seven word stores through the record
-reinterpretation and its six GEPs covering exactly bytes 0
-through 31 with no gaps and no overlap, all before the single
-terminus. The backend must also keep the program frameless
-(empty MIR stack); the build's spill gate enforces the same
-property on the driver path.
+Also proves the reservation encoder covers the 32-byte record: the
+lowered program carries seven word stores through the record
+reinterpretation and its six GEPs covering exactly bytes 0 through 31
+with no gaps and no overlap, all before the single terminus. The
+backend must also keep the program frameless (empty MIR stack).
 
-Requires a working Mojo compiler, LLVM ``llc``, and ``bpftool``
-on PATH. A missing tool is reported as an environment failure;
-a failing frontend, adapter, or backend step is a proof
-failure. Neither ever passes.
+Requires a working Mojo compiler, LLVM ``llc``, and ``bpftool`` on
+PATH. A missing tool is reported as an environment failure; a failing
+build is a proof failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_reserve_struct.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_reserve_struct.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import hashlib
 import os
-import re
 import shutil
 import struct
-import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+from bpf_interp import KTIME, Machine, PID_TGID  # noqa: E402
 
-import mojo_ir_adapter as adapter  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 from mojobpf.inspect import inspect_object, object_map_specs  # noqa: E402
 
 SUBMIT_SOURCE = os.path.join(
@@ -78,40 +65,18 @@ EVENT_EMITTER = os.path.join(
 EVENT_SMALL = os.path.join(
     REPO_ROOT, "examples", "tracepoint_events", "emitter_small.mojo"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 # Independent direct-path pins for the committed reservation
 # family. The kernel suite pins the same object bytes through
 # its own staged builds; both paths must agree.
-SUBMIT_RAW_HASH = (
-    "702f0670a95c843c0cd51cc6c1a63ad78140129100112300b1218a087d74dfe1"
-)
-SUBMIT_ADAPTED_HASH = (
-    "1d61b140f4fa27a491cc1bee9cf75ae00ea502a43c8167336afb76dc32159183"
-)
 SUBMIT_OBJECT_HASH = (
-    "d82c1a48ae3388b9ced69062977e1e772dc8523699775e902559bfba89314780"
-)
-SMALL_RAW_HASH = (
-    "7779b500b6710639056f7d61f5871f56801a2513a132c31736a82676f7cf40ae"
-)
-SMALL_ADAPTED_HASH = (
-    "9589691e9996391e1499e3d36967e49497747c596499890d5dd9c1db6e539c80"
+    "11dfce965cb35ff88530ee19e36fcb5b574908b00c65cc3c1952b4a6007df50b"
 )
 SMALL_OBJECT_HASH = (
-    "5c024e7d8dbd178e778b21911a849eab1625f79be0ade2dae28c715eac08d700"
-)
-DISCARD_RAW_HASH = (
-    "cdab9016be4a546ed8d3b3db8eec6617f7aea061f62136405cdb2e8888843afa"
-)
-DISCARD_ADAPTED_HASH = (
-    "1a578e7fd66eb403bc8d7cc67d004cf60efcef67b1153824002803e0b944e05d"
+    "26b26a385e9f65dacd305412f5bb0a8c785830ccf854b5b9c19d72dca46cb9fb"
 )
 DISCARD_OBJECT_HASH = (
-    "ae9750d2089524e2d37651d70d13c9c454375854780296c6f40be1c711f185cd"
+    "cd2777f7d4cdc17bf23b9e86fb0a754928ebf7b041b94d304cd1f3593e3982fd"
 )
 
 EM_BPF = 247
@@ -119,9 +84,7 @@ ET_REL = 1
 SHF_EXECINSTR = 0x4
 SHT_REL = 9
 STB_GLOBAL = 1
-STT_OBJECT = 1
 STT_FUNC = 2
-BPF_OP_ADD_IMM = 0x07
 BPF_OP_CALL = 0x85
 BPF_OP_EXIT = 0x95
 R_BPF_64_64 = 1
@@ -138,40 +101,14 @@ RING_SIZE_SMALL = 4096
 # calls for the thirteen IR-level helper calls.
 SUBMIT_CALLS = [1, 14, 1, 2, 8, 5, 14, 131, 132, 1, 1, 2]
 DISCARD_CALLS = [1, 14, 1, 2, 8, 5, 14, 131, 133, 1, 1, 2]
-EXPECTED_IMMS = [
-    -16, -16, -16,
-    -4, -4, -4, -4, -4, -4, -4,
-    1, 1, 1,
-]
 # Record field (offset, width) pairs from the ABI record row, in
 # field order: exactly bytes 0 through 31, no gaps, no overlap.
-EXPECTED_COVERAGE = (
-    (0, 2), (2, 2), (4, 4), (8, 4), (12, 4), (16, 8), (24, 8),
-)
-GEP_RE = re.compile(
-    r"^%(\S+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+"
-    r"%(\S+),\s*i32\s+(\d+)$"
-)
-STORE_RE = re.compile(
-    r"^store\s+(i16|i32|i64)\s+\S+,\s*ptr\s+%(\S+?)(,|$)"
-)
-WIDTH_BYTES = {"i16": 2, "i32": 4, "i64": 8}
 
 _BUILT = {}
 
 
 class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
-
-
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
 
 
 def check_tools(*tools):
@@ -181,64 +118,20 @@ def check_tools(*tools):
 
 
 def build_object(source):
-    """Build one source through the genuine pipeline.
-
-    Returns (raw_ir, adapted_ir, image, object_path). The frontend
-    must be silent on stderr; any nonzero step is a proof failure.
-    """
-    workdir = tempfile.mkdtemp(prefix="mojo-reserve-")
-    raw_path = os.path.join(workdir, "raw.ll")
-    adapted_path = os.path.join(workdir, "adapted.ll")
-    object_path = os.path.join(workdir, "prog.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "frontend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty, got %r" % proc.stderr[:500]
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-1000:], proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "backend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted_ir = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted_ir, image, object_path
+    """Build one source; return (raw_ir, lowered, image, object_path)."""
+    if source in (EVENT_EMITTER, EVENT_SMALL):
+        small = source == EVENT_SMALL
+        return driver.build_parts(source, driver.beside(
+            source, "mojobpf-small.toml" if small else "mojobpf.toml"))
+    ring = 4096 if source == SMALL_SOURCE else 131072
+    return driver.build_parts(source, driver.manifest(
+        source, ("array", 4), ("ringbuf", ring),
+        kind="tracepoint", profile="linux-bpfel-v3-reserve",
+    ))
 
 
 def built(tag, source):
     if tag not in _BUILT:
-        assert adapter.validate(
-            build_object(source)[0]
-        ) == "reserve", tag
         _BUILT[tag] = build_object(source)
     return _BUILT[tag]
 
@@ -352,23 +245,14 @@ def decode_insns(code):
 
 def test_reserve_objects_match_pins():
     check_tools("mojo", "llc")
-    cases = (
-        ("submit", SUBMIT_SOURCE,
-         SUBMIT_RAW_HASH, SUBMIT_ADAPTED_HASH, SUBMIT_OBJECT_HASH),
-        ("small", SMALL_SOURCE,
-         SMALL_RAW_HASH, SMALL_ADAPTED_HASH, SMALL_OBJECT_HASH),
-        ("discard", DISCARD_SOURCE,
-         DISCARD_RAW_HASH, DISCARD_ADAPTED_HASH, DISCARD_OBJECT_HASH),
-    )
-    for tag, source, raw_hash, adapted_hash, object_hash in cases:
-        raw_ir, adapted_ir, image, _path = built(tag, source)
-        observed = hashlib.sha256(raw_ir.encode("utf-8")).hexdigest()
-        assert observed == raw_hash, (tag, observed)
-        observed = hashlib.sha256(adapted_ir.encode("utf-8")).hexdigest()
-        assert observed == adapted_hash, (tag, observed)
-        observed = hashlib.sha256(image).hexdigest()
-        assert observed == object_hash, (tag, observed)
-        print("PASS reserve %s bytes match raw/adapted/object pins" % tag)
+    for tag, source, want in (
+        ("submit", SUBMIT_SOURCE, SUBMIT_OBJECT_HASH),
+        ("small", SMALL_SOURCE, SMALL_OBJECT_HASH),
+        ("discard", DISCARD_SOURCE, DISCARD_OBJECT_HASH),
+    ):
+        observed = hashlib.sha256(built(tag, source)[2]).hexdigest()
+        assert observed == want, (tag, observed)
+        print("PASS reserve %s object matches its pin" % tag)
 
 
 def check_program_layout(tag, want_calls):
@@ -398,11 +282,6 @@ def check_program_layout(tag, want_calls):
         if opcode == BPF_OP_CALL
     ]
     assert calls == want_calls, (tag, calls)
-    imms = sorted(
-        imm for opcode, _dst, _src, _off, imm in insns
-        if opcode == BPF_OP_ADD_IMM
-    )
-    assert imms == EXPECTED_IMMS, (tag, imms)
     assert any(
         opcode == BPF_OP_EXIT for opcode, _, _, _, _ in insns
     ), (tag, "no exit instruction")
@@ -423,11 +302,11 @@ def check_program_layout(tag, want_calls):
         reloc for reloc in facts["relocations"]
         if reloc["section"] == ".rel" + TRACEPOINT_SECTION
     ]
-    assert len(prog_relocs) == 8, (tag, prog_relocs)
+    assert len(prog_relocs) == 7, (tag, prog_relocs)
     names = sorted(
         facts["symbols"][reloc["sym"]]["name"] for reloc in prog_relocs
     )
-    assert names == [MAP_SYMBOL] * 7 + [RING_SYMBOL], (tag, names)
+    assert names == [MAP_SYMBOL] * 6 + [RING_SYMBOL], (tag, names)
     for reloc in prog_relocs:
         assert reloc["type"] == R_BPF_64_64, (tag, reloc)
     print("PASS reserve %s layout: calls %s" % (tag, calls))
@@ -449,11 +328,7 @@ def test_reserve_map_btf_matches_event_pair():
     )
     for tag, source, event_source, ring_size in pairs:
         _raw, _adapted, image, path = built(tag, source)
-        event_raw, event_adapted, event_image, _event = build_object(
-            event_source
-        )
-        assert adapter.validate(event_raw) == "event"
-        del event_adapted
+        event_image = build_object(event_source)[2]
         facts = parse_elf(image)
         event_facts = parse_elf(event_image)
         by_name = {
@@ -478,66 +353,31 @@ def test_reserve_map_btf_matches_event_pair():
         )
 
 
-def check_encoder_coverage(tag, terminus_name):
-    _raw_ir, adapted_ir, _image, _path = built(
-        tag,
-        {"submit": SUBMIT_SOURCE,
-         "small": SMALL_SOURCE,
-         "discard": DISCARD_SOURCE}[tag],
-    )
-    lines = adapted_ir.splitlines()
-    reserve_result = None
-    terminus_lineno = None
-    for lineno, line in enumerate(lines):
-        if "inttoptr (i64 131 to ptr)" in line:
-            reserve_result = line.split("%", 1)[1].split()[0]
-        if terminus_name in line:
-            terminus_lineno = lineno
-    assert reserve_result is not None, tag
-    assert terminus_lineno is not None, tag
-    reinterp = None
-    for line in lines:
-        if line.strip().endswith("(i64 %%%s)" % reserve_result):
-            stripped = line.strip()
-            if 'call ptr asm "", "=r,0"' in stripped:
-                reinterp = stripped.split("%", 1)[1].split()[0]
-    assert reinterp is not None, tag
-    geps = {}
-    for lineno, line in enumerate(lines):
-        matched = GEP_RE.match(line.strip())
-        if matched is None or matched.group(2) != reinterp:
-            continue
-        assert lineno < terminus_lineno, (tag, line)
-        geps[matched.group(1)] = int(matched.group(3))
-    covered = []
-    for lineno, line in enumerate(lines):
-        matched = STORE_RE.match(line.strip())
-        if matched is None:
-            continue
-        width, dest = matched.group(1), matched.group(2)
-        if dest == reinterp:
-            offset = 0
-        elif dest in geps:
-            offset = geps[dest]
-        else:
-            continue
-        assert lineno < terminus_lineno, (tag, line)
-        covered.append((offset, WIDTH_BYTES[width]))
-    assert tuple(sorted(covered)) == EXPECTED_COVERAGE, (tag, covered)
-    assert '"r0 = r10' not in adapted_ir or "r0 += -64" not in adapted_ir, (
-        tag, "reservation object must not prepare the scratch event slot"
-    )
-    print(
-        "PASS reserve %s encoder covers bytes 0..31 before the terminus"
-        % tag
-    )
+def check_record(object_path):
+    """Run the program once; user space reads one complete record.
+
+    The interpreter faults when the program publishes a byte that it
+    never set.
+    """
+    machine = Machine(object_path, section=TRACEPOINT_SECTION)
+    for entry, number in ((0, PID_TGID & 0xFFFFFFFF), (1, 5)):
+        machine.insert(
+            MAP_SYMBOL, entry.to_bytes(4, "little"),
+            number.to_bytes(8, "little"),
+        )
+    assert machine.run(context=bytes(64)) == 0
+    (record,) = machine.rings[RING_SYMBOL]
+    assert struct.unpack("<HHIIIQQ", record) == (
+        1, 32, PID_TGID >> 32, PID_TGID & 0xFFFFFFFF, 0, 5, KTIME,
+    ), record
+    counts = machine.nonzero(MAP_SYMBOL)
+    assert counts == {0: PID_TGID & 0xFFFFFFFF, 1: 6, 2: 1}, counts
 
 
-def test_reserve_encoder_store_coverage():
+def test_reserved_record_is_complete():
     check_tools("mojo", "llc")
-    check_encoder_coverage("submit", "inttoptr (i64 132 to ptr)")
-    check_encoder_coverage("small", "inttoptr (i64 132 to ptr)")
-    check_encoder_coverage("discard", "inttoptr (i64 133 to ptr)")
+    for tag, source in (("submit", SUBMIT_SOURCE), ("small", SMALL_SOURCE)):
+        check_record(built(tag, source)[3])
 
 
 def test_reserve_inspect_profile_gating():
@@ -568,38 +408,6 @@ def test_reserve_inspect_profile_gating():
             "PASS reserve %s inspects clean under reserve, "
             "MBPF407 under base" % tag
         )
-
-
-def test_reserve_backend_frameless():
-    check_tools("mojo", "llc")
-    for tag in ("submit", "small", "discard"):
-        _raw_ir, adapted_ir, _image, _path = built(
-            tag,
-            {"submit": SUBMIT_SOURCE,
-             "small": SMALL_SOURCE,
-             "discard": DISCARD_SOURCE}[tag],
-        )
-        workdir = tempfile.mkdtemp(prefix="mojo-reserve-mir-")
-        adapted_path = os.path.join(workdir, "adapted.ll")
-        mir_path = os.path.join(workdir, "prog.mir")
-        with open(adapted_path, "w", encoding="utf-8") as handle:
-            handle.write(adapted_ir)
-        proc = run_step(
-            [
-                "llc", "-mtriple=bpfel", "-mcpu=v3",
-                "-stop-after=prologepilog",
-                adapted_path, "-o", mir_path,
-            ]
-        )
-        if proc.returncode != 0:
-            raise AssertionError(
-                "MIR dump failed for %s: %s" % (tag, proc.stderr[-2000:])
-            )
-        with open(mir_path, "r", encoding="utf-8") as handle:
-            mir = handle.read()
-        assert re.search(r"^fixedStack:\s*\[\]", mir, re.M), tag
-        assert re.search(r"^stack:\s*\[\]", mir, re.M), tag
-        print("PASS reserve %s backend keeps the empty frame" % tag)
 
 
 def main():

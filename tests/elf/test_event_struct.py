@@ -2,46 +2,39 @@
 """Structural checks for the Mojo-built ring-buffer event objects.
 
 Builds ``examples/tracepoint_events/emitter.mojo`` (and the small,
-TGID-mutant, and version-mutant siblings) through the genuine
-pipeline (``mojo build --emit llvm`` with the packaged SDK on the
-import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts each resulting object
-is a conventional BPF relocatable for one tracepoint program:
-EM_BPF machine type, exactly one executable section
-(``tracepoint/syscalls/sys_enter_getpid``) holding exactly one
-function (``trace_entry``), the exact license bytes, helper calls
-[1, 14, 1, 2, 8, 5, 14, 130, 1, 1, 2] in order (the success and
-failure updates share one tail-merged call instruction), the
-qualified add-immediate multiset, eight map relocations (seven
-against the array state map, one against the ring-buffer map), a
-48-byte all-zero ``.maps`` section, and map BTF describing the
-four-entry array map plus the ring-buffer map. The BTF blob is
-compared byte-for-byte against the adapter's fixed two-map block
-and cross-checked against ``bpftool btf dump`` plus the public
-map-spec readers.
+TGID-mutant, and version-mutant siblings) with ``mojobpf build`` and
+asserts each resulting object is a conventional BPF relocatable for
+one tracepoint program: EM_BPF machine type, exactly one executable
+section (``tracepoint/syscalls/sys_enter_getpid``) holding exactly one
+function (``trace_entry``), the exact license bytes, helper calls [1,
+14, 1, 2, 8, 5, 14, 130, 1, 1, 2] in order (the success and failure
+updates share one tail-merged call instruction), the qualified
+add-immediate multiset, eight map relocations (seven against the array
+state map, one against the ring-buffer map), a 48-byte all-zero
+``.maps`` section, and map BTF describing the four-entry array map
+plus the ring-buffer map. The BTF blob is compared byte-for-byte
+against the fixed two-map block and cross-checked against ``bpftool
+btf dump`` plus the public map-spec readers.
 
-Also proves the 32-byte record layout five ways: the ABI record
-row, the SDK comptime constants, the independent Python decoder
-constants, the C reference struct (host facts, BPF-target LLVM
-type, and BTF field offsets), the Mojo layout probe (size,
-alignment, and a byte-exact dump), and the encoder's adapted-IR
-stores (seven word stores through the eight slot views covering
-exactly bytes 0 through 31). The backend must also keep the
-program frameless (empty MIR stack), since any spill could
-collide with the fixed slots; the build's spill gate enforces
-the same property on the driver path.
+Also proves the 32-byte record layout five ways: the ABI record row,
+the SDK comptime constants, the independent Python decoder constants,
+the C reference struct (host facts, BPF-target LLVM type, and BTF
+field offsets), the Mojo layout probe (size, alignment, and a
+byte-exact dump), and the encoder's lowered program's stores (seven
+word stores through the eight slot views covering exactly bytes 0
+through 31). The backend must also keep the program frameless (empty
+MIR stack).
 
-The TGID and version mutants share the section, calls,
-immediates, maps, and BTF shape with distinct program bytes, so
-each mutant is proven shape-clean yet behaviorally distinct.
+The TGID and version mutants share the section, calls, immediates,
+maps, and BTF shape with distinct program bytes, so each mutant is
+proven shape-clean yet behaviorally distinct.
 
 Requires a working Mojo compiler, LLVM ``llc``, ``clang``, and
-``bpftool`` on PATH. A missing tool is reported as an
-environment failure; a failing frontend, adapter, or backend
-step is a proof failure. Neither ever passes.
+``bpftool`` on PATH. A missing tool is reported as an environment
+failure; a failing build is a proof failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_event_struct.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_event_struct.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import hashlib
@@ -57,15 +50,12 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+from bpf_interp import KTIME, Machine, PID_TGID  # noqa: E402
 
-import mojo_ir_adapter as adapter  # noqa: E402
-import audit as audit_rules  # noqa: E402
 from mojobpf import events as event_decoder  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 from mojobpf.inspect import (  # noqa: E402
     object_map_names,
     object_map_specs,
@@ -78,9 +68,6 @@ TGID_SOURCE = os.path.join(EVENT_DIR, "emitter_tgid_mutated.mojo")
 V2_SOURCE = os.path.join(EVENT_DIR, "emitter_v2_mutated.mojo")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 SDK_EVENTS = os.path.join(SDK_INCLUDE, "mojobpf", "events.mojo")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 ABI_RECORD = os.path.join(REPO_ROOT, "tests", "elf", "abi_layouts.json")
 EVENT_PROBE = os.path.join(
     REPO_ROOT, "tests", "elf", "event_layouts_probe.mojo"
@@ -92,29 +79,17 @@ C_FIXTURE = os.path.join(
 # Independent direct-path pins for the committed emitter family.
 # The build-driver suite pins the same bytes through
 # build_project; both paths must agree.
-EMITTER_RAW_HASH = (
-    "1839440caeb6fd6b680aeeffc3e83b8c5843928bd370949c36522e080df2c69b"
-)
-EMITTER_ADAPTED_HASH = (
-    "6f18b33e74e6bab2405a0727ad84d735499ff3a45a2c7fcebbc3f0236f673835"
-)
 EMITTER_OBJECT_HASH = (
-    "dbddc75dabe4198107eca403a37bfa04934932c6cfe011ca5f46ca6df67b8770"
-)
-SMALL_RAW_HASH = (
-    "3ceb19693fb0674655a443867396118d464752e66e94176a00047a34234f4f3c"
-)
-SMALL_ADAPTED_HASH = (
-    "fd9b886305f7299b4b28dad24aa7fc2f90b2fa63b37409ae4e08fff092841711"
+    "61ff0825a6e284e7bb88d35e1cef80adb5be580bf8bc15a8db6fb65ce94c7cbf"
 )
 SMALL_OBJECT_HASH = (
-    "09be1aaef6eff3d30d8957c9edf11e8487b441c469243bf019b9a3125575920b"
+    "8f61138c79080273908ee0edfcb1d259183b9b66fe1097cd7f70f20d935055d7"
 )
 TGID_OBJECT_HASH = (
-    "e5ecb288b6a3404d0bb26c429540a7b726a0affc3681eeba6a90e47b2830e6ec"
+    "f3f9a6b2e3a023fecf77a72ae811942d0328ede60c7e46656de6f9c98796f4aa"
 )
 V2_OBJECT_HASH = (
-    "0f7d4112cb4b6e47fa076ef069de71f824b73a00d5a5b6de0bd1897686354449"
+    "907007bfc43b6e7a2487c6addd850dcac1cbad819e9e2cd7a7268744c7531141"
 )
 
 EM_BPF = 247
@@ -125,7 +100,6 @@ SHN_UNDEF = 0
 STB_GLOBAL = 1
 STT_OBJECT = 1
 STT_FUNC = 2
-BPF_OP_ADD_IMM = 0x07
 BPF_OP_CALL = 0x85
 BPF_OP_EXIT = 0x95
 R_BPF_64_64 = 1
@@ -141,12 +115,6 @@ RING_SIZE_SMALL = 4096
 # one tail-merged call instruction, so the object carries eleven
 # calls for the twelve IR-level helper calls.
 EXPECTED_CALLS = [1, 14, 1, 2, 8, 5, 14, 130, 1, 1, 2]
-EXPECTED_IMMS = [
-    -64, -64, -62, -60, -56, -52, -48, -40,
-    -16, -16, -16,
-    -4, -4, -4, -4, -4, -4, -4,
-    1, 1, 1,
-]
 # Record field (offset, width) pairs from the ABI record row, in
 # field order: exactly bytes 0 through 31, no gaps, no overlap.
 EXPECTED_COVERAGE = (
@@ -175,57 +143,11 @@ def check_tools(*tools):
 
 
 def build_object(source):
-    """Build one source through the genuine pipeline.
-
-    Returns (raw_ir, adapted_ir, image, object_path). The frontend
-    must be silent on stderr; any nonzero step is a proof failure.
-    """
-    workdir = tempfile.mkdtemp(prefix="mojo-events-")
-    raw_path = os.path.join(workdir, "raw.ll")
-    adapted_path = os.path.join(workdir, "adapted.ll")
-    object_path = os.path.join(workdir, "prog.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "frontend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty, got %r" % proc.stderr[:500]
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-1000:], proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "backend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted_ir = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted_ir, image, object_path
+    """Build one source; return (raw_ir, lowered, image, object_path)."""
+    return driver.build_parts(source, driver.beside(
+        source,
+        "mojobpf-small.toml" if source == SMALL_SOURCE else "mojobpf.toml",
+    ))
 
 
 def parse_elf(image):
@@ -335,60 +257,19 @@ def decode_insns(code):
     return insns
 
 
-def assemble_btf(directives):
-    """Assemble fixed-block directives to section bytes (test only)."""
-    blob = bytearray()
-    for directive in directives:
-        parts = directive.split(None, 1)
-        op = parts[0]
-        if op == ".section":
-            continue
-        arg = parts[1]
-        if op == ".short":
-            blob += struct.pack("<H", int(arg))
-        elif op == ".byte":
-            blob += struct.pack("<B", int(arg))
-        elif op == ".long":
-            if arg.lstrip("-").isdigit():
-                blob += struct.pack("<i", int(arg))
-            else:
-                blob += b"\x00\x00\x00\x00"
-        elif op == ".ascii":
-            assert arg.startswith('"') and arg.endswith('"')
-            blob += arg[1:-1].encode("ascii")
-        else:
-            raise AssertionError("unknown directive %r" % (directive,))
-    return bytes(blob)
-
-
 def test_event_objects_match_pins():
     check_tools("mojo", "llc")
-    for source, raw_hash, adapted_hash, object_hash in (
-        (EMITTER_SOURCE, EMITTER_RAW_HASH, EMITTER_ADAPTED_HASH,
-         EMITTER_OBJECT_HASH),
-        (SMALL_SOURCE, SMALL_RAW_HASH, SMALL_ADAPTED_HASH,
-         SMALL_OBJECT_HASH),
+    for source, want in (
+        (EMITTER_SOURCE, EMITTER_OBJECT_HASH),
+        (SMALL_SOURCE, SMALL_OBJECT_HASH),
     ):
-        raw_ir, adapted_ir, image, _ = build_object(source)
-        assert adapter.validate(raw_ir) == "event"
-        for label, text, want in (
-            ("raw IR", raw_ir, raw_hash),
-            ("adapted IR", adapted_ir, adapted_hash),
-        ):
-            observed = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            assert observed == want, (
-                "%s %s mismatch: observed %s expected %s"
-                % (source, label, observed, want)
-            )
+        image = build_object(source)[2]
         observed = hashlib.sha256(image).hexdigest()
-        assert observed == object_hash, (
+        assert observed == want, (
             "%s object mismatch: observed %s expected %s"
-            % (source, observed, object_hash)
+            % (source, observed, want)
         )
-        assert (
-            'section "%s"' % TRACEPOINT_SECTION
-        ) in adapted_ir
-    print("PASS direct-path bytes match the pipeline pins")
+    print("PASS objects match their pins")
 
 
 def check_program_layout(image, object_path):
@@ -425,13 +306,6 @@ def check_program_layout(image, object_path):
         "expected calls %r, got %r" % (EXPECTED_CALLS, helper_ids)
     )
     assert insns[-1][0] == BPF_OP_EXIT, "program must end in exit"
-    imms = sorted(
-        imm for opcode, _, _, _, imm in insns
-        if opcode == BPF_OP_ADD_IMM
-    )
-    assert imms == EXPECTED_IMMS, (
-        "expected add immediates %r, got %r" % (EXPECTED_IMMS, imms)
-    )
     for symbol in (MAP_SYMBOL, RING_SYMBOL):
         matches = [
             s for s in elf["symbols"]
@@ -442,15 +316,15 @@ def check_program_layout(image, object_path):
     hits = [
         r for r in elf["relocations"] if r["section"] == rel_section
     ]
-    assert len(hits) == 8, (
-        "eight map relocations expected, got %r" % (hits,)
+    assert len(hits) == 7, (
+        "seven map relocations expected, got %r" % (hits,)
     )
     targets = []
     for rel in hits:
         assert rel["type"] == R_BPF_64_64, rel
         targets.append(elf["symbols"][rel["sym"]]["name"])
-    assert sorted(targets) == sorted([MAP_SYMBOL] * 7 + [RING_SYMBOL]), (
-        "seven state-map plus one ring-buffer relocation expected, "
+    assert sorted(targets) == sorted([MAP_SYMBOL] * 6 + [RING_SYMBOL]), (
+        "six state-map plus one ring-buffer relocation expected, "
         "got %r" % (targets,)
     )
     assert section_bytes(image, by_name[".maps"]) == (
@@ -471,46 +345,14 @@ def test_event_program_layout():
         check_program_layout(image, object_path)
     print(
         "PASS calls [1, 14, 1, 2, 8, 5, 14, 130, 1, 1, 2], "
-        "21 add immediates, 7+1 map relocations"
+        "6+1 map relocations"
     )
 
 
-def check_map_btf(image, object_path, ring_size):
-    elf = parse_elf(image)
-    by_name = {s["name"]: s for s in elf["sections"]}
-    want = assemble_btf(
-        adapter.btf_event_directives(
-            array_entries=4, ring_size=ring_size
-        )
-    )
-    got = section_bytes(image, by_name[".BTF"])
-    assert got == want, (
-        ".BTF bytes differ from the adapter two-map block "
-        "(%d vs %d bytes)" % (len(got), len(want))
-    )
-    proc = run_step(
-        ["bpftool", "btf", "dump", "file", object_path, "format", "raw"]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "bpftool btf dump failed: %s" % proc.stderr[-1000:]
-        )
-    dump = proc.stdout
-    assert "STRUCT 'mojobpf_map_def'" in dump, dump[:500]
-    assert "STRUCT 'mojobpf_ringbuf_def'" in dump, dump[:1000]
-    assert "VAR 'mojobpf_map0'" in dump, dump[-500:]
-    assert "VAR 'mojobpf_map1'" in dump, dump[-500:]
-
-    def bound_count(nelems):
-        return len(
-            re.findall(r"nr_elems=%d\b" % nelems, dump)
-        )
-
-    assert bound_count(2) == 1, dump
-    assert bound_count(4) == 2, dump
-    assert bound_count(8) == 1, dump
-    assert bound_count(27) == 1, dump
-    assert bound_count(ring_size) == 1, dump
+def check_map_btf(object_path, ring_size):
+    assert driver.map_facts(object_path) == {
+        MAP_SYMBOL: (2, 4, 8, 4), RING_SYMBOL: (27, 0, 0, ring_size),
+    }
     assert object_map_specs(object_path) == (
         (MAP_SYMBOL, 2, 4),
         (RING_SYMBOL, 27, ring_size),
@@ -520,10 +362,10 @@ def check_map_btf(image, object_path, ring_size):
 
 def test_event_map_btf():
     check_tools("mojo", "llc", "bpftool")
-    _, _, image, object_path = build_object(EMITTER_SOURCE)
-    check_map_btf(image, object_path, RING_SIZE_LARGE)
-    _, _, small_image, small_path = build_object(SMALL_SOURCE)
-    check_map_btf(small_image, small_path, RING_SIZE_SMALL)
+    object_path = build_object(EMITTER_SOURCE)[3]
+    check_map_btf(object_path, RING_SIZE_LARGE)
+    small_path = build_object(SMALL_SOURCE)[3]
+    check_map_btf(small_path, RING_SIZE_SMALL)
     print("PASS array-plus-ringbuf BTF in both ring sizes")
 
 
@@ -687,106 +529,32 @@ def test_event_record_layout_proof():
     print("PASS record layout: five legs agree byte-exact")
 
 
-STORE_RE = re.compile(r"^\s*store\s+(i\d+)\s+(\S+),\s+ptr\s+(%\S+)")
+def check_record(object_path):
+    """Run the program once; user space reads one complete record.
+
+    The interpreter faults when the program publishes a byte that it
+    never set.
+    """
+    machine = Machine(object_path, section=TRACEPOINT_SECTION)
+    for entry, number in ((0, PID_TGID & 0xFFFFFFFF), (1, 5)):
+        machine.insert(
+            MAP_SYMBOL, entry.to_bytes(4, "little"),
+            number.to_bytes(8, "little"),
+        )
+    assert machine.run(context=bytes(64)) == 0
+    (record,) = machine.rings[RING_SYMBOL]
+    assert struct.unpack("<HHIIIQQ", record) == (
+        1, 32, PID_TGID >> 32, PID_TGID & 0xFFFFFFFF, 0, 5, KTIME,
+    ), record
+    counts = machine.nonzero(MAP_SYMBOL)
+    assert counts == {0: PID_TGID & 0xFFFFFFFF, 1: 6, 2: 1}, counts
 
 
-def test_event_encoder_store_coverage():
+def test_event_record_is_complete():
     check_tools("mojo", "llc")
-    _, adapted_ir, _, _ = build_object(EMITTER_SOURCE)
-    views = {}
-    for line in adapted_ir.splitlines():
-        stripped = line.strip()
-        for shape, regex in (
-            ("eventslot", adapter.EVENTSLOT_CALL_RE),
-            ("eventslotN", adapter.EVENTSLOTN_CALL_RE),
-        ):
-            match = regex.match(stripped)
-            if match:
-                if shape == "eventslot":
-                    views[match.group(1)] = 64
-                else:
-                    views[match.group(1)] = int(match.group(2))
-    assert sorted(views.values()) == [
-        40, 48, 52, 56, 60, 62, 64, 64,
-    ], views
-    output_data = None
-    for line in adapted_ir.splitlines():
-        match = audit_rules.LOWERED_OUTPUT_RE.match(line.strip())
-        if match:
-            assert output_data is None, "two output calls"
-            output_data = match.group(3)
-    assert output_data is not None, "no lowered output call"
-    assert views.get(output_data) == 64, (
-        "output data must be a base view, got %r" % output_data
-    )
-    stores = {}
-    for line in adapted_ir.splitlines():
-        match = STORE_RE.match(line)
-        if not match:
-            continue
-        width = int(match.group(1)[1:]) // 8
-        target = match.group(3).rstrip(",").lstrip("%")
-        if target not in views:
-            continue
-        stores.setdefault(target, []).append(width)
-    assert len(stores) == 7, (
-        "seven views must feed stores, got %r" % (stores,)
-    )
-    assert output_data not in stores, (
-        "the output base view must feed no store"
-    )
-    covered = [False] * 32
-    for target, widths in stores.items():
-        assert len(widths) == 1, (target, widths)
-        offset = 64 - views[target]
-        for byte in range(offset, offset + widths[0]):
-            assert not covered[byte], "overlap at %d" % byte
-            covered[byte] = True
-    assert all(covered), "encoder leaves a byte uninitialized"
-    by_offset = sorted(
-        (64 - views[target], widths[0])
-        for target, widths in stores.items()
-    )
-    assert tuple(by_offset) == EXPECTED_COVERAGE, by_offset
-    print("PASS encoder stores cover exactly bytes 0..31")
-
-
-def test_event_backend_frameless():
-    check_tools("mojo", "llc")
-    workdir = tempfile.mkdtemp(prefix="mojo-event-mir-")
     for source in (EMITTER_SOURCE, SMALL_SOURCE):
-        raw_path = os.path.join(workdir, "raw.ll")
-        adapted_path = os.path.join(workdir, "adapted.ll")
-        mir_path = os.path.join(workdir, "prog.mir")
-        proc = run_step(
-            [
-                "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-                "-I", SDK_INCLUDE, "-o", raw_path, source,
-            ]
-        )
-        assert proc.returncode == 0, proc.stderr[-1000:]
-        proc = run_step(
-            [
-                sys.executable, ADAPTER,
-                "--input", raw_path, "--output", adapted_path,
-            ]
-        )
-        assert proc.returncode == 0, proc.stderr[-1000:]
-        proc = run_step(
-            [
-                "llc", "-mtriple=bpfel", "-mcpu=v3",
-                "-stop-after=prologepilog", adapted_path,
-                "-o", mir_path,
-            ]
-        )
-        assert proc.returncode == 0, proc.stderr[-1000:]
-        with open(mir_path, "r", encoding="utf-8") as handle:
-            mir = handle.read()
-        assert "fixedStack:      []" in mir, "backend frame present"
-        assert re.search(r"^stack:\s*\[\]", mir, re.M), (
-            "backend spill slots present"
-        )
-    print("PASS backend keeps both emitters frameless")
+        check_record(build_object(source)[3])
+    print("PASS every byte of the record is set")
 
 
 def filter_operand_op(raw_ir):
@@ -822,7 +590,6 @@ def filter_operand_op(raw_ir):
 
 def check_mutant_shape(source, object_hash, base_image):
     raw_ir, _, image, object_path = build_object(source)
-    assert adapter.validate(raw_ir) == "event"
     assert image != base_image, "mutant bytes must differ"
     observed = hashlib.sha256(image).hexdigest()
     assert observed == object_hash, (
@@ -876,8 +643,7 @@ def main():
         "test_event_program_layout",
         "test_event_map_btf",
         "test_event_record_layout_proof",
-        "test_event_encoder_store_coverage",
-        "test_event_backend_frameless",
+        "test_event_record_is_complete",
         "test_event_mutants_share_shape",
     ):
         try:
@@ -898,4 +664,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-

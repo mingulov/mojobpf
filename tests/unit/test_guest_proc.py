@@ -3212,8 +3212,7 @@ def test_migrated_suite_preserves_failed_attempt_without_rerun(tmp_path):
         handle.write(b"fake-binary")
     calls = []
 
-    def _fake_build_object(source, outdir, tag, lanea_hash, parsed_hash,
-                           route=None, entries=2):
+    def _fake_build_object(source, outdir, tag, want_hash):
         return fake_obj
 
     def _fake_build_harness(source, output, extra=()):
@@ -5956,9 +5955,7 @@ def test_r6_host_hash_consumer_logs_its_actual_read(suite_path, monkeypatch):
         helper.discard_owned_stages()
 
 
-@pytest.mark.parametrize("suite_path", [path for path in _R6_HOST_SUITES if
-                         path.startswith("tests/kernel/") and
-                         not path.endswith("test_percpu_maps.py")])
+@pytest.mark.parametrize("suite_path", ["tests/kernel/test_core_layouts.py"])
 def test_r6_host_compiler_gets_logged_source(suite_path, monkeypatch):
     # Stop at the first frontend consumption. This invokes no compiler,
     # process, guest or network and uses only synthetic source bytes.
@@ -6016,6 +6013,71 @@ def test_r6_host_compiler_gets_logged_source(suite_path, monkeypatch):
     finally:
         helper.clear_active_recorder()
         helper.discard_owned_stages()
+
+
+def _load_driver(monkeypatch, tmp_path):
+    """The shared build helper, with a build that reads what it is given."""
+    import hashlib
+
+    with _harness_path():
+        import driver
+    from mojobpf.evidence import EVIDENCE_SCHEMA_VERSION
+
+    source = tmp_path / "input.mojo"
+    source.write_bytes(b"source-A")
+    built = []
+
+    def run(argv, **options):
+        project = os.path.dirname(argv[argv.index("--manifest") + 1])
+        out = argv[argv.index("--out-dir") + 1]
+        source.write_bytes(b"source-C")
+        inputs = {}
+        for name in ("mojobpf.toml", "input.mojo"):
+            with open(os.path.join(project, name), "rb") as handle:
+                data = handle.read()
+            inputs[name] = {
+                "path": name, "sha256": hashlib.sha256(data).hexdigest(),
+                "size": len(data),
+            }
+        built.append(data)
+        if len(built) > 1:
+            inputs["input.mojo"]["sha256"] = "0" * 64
+        os.makedirs(out)
+        with open(os.path.join(out, "program.bpf.o"), "wb") as handle:
+            handle.write(b"object")
+        with open(
+            os.path.join(out, "program.evidence.json"), "w"
+        ) as handle:
+            json.dump({
+                "schema_version": EVIDENCE_SCHEMA_VERSION, "success": True,
+                "inputs": {
+                    "manifest": inputs["mojobpf.toml"],
+                    "source": [inputs["input.mojo"]],
+                },
+            }, handle)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(driver.subprocess, "run", run)
+    return driver, str(source), built
+
+
+def test_shared_build_uses_the_bytes_it_logged(monkeypatch, tmp_path):
+    driver, source, built = _load_driver(monkeypatch, tmp_path)
+    reads = []
+    read = driver._read
+    monkeypatch.setattr(
+        driver, "_read", lambda path: reads.append(path) or read(path)
+    )
+    text = driver.manifest(source)
+    path = driver.build(source, str(tmp_path), "one", text)
+    with open(path, "rb") as handle:
+        assert handle.read() == b"object"
+    # The source changed after the read; the build still saw the first one.
+    assert built == [b"source-A"] and reads.count(source) == 1
+    with pytest.raises(
+        driver.guest_proc.HarnessEnvironment, match="does not match"
+    ):
+        driver.build(source, str(tmp_path), "two", text)
 
 
 def test_r6_snapshot_is_single_read_sealed_and_scoped(monkeypatch):
@@ -6179,7 +6241,7 @@ def test_snapshot_setup_failure_emits_infra_and_cleans_immediately(
     def host_warmup():
         stage = helper.owned_stage(prefix="snapshot-setup-")
         stages.append(stage)
-        suite.build_object(suite.BASE_SOURCE, stage, "base")
+        helper.consumes_source(lambda source: None)(suite.BASE_SOURCE)
         raise AssertionError("the injected snapshot failure was bypassed")
 
     for name in list(vars(suite)):

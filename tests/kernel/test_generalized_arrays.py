@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """In-kernel proof for the generalized array map shapes.
 
-Builds the multi-pair round trips (2, 3, and 4 pairs) and the
-delete probes (1 to 4 deletions) through the genuine pipeline
-(``mojo build --emit llvm`` with the packaged SDK on the import
-path -> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
--mcpu=v3``), then boots one disposable Linux guest and proves the
-behavior per shape:
+Builds the multi-pair round trips (2, 3, and 4 pairs) and the delete
+probes (1 to 4 deletions) with ``mojobpf build``, then boots one
+disposable Linux guest and proves the behavior per shape:
 
 * read-modify-write lifecycle per entry (41 to 42) with the
   XDP_PASS action on every shape;
@@ -25,14 +22,10 @@ behavior per shape:
 Staged file hashes are re-verified inside the guest so every
 observation is tied to the exact bytes built here.
 
-Requires a working Mojo compiler, LLVM ``llc``, ``bpftool``, and
-``vng`` (virtme-ng) with a cached guest image on PATH
-(default release v6.12; MOJOBPF_VNG_RELEASE selects the matrix lane).
-Missing tools fail loudly as environment failures, never as
-passes. MOJOBPF_GUEST_ROUTE=parsed (with ``mojobpf-lower`` via
-MOJOBPF_LOWER or PATH) builds the same objects through the parsed
-lowering for route-equivalence runs; the default lane-a keeps the
-committed pins.
+Requires a working Mojo compiler, LLVM ``llc``, ``bpftool``, and ``vng``
+(virtme-ng) with a cached guest image on PATH (default release v6.12;
+MOJOBPF_VNG_RELEASE selects the matrix lane). Missing tools fail loudly
+as environment failures, never as passes.
 
 Runnable directly (``python3
 tests/kernel/test_generalized_arrays.py``) or under any
@@ -42,7 +35,6 @@ all cases share a single boot.
 """
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -57,32 +49,17 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 XDP_PASS = 2
 # Guest release under test. The VM matrix selects the lane through
 # MOJOBPF_VNG_RELEASE; standalone runs keep the default release.
 VNG_RELEASE = os.environ.get("MOJOBPF_VNG_RELEASE", "v6.12")
 VNG_TIMEOUT = 1500
-# Guest object route. The matrix default keeps Lane-A (the
-# committed kernel-behavior pins); MOJOBPF_GUEST_ROUTE=parsed
-# builds through the parsed lowering with the permissive proof
-# (the same flags the build service uses) for
-# route-equivalence runs. Anything else fails loudly: a new
-# route must earn its own builder.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
-# Lowering model contract, pinned with
-# adapter_service.py LOWER_MODEL_ID; a skew fails
-# loudly at spec parse, never as a silent mismatch.
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 
 MAP_NAME = "mojobpf_map0"
 INIT_VALUE = 41
@@ -106,136 +83,11 @@ class EnvironmentFailure(Exception):
     """The toolchain or VM needed by this test is missing or broken."""
 
 
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
-        )
-    return found
-
-
-def _parsed_spec(workdir, name, entries):
-    """Write the single-map lowering spec the C++ tool consumes."""
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": "linux-bpfel-v3",
-        "entry": "xdp_entry",
-        "program_type": "xdp",
-        "section": "xdp",
-        "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "map": {
-            "symbol": "mojobpf_map0",
-            "type": 2,
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": entries,
-            "flags": 0,
-        },
-    }
-    path = os.path.join(workdir, name + ".spec.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
-    return path
-
-
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
-@guest_proc.consumes_source
 def build_object(source, workdir, name, entries=1):
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-         "-I", SDK_INCLUDE, "-o", raw_path, source]
+    return driver.build(
+        source, workdir, name,
+        driver.manifest(source, ("array", entries)),
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    if GUEST_ROUTE == "lane-a":
-        proc = run_step(
-            [
-                sys.executable,
-                ADAPTER,
-                "--input",
-                raw_path,
-                "--output",
-                adapted_path,
-            ]
-        )
-    elif GUEST_ROUTE == "parsed":
-        spec_path = _parsed_spec(workdir, name, entries)
-        report_path = os.path.join(workdir, name + ".report.json")
-        proc = run_step(
-            [
-                _resolve_lower(),
-                "--mode",
-                "lower",
-                "--permissive-proof",
-                "--input",
-                raw_path,
-                "--spec",
-                spec_path,
-                "--report",
-                report_path,
-                "--output",
-                adapted_path,
-                "--emit",
-                "llvm",
-            ]
-        )
-    else:
-        raise EnvironmentFailure(
-            "unknown MOJOBPF_GUEST_ROUTE %r (want lane-a or parsed)"
-            % (GUEST_ROUTE,)
-        )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
 
 
 GUEST_SCRIPT = """#!/bin/bash
@@ -255,7 +107,6 @@ le32() {{
 map_info() {{
   out="$1"
   python3 - "$out" >/tmp/xdp-mapinfo.stderr 2>&1 <<'PYEOF'
-import json
 import subprocess
 import sys
 fields = sys.argv[1]
@@ -514,13 +365,10 @@ def guest_run():
     sources = (
         list(RMW_SOURCES.values())
         + list(DELETE_SOURCES.values())
-        + [ADAPTER]
     )
     for path in sources:
         if not os.path.isfile(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
     # Lease before staging: an unleased run refuses here,
     # before any build work, never as an admission failure.
     guest_proc.require_target_lease("guest_run")

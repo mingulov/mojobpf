@@ -56,11 +56,11 @@ REPO_ROOT = os.path.dirname(
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
+import driver  # noqa: E402
 import lane_lock  # noqa: E402
 import guest_proc  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 WITNESS_SOURCE = os.path.join(
     REPO_ROOT, "tests", "reference_c", "gpl_witness.bpf.c"
@@ -76,10 +76,6 @@ NOCALL_SOURCE_REL = os.path.join(
 )
 COUNTER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "tracepoint_counter", "counter.mojo"
-)
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
 )
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 
@@ -100,7 +96,7 @@ NOCALL_OBJECT_HASH = (
     "cee6f700492dad8e978cc2c4c98fa2d4dc09d74aed6405da5a0c58d38100b60e"
 )
 COUNTER_OBJECT_HASH = (
-    "b687af78c3056e2299929cd635044875f8369f9ca6e27f626c4f55c4def8b67a"
+    "9742927fffe8e5445b6f4c6429b34233c63632bbc0bd8aae6e015212827c9aae"
 )
 
 APACHE = "Apache-2.0 WITH LLVM-exception"
@@ -229,42 +225,12 @@ def build_control(source_rel, workdir, tag, want_hash):
 
 def build_counter(workdir):
     """Build the Mojo counter; assert the qualified object bytes."""
-    raw_path = os.path.join(workdir, "counter.ll")
-    adapted_path = os.path.join(workdir, "counter.bpf.ll")
-    object_path = os.path.join(workdir, "counter.bpf.o")
-    proc = guest_proc.compile_consumed(run_step,
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, COUNTER_SOURCE,
-        ], source=COUNTER_SOURCE,
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "frontend failed for %s: exit=%d stderr=%r"
-            % (COUNTER_SOURCE, proc.returncode, proc.stderr[-1000:])
+    try:
+        object_path = driver.build(
+            COUNTER_SOURCE, workdir, "counter", driver.beside(COUNTER_SOURCE)
         )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise ProofFailure(
-            "adapter failed for %s: %s%s"
-            % (COUNTER_SOURCE, proc.stdout[-500:], proc.stderr[-500:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "backend failed for %s: exit=%d stderr=%r"
-            % (COUNTER_SOURCE, proc.returncode, proc.stderr[-1000:])
-        )
+    except AssertionError as exc:
+        raise ProofFailure(str(exc)) from None
     observed = sha256_file(object_path)
     if observed != COUNTER_OBJECT_HASH:
         raise ProofFailure(

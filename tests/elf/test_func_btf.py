@@ -1,23 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """BTF FUNC/FUNC_PROTO: reader-positive plus emission split.
 
-The CO-RE route emits exactly one FUNC_PROTO + one FUNC
-'xdp_entry' pair; the map route emits no kind 12/13. The
-inspector decodes both kinds per UAPI. This suite pins the
-UAPI kind numbers, the decode rules on a synthetic blob
-(FUNC payload is the proto type id; FUNC_PROTO skips vlen
-params and its payload is the return type id; truncation
-raises MBPF402), the core-route emission pair and the
-map-route absence over the genuine pipeline
-(mojo -> adapter -> llc), cross-checked with bpftool.
+The CO-RE route emits exactly one FUNC_PROTO + one FUNC 'xdp_entry'
+pair; the map route emits no kind 12/13. The inspector decodes both
+kinds per UAPI. This suite pins the UAPI kind numbers, the decode
+rules on a synthetic blob (FUNC payload is the proto type id;
+FUNC_PROTO skips vlen params and its payload is the return type id;
+truncation raises MBPF402), the core-route emission pair and the
+map-route absence in built objects, cross-checked with bpftool.
 
-Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool``
-on PATH for the pipeline test. A missing tool is reported
-as an environment failure; a failing build step is a proof
-failure. Neither ever passes.
+Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool`` on PATH
+for the pipeline test. A missing tool is reported as an environment
+failure; a failing build step is a proof failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_func_btf.py``) or
-under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_func_btf.py``) or under
+any ``test_``-style runner. Standard library only.
 """
 import os
 import re
@@ -30,9 +27,10 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 from mojobpf.elf_reader import (  # noqa: E402
     ElfError,
     parse_elf,
@@ -46,7 +44,6 @@ ROUNDTRIP_SOURCE = os.path.join(
 CORE_SOURCE = os.path.join(
     REPO_ROOT, "tests", "core", "core_read.mojo"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 ADAPTER = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
 )
@@ -81,70 +78,17 @@ def check_tools(*tools):
 
 
 def build_object(source):
-    """Run the genuine three-step build; return the image bytes."""
+    """Build one source; return the object's bytes."""
     check_tools("mojo", "llc")
-    for path in (source, ADAPTER):
-        if not os.path.isfile(path):
-            raise EnvironmentFailure("missing repo file: %s" % path)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
-    workdir = tempfile.mkdtemp(prefix="mojo-func-elf-")
-    stem = os.path.splitext(os.path.basename(source))[0]
-    raw_path = os.path.join(workdir, stem + ".ll")
-    adapted_path = os.path.join(workdir, stem + ".bpf.ll")
-    object_path = os.path.join(workdir, stem + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo",
-            "build",
-            "--emit",
-            "llvm",
-            *FRONTEND_TARGET_FLAGS,
-            "-I",
-            SDK_INCLUDE,
-            "-o",
-            raw_path,
-            source,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
+    if source == CORE_SOURCE:
+        text = driver.manifest(
+            source, ("array", 1), profile="linux-bpfel-v3-core"
         )
-    proc = run_step(
-        [
-            sys.executable,
-            ADAPTER,
-            "--input",
-            raw_path,
-            "--output",
-            adapted_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(object_path, "rb") as handle:
-        return handle.read()
+        text = text.replace("core = false", "core = true").replace(
+            'value_type = "u64"', 'value_type = "bytes4096"')
+    else:
+        text = driver.manifest(source, ("array", 1))
+    return driver.build_parts(source, text)[2]
 
 
 def func_blob():

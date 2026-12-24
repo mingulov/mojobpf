@@ -1,34 +1,34 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Mutation sensitivity: the suites detect action and relocation defects.
 
-Proves that the project's acceptance checks catch real defects
-instead of passing vacuously, and that built objects stay
-standalone standard ELF: the sidecar-free load proof below shows a
-published object inspects, verifies, and dumps through stock
-readers from a directory containing only itself. Each mutation is
-shown to fail its suite before the fix and pass after the revert:
+Proves that the project's acceptance checks catch real defects instead
+of passing vacuously, and that built objects stay standalone standard
+ELF: the sidecar-free load proof below shows a published object
+inspects, verifies, and dumps through stock readers from a directory
+containing only itself. Each mutation is shown to fail its suite
+before the fix and pass after the revert:
 
 * Action mutation: ``classifier_mutated.mojo`` differs from the
   packet-classifier demo by exactly the inverted bit test, and both
-  objects build through the genuine pipeline. The differential
-  suite (``tests/differential/test_packets.py``, invoked unmodified
-  as a subprocess) fails against a probe carrying the same one-line
-  flip with exactly the predicted mismatch count, and passes
-  against the committed probe. The kernel accounting suite proves
-  the same mutant fails in-guest and the base passes.
-* Map-relocation mutation: the counter object must carry exactly
-  two ``R_BPF_64_64`` relocations against the declared map at its
-  two map-address loads. Zeroing one relocation entry in a copy
-  fails that structural check while the map BTF still dumps cleanly
-  (proving the failure is relocation-specific, not wholesale
-  corruption); restoring the 16 bytes passes again. The kernel
-  accounting suite proves the corrupted object then fails to load
-  in-guest while the intact object loads and runs.
+  objects build with ``mojobpf build``. The differential suite
+  (``tests/differential/test_packets.py``, invoked unmodified as a
+  subprocess) fails against a probe carrying the same one-line flip
+  with exactly the predicted mismatch count, and passes against the
+  committed probe. The kernel accounting suite proves the same mutant
+  fails in-guest and the base passes.
+* Map-relocation mutation: the counter object must carry exactly two
+  ``R_BPF_64_64`` relocations against the declared map at its two
+  map-address loads. Zeroing one relocation entry in a copy fails that
+  structural check while the map BTF still dumps cleanly (proving the
+  failure is relocation-specific, not wholesale corruption); restoring
+  the 16 bytes passes again. The kernel accounting suite proves the
+  corrupted object then fails to load in-guest while the intact object
+  loads and runs.
 
 Requires a working Mojo compiler, LLVM ``llc``, Clang's BPF backend
-inputs excluded (no C here), and ``bpftool`` on PATH. A missing
-tool is an environment failure; any other failure is a proof
-failure. Neither ever passes.
+inputs excluded (no C here), and ``bpftool`` on PATH. A missing tool
+is an environment failure; any other failure is a proof failure.
+Neither ever passes.
 
 Runnable directly (``python3 tests/elf/test_mutations.py``) or under
 any ``test_``-style runner. Standard library only.
@@ -45,15 +45,13 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 CLASSIFIER_DIR = os.path.join(REPO_ROOT, "examples", "packet_classifier")
 COUNTER_DIR = os.path.join(REPO_ROOT, "examples", "xdp_counter")
 CLASSIFIER_SOURCE = os.path.join(CLASSIFIER_DIR, "classifier.mojo")
 CLASSIFIER_MUTATED = os.path.join(CLASSIFIER_DIR, "classifier_mutated.mojo")
 COUNTER_SOURCE = os.path.join(COUNTER_DIR, "counter.mojo")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 PACKETS_SUITE = os.path.join(
     REPO_ROOT, "tests", "differential", "test_packets.py"
 )
@@ -69,14 +67,9 @@ REGRESSION_MANIFEST = os.path.join(
     "manifest.json",
 )
 
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
-import audit  # noqa: E402
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 from mojobpf import inspect as inspect_module  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 SHT_REL = 9
 R_BPF_64_64 = 1
@@ -110,43 +103,14 @@ def check_tools(*tools):
 
 
 def build_object(source, workdir, name):
-    """Run the genuine three-step build; return (raw_ir, object_path)."""
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS, "-I", SDK_INCLUDE,
-         "-o", raw_path, source]
+    """Build one source; return (raw_ir, object_path)."""
+    text = (
+        driver.manifest(source, ("array", 1))
+        if os.path.dirname(source).endswith("compile") else driver.beside(source)
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path, "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        ["llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-         adapted_path, "-o", object_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return raw_ir, object_path
+    path = driver.build(source, workdir, name, text, keep_ir=True)
+    with open(os.path.join(workdir, name + ".ll"), encoding="utf-8") as raw:
+        return raw.read(), path
 
 
 _CACHED = {}
@@ -287,8 +251,6 @@ def test_action_mutant_is_one_line():
 def test_action_mutant_builds_and_differs():
     base_ir, base_obj = built("classifier", CLASSIFIER_SOURCE)[:2]
     mut_ir, mut_obj = built("classifier_mut", CLASSIFIER_MUTATED)[:2]
-    assert audit.validate(base_ir) == "classifier"
-    assert audit.validate(mut_ir) == "classifier"
     with open(base_obj, "rb") as handle:
         base_image = handle.read()
     with open(mut_obj, "rb") as handle:
