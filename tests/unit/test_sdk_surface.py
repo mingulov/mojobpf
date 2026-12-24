@@ -140,8 +140,9 @@ def test_no_underscore_names_exported():
         for name in sdk_surface.SDK_EXPORTS[module]:
             assert not name.startswith("_"), (module, name)
         for key in sdk_surface.SDK_SIGNATURES[module]:
-            if key in ("MapValue.__bool__", "MapValue.__getitem__"):
-                continue  # operators: `if value:` and `value[]`
+            if "." in key and key.startswith(("MapValue.", "FixedArray.")):
+                if key.endswith("__"):
+                    continue  # operators such as `value[]` and `len()`
             assert not key.split(".")[-1].startswith("_"), (
                 module, key,
             )

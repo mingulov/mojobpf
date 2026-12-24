@@ -98,6 +98,7 @@ SDK_EXPORTS = {
         "BPF_ANY",
         "BPF_EXIST",
         "BPF_NOEXIST",
+        "FixedArray",
         "HashHandle",
         "HashMap",
         "LruHandle",
@@ -385,6 +386,21 @@ SDK_SIGNATURES = {
         "MapValue.__getitem__": (
             "@inline(.always) def __getitem__(self) -> "
             "ref[MutAnyOrigin] Self.V:"
+        ),
+        "FixedArray": (
+            "struct FixedArray[T: TrivialRegisterPassable, count: "
+            "Int]( Sized, TrivialRegisterPassable, _Array ):"
+        ),
+        "FixedArray.__getitem__": (
+            "@inline(.always) def __getitem__(ref self, index: Int) "
+            "-> ref[self] Self.T:"
+        ),
+        "FixedArray.__init__": (
+            "@inline(.always) def __init__(out self, *, fill: "
+            "Self.T):"
+        ),
+        "FixedArray.__len__": (
+            "@inline(.always) def __len__(self) -> Int:"
         ),
         "MapValue.add": (
             "@inline(.always) def add(self, amount: Self.V):"
