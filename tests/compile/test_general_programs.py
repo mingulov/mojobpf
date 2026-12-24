@@ -1320,6 +1320,113 @@ def test_numbers_of_a_socket_context_may_be_stored(tmp_path):
     assert machine.nonzero("hits") == {0: 1234}
 
 
+# Fill two words and put some of them into the packet. "beside" is another
+# variable, which must not reach the packet and must not change.
+COPY = HITS + """
+from mojobpf.helpers import bpf_skb_load_bytes, bpf_skb_store_bytes
+"""
+COPY_BODY = """\
+var length = (ctx.unsafe_bitcast[UInt32]())[unsafe_offset=0]
+var beside = Array[UInt32, 2](fill=0xAAAAAAAA)
+var words = Array[UInt32, 2](fill=0)
+var first = beside.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+var at = words.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+_ = bpf_skb_load_bytes(ctx, 4, first, 8)
+_ = bpf_skb_load_bytes(ctx, 12, at, 8)
+var wrong = bpf_skb_store_bytes(ctx, 0, {pointer}, {length}, 0)
+_ = hits.update(0, UInt64(first[unsafe_offset=0]))
+return Int32(wrong)
+"""
+NET = dict(profile="linux-bpfel-v3-net", program_type="tc",
+           section="classifier")
+
+
+@pytest.mark.parametrize("pointer, length, begin, size", [
+    ("at", "8", 12, lambda n: 8),
+    ("at.unsafe_offset(1)", "4", 16, lambda n: 4),
+    ("at", "Int32(max(min(length, 8), 1))", 12,
+     lambda n: max(min(n, 8), 1)),
+    ("at", "max(min(Int32(length), 8), 1)", 12,
+     lambda n: 1 if n > 0x7FFFFFFF else max(min(n, 8), 1)),
+    ("at", "Int32((length & 7) + 1)", 12, lambda n: (n & 7) + 1),
+    ("at.unsafe_offset(Int(length & 1))", "4",
+     None, lambda n: 4),
+], ids=["whole", "second", "minimum", "signed", "mask", "index"])
+def test_part_of_a_local_array_as_helper_memory(
+        tmp_path, pointer, length, begin, size):
+    path = built(
+        tmp_path,
+        program(COPY, COPY_BODY.format(pointer=pointer, length=length)),
+        runs=False, **NET)
+    for number in (0, 1, 4, 7, 8, 9, 200, 0xFFFFFFFF):
+        machine = Machine(path, section="classifier")
+        packet = bytes(range(100, 164))
+        context = number.to_bytes(4, "little") + bytes(188)
+        assert machine.run(packet, context) == 0
+        start = 12 + 4 * (number & 1) if begin is None else begin
+        count = size(number)
+        expected = packet[start:start + count] + packet[count:]
+        assert bytes(machine.now.packet) == expected, number
+        assert machine.read_map("hits") == {
+            0: int.from_bytes(packet[4:8], "little"),
+            **{key: 0 for key in range(1, 4)},
+        }
+
+
+@pytest.mark.parametrize("loop, count", [
+    ("for i in range(4):\n    {copy}", 4),
+    ("for i in range(10):\n    if i >= 3:\n        break\n    {copy}", 3),
+    ("for i in range(4):\n    if length == 0 or length > 4:\n"
+     "        return 9\n    {copy}", 4),
+    ("for i in range(4):\n    if length != 0:\n"
+     "        {copy}", 4),
+], ids=["range", "break", "test-in-the-loop", "not-equal"])
+def test_the_parts_of_a_local_array(tmp_path, loop, count):
+    """Copy the packet's first parts over the ones after byte 32."""
+    length = "4"
+    if "length" in loop:
+        length = "Int32(min(length, 4))" if "!=" in loop else "Int32(length)"
+    copy = ("_ = bpf_skb_load_bytes(ctx, Int32(i * 4), "
+            f"at.unsafe_offset(i), {length})")
+    body = """\
+var length = (ctx.unsafe_bitcast[UInt32]())[unsafe_offset=0]
+var parts = Array[UInt32, 4](fill=0)
+var at = parts.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+""" + loop.format(copy=copy) + """
+_ = hits.update(0, 1)
+return Int32(bpf_skb_store_bytes(ctx, 32, at, 16, 0))
+"""
+    path = built(tmp_path, program(COPY, body), runs=False, **NET)
+    machine = Machine(path, section="classifier")
+    packet = bytes(range(100, 164))
+    assert machine.run(packet, (4).to_bytes(4, "little") + bytes(188)) == 0
+    assert bytes(machine.now.packet) == (
+        packet[:32] + packet[:4 * count] + bytes(16 - 4 * count)
+        + packet[48:])
+
+
+@pytest.mark.parametrize("helper", ["store", "load"])
+@pytest.mark.parametrize("pointer, length, word", [
+    ("at", "16", "16 bytes at byte 0 of a local variable of 8 bytes"),
+    ("at.unsafe_offset(1)", "8", "8 bytes at byte 4"),
+    ("at", "Int32(length)", "length is not limited"),
+    ("at", "min(Int32(length), 8)", "length can be negative"),
+    ("at", "Int32(min(length, 8))", "length can be 0"),
+    ("at.unsafe_offset(Int(length))", "4", "position in it is not limited"),
+], ids=["longer", "past-the-end", "any-length", "signed", "empty",
+        "any-index"])
+def test_helper_memory_past_a_local_array(
+        tmp_path, helper, pointer, length, word):
+    call = "var wrong = bpf_skb_store_bytes(ctx, 0, "
+    body = COPY_BODY.format(pointer=pointer, length=length)
+    if helper == "load":
+        body = body.replace(call, "var wrong = bpf_skb_load_bytes(ctx, 0, ")
+        body = body.replace(f"{length}, 0)", f"{length})")
+        call = "var wrong = bpf_skb_load_bytes(ctx, 0, "
+    check_refusal(tmp_path, program(COPY, body), "MBPF314", call, (word,),
+                  "", **NET)
+
+
 def test_the_tracepoint_register_pointer_is_an_address(tmp_path):
     # The kernel keeps a pointer in the record's first eight bytes.
     statement = "_ = hits.update(0, ctx.unsafe_bitcast[UInt64]()[])"
