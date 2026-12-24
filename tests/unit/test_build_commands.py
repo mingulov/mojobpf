@@ -3733,7 +3733,7 @@ def test_interrupted_build_removes_workdir():
         )
     env = dict(os.environ, MOJOBPF_FIXTURE_MOJO="hang")
     proc = subprocess.Popen(
-        [sys.executable, driver],
+        [sys.executable, "-X", "faulthandler", driver],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -3752,9 +3752,12 @@ def test_interrupted_build_removes_workdir():
     try:
         _, stderr = proc.communicate(timeout=15)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise AssertionError("driver did not exit after SIGINT")
+        # Aborting writes the stack of every thread to stderr.
+        proc.send_signal(signal.SIGABRT)
+        _, stderr = proc.communicate(timeout=15)
+        raise AssertionError(
+            "driver did not exit after SIGINT: " + stderr[-4000:]
+        )
     assert proc.returncode != 0
     assert "KeyboardInterrupt" in stderr
     assert os.listdir(work_parent) == []
