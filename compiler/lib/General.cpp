@@ -2455,14 +2455,16 @@ private:
   }
 
   // The same for the passes that unroll loops. A template would count as a call
-  // there, so that fewer loops are unrolled; an annotation costs nothing. A
-  // divided loop counter stays visible, because it becomes a constant.
+  // there, so that fewer loops are unrolled; an annotation costs nothing. The
+  // analysis of loop counters looks through an annotation, but not through a
+  // freeze. Other analyses do the opposite, so this takes both. A divided loop
+  // counter stays visible, because it becomes a constant.
   void hideDivisionsOfInputs(Function &F) {
     replaceDivisions(F, [](IRBuilder<> &B, Instruction &I) -> Value * {
       if (!dependsOnInput(I)) return &I;
       Constant *None = ConstantPointerNull::get(B.getPtrTy());
-      return B.CreateIntrinsic(Intrinsic::annotation, {I.getType(), B.getPtrTy()},
-                               {&I, None, None, B.getInt32(0)});
+      return B.CreateFreeze(B.CreateIntrinsic(Intrinsic::annotation, {I.getType(), B.getPtrTy()},
+                                              {&I, None, None, B.getInt32(0)}));
     });
   }
 
@@ -2471,6 +2473,8 @@ private:
     for (Instruction &I : make_early_inc_range(instructions(F))) {
       auto *Call = dyn_cast<IntrinsicInst>(&I);
       if (!Call || Call->getIntrinsicID() != Intrinsic::annotation) continue;
+      for (User *U : Call->users())
+        if (isa<FreezeInst>(U)) U->replaceAllUsesWith(Call->getArgOperand(0));
       Call->replaceAllUsesWith(Call->getArgOperand(0));
       Call->eraseFromParent();
     }

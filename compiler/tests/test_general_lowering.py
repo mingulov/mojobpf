@@ -2051,20 +2051,27 @@ def test_limit_after_a_division_stays(tmp_path, operation, limit):
     assert machine.run(bytes(64)) == 2
 
 
+@pytest.mark.parametrize("start,first", [
+    (f"sub i64 %t, {KTIME - 6}", 6),
+    # LLVM knows that this and the counter together stay below 10.
+    ("urem i64 %t, 7", KTIME % 7),
+], ids=["number", "remainder"])
 @pytest.mark.parametrize("limit", ["%c = icmp ult i64 %x, 10",
                                    "%c = icmp ult i64 %x, 16",
                                    "%c = icmp slt i64 %x, 10",
                                    "%n = and i64 %x, 15"])
-def test_limit_after_a_division_stays_in_a_short_loop(tmp_path, limit):
+def test_limit_after_a_division_stays_in_a_short_loop(
+    tmp_path, limit, start, first
+):
     # The passes that unroll the loop know as much as llc does. The number is
-    # 6 + i in each round.
+    # first + i in each round.
     check = "icmp" in limit
     index = "%x" if check else "%n"
     text = module(f"""
   %a = alloca [16 x i8], align 8
   store [16 x i8] zeroinitializer, ptr %a
   %t = call i64 @__mojobpf_ktime_get_ns_v1()
-  %s = sub i64 %t, {KTIME - 6}
+  %s = {start}
   br label %loop
 loop:
   %i = phi i64 [ 0, %start ], [ %next, %after ]
@@ -2083,18 +2090,16 @@ after:
   %more = icmp ult i64 %next, 4
   br i1 %more, label %loop, label %done
 done:
-  %q = getelementptr i8, ptr %a, i64 6
+  %q = getelementptr i8, ptr %a, i64 {first}
   %w = load i32, ptr %q, align 1
   %v = zext i32 %w to i64{STORE}""")
     _, built = accepted(tmp_path, text)
     machine = Machine(built)
     assert machine.run(bytes(64)) == 2
     assert machine.read_map("m") == {1: 0x01010101}
-    kinds = [op for op, _, _, _ in machine.code]
-    assert kinds.count(0x97) == 4, "the loop is not unrolled"
-    limits = [op for op in kinds if op == 0x57 or op == 0x54 or (
-        op & 7 in (5, 6) and op >> 4 not in (0, 8, 9))]
-    assert len(limits) >= 4
+    lowered = (tmp_path / "out.ll").read_text()
+    assert "phi" not in lowered, "the loop is not unrolled"
+    assert len(re.findall("icmp .*, (9|10|16)|and i64 .*, 15", lowered)) == 4
 
 
 REMAINDERS, MORE = 5, 5
