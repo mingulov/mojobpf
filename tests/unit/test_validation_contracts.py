@@ -2056,7 +2056,8 @@ def test_validation_codes_never_overlap_adapter_codes():
     adapter = set()
     sources = [
         os.path.join(
-            root, "src", "mojobpf", "resources", "adapter", "audit.py"
+            root, "src", "mojobpf", "resources", "adapter",
+            "adapter_service.py",
         ),
     ]
     lib = os.path.join(root, "compiler", "lib")

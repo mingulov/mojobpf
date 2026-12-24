@@ -45,11 +45,7 @@ BYTESUM_MUTATED_SOURCE = os.path.join(
     "packet_counter_bytesum_mutated.mojo",
 )
 
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-import mojo_ir_adapter as adapter  # noqa: E402
 
 EM_BPF = 247
 ET_REL = 1
@@ -222,32 +218,6 @@ def decode_insns(code):
         else:
             offset += 8
     return insns
-
-
-def test_two_entry_btf_differs_by_one_word():
-    one = adapter.BTF_ASM_LINES
-    two = adapter.BTF_ASM_LINES_TWO
-    assert len(one) == 97 and len(two) == 97
-    diffs = [i for i, (a, b) in enumerate(zip(one, two)) if a != b]
-    assert diffs == [adapter.BTF_ENTRIES_INDEX], diffs
-    assert one[adapter.BTF_ENTRIES_INDEX] == ".long 1"
-    assert two[adapter.BTF_ENTRIES_INDEX] == ".long 2"
-    # The emitter generalizes to any declared count now (3 and 4
-    # entries are proven shapes), so the fail-loud boundary moved
-    # to unrepresentable values: a zero count and a foreign type.
-    # Type 5 (BPF_MAP_TYPE_PERCPU_HASH) is admitted since the
-    # per-CPU-hash leaf, so the foreign-type probe uses 3
-    # (BPF_MAP_TYPE_PROG_ARRAY, real but unsupported).
-    block3 = adapter.btf_block(entries=3)
-    assert ".long 3" in block3.replace("\\22", '"')
-    for bad in ({"entries": 0}, {"map_type": 3}):
-        try:
-            adapter.btf_block(**bad)
-        except adapter.AdapterError as exc:
-            assert exc.code == "MBPF301", (bad, exc.code)
-        else:
-            raise AssertionError("btf_block accepted %r" % (bad,))
-    print("PASS two-entry BTF flips exactly the max_entries bound")
 
 
 def test_combined_object_helpers_and_layout():

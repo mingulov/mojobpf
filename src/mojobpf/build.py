@@ -304,10 +304,8 @@ REQUIRED_BUILD_TOOLS = ("mojo", "llc", "bpftool")
 # Canonical frontend target: every ``mojo build`` this route runs pins
 # --target-cpu/--target-features to the frozen producer shape below,
 # so builds are byte-identical on any x86-64 host instead of tracking
-# the build machine's CPU. The pair must reproduce the adapter's
-# HOST_ATTRS pin exactly (see mojo_ir_adapter.py); the compiler and
-# build suites fail closed on any other spelling, and genuine-output
-# captures elsewhere must use these same flags.
+# the build machine's CPU. The pair must equal PRODUCER_CONTRACT in
+# toolchain.py; the unit tests compare them.
 FRONTEND_TARGET_CPU = "znver4"
 FRONTEND_TARGET_FEATURES = (
     "+adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,"
@@ -339,17 +337,9 @@ REGISTRY_PROGRAM_SECTIONS = frozenset(
 # The steps that a build's evidence names.
 BUILD_STEPS = ("mojo-frontend", "ir-adapter", "llc-backend")
 
-# Adapter implementation files sealed with the build: the service
-# wrapper itself (always) plus these siblings when present next
-# to it (the transform cannot run without its modules, neither
-# route admits a profile without the descriptor, and the parsed
-# gate qualifies no mode without its approval table).
-ADAPTER_SIBLING_FILES = (
-    "mojo_ir_adapter.py",
-    "audit.py",
-    "admission.json",
-    "target_proof_table.json",
-)
+# Files next to the adapter service that the lockfile pins and the build
+# seals together with it: the profiles that the service admits.
+ADAPTER_SIBLING_FILES = ("admission.json",)
 
 # How the LLVM BPF backend reports a frame past 512 bytes.
 BACKEND_STACK_MARKER = "BPF stack limit"

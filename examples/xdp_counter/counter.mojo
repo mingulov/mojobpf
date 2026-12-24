@@ -14,11 +14,9 @@
 # subset documentation for the single-entry map shape (one
 # reinterpretation, one read-modify-write pair, no cross-call
 # packet values). The packet workload whole — content action plus
-# both counters in one program — is the packet_counter example,
-# admitted under the combined count vector; partial combined forms
-# that match neither vector stay refused with named diagnostics
-# under tests/compile/counter_*_attempt.mojo. The context pointer
-# is accepted (the kernel passes it) but unused by this counter.
+# both counters in one program — is the packet_counter example. The
+# context pointer is accepted (the kernel passes it) but unused by
+# this counter.
 #
 # Pointer discipline mirrors the canonical round trip: the lookup
 # result is an unchecked integer (0 means null). The null check

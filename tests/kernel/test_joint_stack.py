@@ -2,9 +2,7 @@
 """Joint stack proof: MojoBPF-built object driven via libbpf-mojo.
 
 Builds ``tests/compile/map_roundtrip.mojo`` and its plus-two mutation
-through the genuine pipeline (``mojo build --emit llvm`` with the
-packaged SDK on the import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux guest
+with ``mojobpf build``, then boots one disposable Linux guest
 on the WP-5 joint lane and executes the bpftool baseline legs
 (load type xdp, userspace init key 0 to 41, one kernel test-run,
 independent read-back): base must observe 42, the rebuilt mutant 43,
@@ -37,7 +35,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,19 +42,15 @@ REPO_ROOT = os.path.dirname(
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
+import driver  # noqa: E402
 import lane_lock  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 BASE_SOURCE = os.path.join(COMPILE_DIR, "map_roundtrip.mojo")
 MUTATED_SOURCE = os.path.join(COMPILE_DIR, "map_roundtrip_mutated.mojo")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 DRIVER_SOURCE = os.path.join(REPO_ROOT, "tests", "kernel", "joint_driver.mojo")
 # Independent consumer inputs (read-only; never defaulted so a joint
 # run always names the exact consumer bytes under test):
@@ -167,59 +160,11 @@ def build_driver(source, workdir, import_dir):
     return driver_path
 
 
-@guest_proc.consumes_source
 def build_object(source, workdir, name):
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo",
-            "build",
-            "--emit",
-            "llvm",
-            *FRONTEND_TARGET_FLAGS,
-            "-I",
-            SDK_INCLUDE,
-            "-o",
-            raw_path,
-            source,
-        ]
+    """Build one object as a user does."""
+    return driver.build(
+        source, workdir, name, driver.manifest(source, ("array", 1))
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path, "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
 
 
 GUEST_SCRIPT = """#!/bin/bash
@@ -412,11 +357,9 @@ def guest_run():
     for tool in ("mojo", "llc", "vng", "git"):
         if shutil.which(tool) is None:
             raise EnvironmentFailure("%s not found on PATH" % tool)
-    for path in (BASE_SOURCE, MUTATED_SOURCE, DRIVER_SOURCE, ADAPTER):
+    for path in (BASE_SOURCE, MUTATED_SOURCE, DRIVER_SOURCE):
         if not os.path.isfile(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
     import_dir, so_path, lib_commit = lib_inputs()
     # Lease after tool checks, before staging and builds: an
     # unleased run refuses here with NOT_RUN before any guest

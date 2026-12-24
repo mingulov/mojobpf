@@ -125,7 +125,7 @@ def build_object(source, profile, core, value_type, max_entries):
 
     Uses build_project (route-selected like release builds)
     and asserts the parsed route ran, so the absence proof
-    covers the production emitter, not just Lane-A.
+    covers what users get.
     """
     check_tools("mojo", "llc")
     for path in (source, SERVICE, LOCKFILE):

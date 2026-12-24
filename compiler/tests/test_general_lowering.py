@@ -1866,6 +1866,7 @@ in:
     ("  %v = atomicrmw volatile add ptr %cell, i64 1 monotonic", "MBPF322",
      "volatile"),
     ("  %v = load volatile i64, ptr %cell", "MBPF322", "volatile"),
+    ("  fence seq_cst\n  %v = add i64 1, 1", "MBPF322", "atomic"),
     ("  %v = add i64 undef, 1", "MBPF311", "before it is set"),
     ("  %v = shl i64 %n, 64", "MBPF311", "64 bits"),
     ("  %v = add i64 %n, ptrtoint (ptr getelementptr inbounds (i8, "
@@ -1882,8 +1883,8 @@ in:
     ("  call void @llvm.trap()\n  %v = add i64 1, 1", "MBPF304",
      "llvm.trap"),
 ], ids=["atomic-sub", "atomic-16", "atomic-unaligned", "atomic-volatile",
-        "volatile", "undef", "shift", "constant", "wide",
-        "float", "variable-array", "intrinsic", "trap"])
+        "volatile", "fence", "undef", "shift", "constant",
+        "wide", "float", "variable-array", "intrinsic", "trap"])
 def test_instructions(tmp_path, body, code, word):
     refused(tmp_path, module(
         f"  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"
@@ -1896,6 +1897,13 @@ def test_a_path_that_does_not_return(tmp_path):
     refused(tmp_path, module(
         "  %v = add i64 1, 1\n  unreachable"
     ), "MBPF304", "instead of returning", line="unreachable")
+
+
+def test_an_instruction_that_bpf_does_not_have(tmp_path):
+    refused(tmp_path, module(
+        "  indirectbr ptr blockaddress(@entry, %on), [label %on]\n"
+        "on:\n  ret i32 2"
+    ), "MBPF321", "'indirectbr'")
 
 
 INTRINSICS = [

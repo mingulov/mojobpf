@@ -44,13 +44,6 @@ ROUNDTRIP_SOURCE = os.path.join(
 CORE_SOURCE = os.path.join(
     REPO_ROOT, "tests", "core", "core_read.mojo"
 )
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
-PACKAGED_ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter",
-    "mojo_ir_adapter.py",
-)
 UAPI_HEADER = "/usr/include/linux/btf.h"
 
 BTF_KIND_FUNC = 12
@@ -201,22 +194,6 @@ def test_core_route_emits_exact_func_pair():
     by_id = {index: (name, kind, payload)
              for index, (name, kind, payload) in enumerate(records, 1)}
     assert by_id[proto_ret][1] == 1, by_id[proto_ret]
-
-
-def test_adapter_debuginfo_lists_no_subprograms():
-    # The adapter synthesizes exactly one DISubprogram (xdp_entry,
-    # attached to the function definition) and the compile unit
-    # lists no `subprograms:` field. That shape does NOT prevent
-    # emission by itself (the core route emits the FUNC pair
-    # despite it); pin it so drift fails loudly and forces
-    # re-examination of the emission proofs above.
-    for path in (ADAPTER, PACKAGED_ADAPTER):
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
-        assert text.count("DISubprogram(") == 1, path
-        for line in text.splitlines():
-            if "!DICompileUnit(" in line:
-                assert "subprograms" not in line, line
 
 
 def main():

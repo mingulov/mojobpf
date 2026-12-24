@@ -35,13 +35,6 @@ sys.path.insert(
         os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"
     ),
 )
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "..",
-        "src", "mojobpf", "resources", "adapter",
-    ),
-)
 
 sys.path.insert(
     0,
@@ -50,7 +43,6 @@ sys.path.insert(
     ),
 )
 
-import audit  # noqa: E402
 from bpf_interp import PID_TGID, Machine  # noqa: E402
 import mojobpf.build as build_module  # noqa: E402
 from mojobpf.build import (  # noqa: E402
@@ -284,7 +276,7 @@ section = "xdp"
 """
 # The per-CPU-hash profile id is refused (MBPF101): manifests
 # built from this template exercise the refusal gate, never a
-# build. The retained Lane-A lowering bypasses manifests.
+# build.
 PERCPUHASH_MANIFEST_TEMPLATE = """\
 schema_version = 1
 
@@ -1933,11 +1925,6 @@ def test_tracepoint_matches_pins():
         observed = sha256_file(os.path.join(workdir, "trace_entry.raw.ll"))
         assert observed == pins["raw_ir"], observed
         with open(
-            os.path.join(workdir, "trace_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "tracepoint"
-        with open(
             os.path.join(out_dir, "tracepoint_obj.evidence.json"),
             encoding="utf-8",
         ) as handle:
@@ -2010,10 +1997,8 @@ def test_subprog_example_manifest_builds():
 def test_hash_example_manifest_builds():
     # The committed hash example manifest builds as-is through
     # build_project and reproduces the pinned object, so the
-    # example cannot drift from the qualified route. Post-flip
-    # the pin tracks parsed bytes (a stability pin); Lane-A
-    # equivalence lives one level down (helper imms, BTF kind
-    # and count, kernel suites).
+    # example cannot drift from the qualified route. The pin
+    # only shows that the object stays the same.
     check_tools()
     out_dir = tempfile.mkdtemp(prefix="build-hash-example-")
     result = build(HASH_MANIFEST, out_dir)
@@ -2049,11 +2034,6 @@ def test_event_matches_pins():
         assert workdir is not None
         observed = sha256_file(os.path.join(workdir, "trace_entry.raw.ll"))
         assert observed == pins["raw_ir"], observed
-        with open(
-            os.path.join(workdir, "trace_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "event"
         with open(
             os.path.join(out_dir, "event_obj.evidence.json"),
             encoding="utf-8",
@@ -2195,11 +2175,6 @@ def test_uprobe_matches_pins():
         assert workdir is not None
         observed = sha256_file(os.path.join(workdir, "uprobe_entry.raw.ll"))
         assert observed == pins["raw_ir"], observed
-        with open(
-            os.path.join(workdir, "uprobe_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "uprobe"
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -2294,11 +2269,6 @@ def test_core_matches_pins():
                 "%s mismatch: observed %s expected %s"
                 % (key, observed, pins[key])
             )
-        with open(
-            os.path.join(workdir, "xdp_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "core"
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -2333,11 +2303,6 @@ def _check_skb_pins(entry, pins_key, artifact):
         observed = sha256_file(
             os.path.join(workdir, "%s.raw.ll" % entry))
         assert observed == pins["raw_ir"], observed
-        with open(
-            os.path.join(workdir, "%s.raw.ll" % entry),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "skb"
         with open(
             os.path.join(out_dir, "%s.evidence.json" % artifact),
             encoding="utf-8",

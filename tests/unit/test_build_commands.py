@@ -7,8 +7,8 @@ logs, timeouts, failure safety), the versioned JSON adapter service
 the CLI (build/check/doctor/inspect exits, platform gate, packaged
 adapter default). Deterministic on any host:
 tool behavior comes from fixture scripts resolved through
-``search_paths`` or an isolated ``PATH``; only the adapter service and
-its sibling transform run for real (both need just Python).
+``search_paths`` or an isolated ``PATH``; only the adapter service runs
+for real (it needs just Python).
 
 Runnable under pytest (``python3 -m pytest tests/unit`` from the
 repository root) or directly (``python3
@@ -71,51 +71,25 @@ REPO_ROOT = os.path.dirname(
 SERVICE = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
 )
-SIBLING = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+CONTRACT = toolchain_module.PRODUCER_CONTRACT
+
+
+# The .BTF section of an object with one array map of one entry, so that
+# the build's comparison with the manifest reads honest attributes.
+FIXTURE_MAP_BTF_HEX = (
+    "9feb01001800000000000000140100001401000061000000000000000000000203000000"
+    "010000000000000104000000200000010000000000000003000000000200000004000000"
+    "020000000500000000000001040000002000000000000000000000020600000000000000"
+    "000000030000000002000000040000000400000000000000000000020800000000000000"
+    "000000030000000002000000040000000800000000000000000000020a00000000000000"
+    "000000030000000002000000040000000100000019000000040000042000000029000000"
+    "01000000000000002e000000050000004000000037000000070000008000000042000000"
+    "09000000c00000004e0000000000000e0b000000010000005b0000000100000f00000000"
+    "0c000000000000002000000000696e74005f5f41525241595f53495a455f545950455f5f"
+    "006d6f6a6f6270665f6d61705f6465660074797065006b65795f73697a650076616c7565"
+    "5f73697a65006d61785f656e7472696573006d6f6a6f6270665f6d617030002e6d617073"
+    "00"
 )
-
-
-def _assemble_btf(directives):
-    """Assemble fixed-block directives to section bytes (test only)."""
-    blob = bytearray()
-    for directive in directives:
-        parts = directive.split(None, 1)
-        op = parts[0]
-        if op == ".section":
-            continue
-        arg = parts[1]
-        if op == ".short":
-            blob += struct.pack("<H", int(arg))
-        elif op == ".byte":
-            blob += struct.pack("<B", int(arg))
-        elif op == ".long":
-            if arg.lstrip("-").isdigit():
-                blob += struct.pack("<i", int(arg))
-            else:
-                blob += b"\x00\x00\x00\x00"
-        elif op == ".ascii":
-            assert arg.startswith('"') and arg.endswith('"')
-            blob += arg[1:-1].encode("ascii")
-        else:
-            raise AssertionError("unknown directive %r" % (directive,))
-    return bytes(blob)
-
-
-def _adapter_btf_hex():
-    """Hex of the adapter's fixed one-entry array map-BTF block."""
-    spec = importlib.util.spec_from_file_location(
-        "fixture_adapter", SIBLING
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return _assemble_btf(module.BTF_ASM_LINES).hex()
-
-
-# Map-mode fixture builds carry the adapter's real fixed map-BTF
-# block (array, one entry) so the build's kind/count
-# reconciliation reads honest attributes.
-FIXTURE_MAP_BTF_HEX = _adapter_btf_hex()
 
 MOJO_FIXTURE = """\
 #!{python}
@@ -2256,16 +2230,11 @@ def write_opt_stub(parent, exit_code=0, stderr_text="", name="opt-stub"):
 
 
 def _verify_fixture_ir(extra=""):
-    # Bounded loop: these tests drive the service with a stub
-    # manifest, so the fixture must route Lane-A (straight-line
-    # classifiers take the parsed route, which needs a real
-    # manifest and the lowering binary).
-    sibling = load_module("mojo_ir_adapter_verify", SIBLING)
     ir_text = (
         'source_filename = "fixture"\n'
-        + sibling.HOST_DATALAYOUT + "\n"
-        + sibling.HOST_TRIPLE + "\n"
-        + sibling.ENTRY_DEFINE + "\n"
+        + CONTRACT["datalayout"] + "\n"
+        + CONTRACT["triple"] + "\n"
+        + "define dso_local i32 @xdp_entry(ptr noundef %0) #0 {\n"
         + "entry:\n"
         + "  %x = load i64, ptr %0, align 8\n"
         + "  br label %header\n"
@@ -2282,7 +2251,7 @@ def _verify_fixture_ir(extra=""):
     )
     if extra:
         ir_text += extra
-    return ir_text + "}\n" + sibling.HOST_ATTRS + "\n"
+    return ir_text + "}\n" + CONTRACT["attrs"] + "\n"
 
 
 def test_service_verify_accepts_valid_ir_with_stub_opt(
@@ -2317,8 +2286,6 @@ def test_service_verify_rejects_malformed_ir(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("MOJOBPF_OPT", stub)
     malformed = _verify_fixture_ir(extra="  br label %nosuch\n")
-    sibling = load_module("mojo_ir_adapter_verify_probe", SIBLING)
-    assert sibling.validate(malformed) == "classifier-loop"
     request = valid_service_request(parent, ir_text=malformed)
     code, response = run_service(request, parent)
     assert code == 1, response
@@ -2358,13 +2325,8 @@ def test_service_verify_missing_tool_is_loud(monkeypatch, tmp_path):
     assert diagnostic["remedy"]
 
 
-def test_producer_contract_matches_adapter_and_frontend():
-    sibling = load_module("mojo_ir_adapter_contract_check", SIBLING)
-    contract = toolchain_module.PRODUCER_CONTRACT
-    assert contract["datalayout"] == sibling.HOST_DATALAYOUT
-    assert contract["triple"] == sibling.HOST_TRIPLE
-    assert contract["attrs"] == sibling.HOST_ATTRS
-    assert tuple(contract["target_flags"]) == tuple(
+def test_producer_contract_matches_the_frontend_flags():
+    assert tuple(CONTRACT["target_flags"]) == tuple(
         build_module.FRONTEND_TARGET_FLAGS
     )
 
@@ -2418,15 +2380,14 @@ def _dialect_build(
         error = "main.mojo:1:1: error: fixture"
     parent = tempfile.mkdtemp(prefix="dialect-build-")
     bindir = write_tool_bindir(parent)
-    sibling = load_module("mojo_ir_adapter_drift", SIBLING)
     body = "\n".join(
         [
-            datalayout or sibling.HOST_DATALAYOUT,
-            sibling.HOST_TRIPLE,
+            datalayout or CONTRACT["datalayout"],
+            CONTRACT["triple"],
             "define dso_local i32 @xdp_entry(ptr noundef %0) #0 {",
             "  ret i32 2",
             "}",
-            attrs or sibling.HOST_ATTRS,
+            attrs or CONTRACT["attrs"],
         ]
     ) + "\n"
     probe = body.replace(attrs, probe_attrs) if probe_attrs else None
@@ -2519,18 +2480,16 @@ def test_the_fixed_probe_gets_the_time_limit_of_the_build(monkeypatch):
 
 
 def test_attributes_of_the_program_itself_are_not_drift():
-    sibling = load_module("mojo_ir_adapter_own_attrs", SIBLING)
     result, compiled = _dialect_build(
-        attrs="attributes #0 = { cold }", probe_attrs=sibling.HOST_ATTRS
+        attrs="attributes #0 = { cold }", probe_attrs=CONTRACT["attrs"]
     )
     assert result.success, result.diagnostics
     assert compiled == ["main.mojo", "dialect_probe.mojo"]
 
 
 def test_the_fixed_probe_runs_once_for_several_programs():
-    sibling = load_module("mojo_ir_adapter_two_programs", SIBLING)
     result, compiled = _dialect_build(
-        attrs="attributes #0 = { cold }", probe_attrs=sibling.HOST_ATTRS,
+        attrs="attributes #0 = { cold }", probe_attrs=CONTRACT["attrs"],
         programs=(("src/a.mojo", "xdp_entry"), ("src/b.mojo", "xdp_other")),
     )
     assert result.success, result.diagnostics
