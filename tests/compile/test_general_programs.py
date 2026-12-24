@@ -787,10 +787,11 @@ REFUSED = {
 }
 
 
-def check_refusal(tmp_path, source, code, line, words, remedy, **options):
+def check_refusal(tmp_path, source, code, line, words, remedy,
+                  stage="adapter.audit", **options):
     diagnostic = refused(tmp_path, source, **options)
     assert diagnostic.code == code, diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
+    assert diagnostic.stage == stage, diagnostic
     path, number, excerpt = diagnostic.location.split(":", 2)
     assert path == str(tmp_path / "project" / "prog.mojo"), diagnostic
     assert source.splitlines()[int(number) - 1] == excerpt[1:], diagnostic
@@ -1074,11 +1075,22 @@ def test_map_table_must_match_the_source(tmp_path, table, words):
     assert "[[maps]]" in diagnostic.remedy, diagnostic
 
 
+@pytest.mark.parametrize("entry,maps", [
+    ("anything", ""), ("xdp_entry", ""), ("xdp_entry", map_table("hits")),
+], ids=["free-entry", "fixed-entry", "listed"])
+def test_a_declared_map_that_no_operation_uses(tmp_path, entry, maps):
+    check_refusal(
+        tmp_path, program(HITS, "return 2\n", entry=entry), "MBPF338",
+        HITS, ("declares maps but never uses one",), "remove",
+        entry=entry, maps=maps, stage="build.frontend",
+    )
+
+
 def test_free_entry_names_need_source_declared_maps(tmp_path):
-    # Importing the new names is not enough: without a map operation the
-    # program keeps the 1.0.x rules.
+    # Importing the new names, or mentioning them, declares nothing.
     diagnostic = refused(
-        tmp_path, program(HITS, "return 2\n", entry="anything"),
+        tmp_path, program('# Not a map: ArrayMap["hits", UInt64, 4]',
+                          "return 2\n", entry="anything"),
         entry="anything",
     )
     assert diagnostic.code == "MBPF213", diagnostic

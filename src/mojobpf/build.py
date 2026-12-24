@@ -268,6 +268,7 @@ from .source_maps import (
     manifest_problem,
     object_problem,
     sources_declare_maps,
+    unused_declaration,
     unused_map_problem,
 )
 from .toolchain import (
@@ -2885,7 +2886,17 @@ def _build_stages(
 
         if adapted is None:
             if seal.native_bundle is None:
-                name_source_lines()
+                unused = None if has_source_maps(source_ir) else (
+                    _unused_declaration(manifest, index, source_ir)
+                )
+                if unused is not None:
+                    diagnostics[:] = [
+                        *(d for d in diagnostics
+                          if d.severity != SEVERITY_ERROR),
+                        unused,
+                    ]
+                else:
+                    name_source_lines()
             kept = _finish_workdir(request, workdir)
             return _fail_result(
                 diagnostics, commands, provenance, work_dir=kept
@@ -3036,8 +3047,19 @@ def _frontend_rules_outcome(
         )
     if has_source_maps(text):
         return text, None
-    return text, (
+    problem = (
         fixed_map_problem(manifest) or _fixed_program_problem(manifest, index)
+    )
+    if problem is not None:
+        problem = _unused_declaration(manifest, index, text) or problem
+    return text, problem
+
+
+def _unused_declaration(
+    manifest, index: int, ir_text: str
+) -> Diagnostic | None:
+    return unused_declaration(
+        manifest.manifest_path, manifest.programs[index].source, ir_text
     )
 
 

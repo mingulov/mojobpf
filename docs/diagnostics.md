@@ -220,6 +220,7 @@ Several of these codes do have a Mojo spelling there.
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
 | MBPF337 | Source-declared maps mixed with the 1.0 interface (`MapHandle`, `key_slot`, `RingbufHandle`) in one program |
+| MBPF338 | The source declares maps but the program never uses one, and it does not fit the 1.0 rules (stage `build.frontend`) |
 
 `MBPF310` can also come from stage `build.backend`, when a program
 exceeds the stack only after the backend has saved registers on it.
