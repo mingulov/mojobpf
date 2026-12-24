@@ -169,16 +169,10 @@ compare the paths and versions with `mojobpf doctor` and
 `llc --version`. For a deliberate local build, follow
 [Lockfile for your machine](#lockfile-for-your-machine) below.
 Resolve missing or broken tools (`MBPF103`) first. A missing guest
-runner is fine. The strict check gates Mojo, `llc` and `bpftool`;
-the build checks the lowering tool and `opt` separately.
-
-After the strict check, verify the two build tools separately.
-Both version outputs should identify LLVM 22.1.8:
-
-```bash
-"$MOJOBPF_LOWER" --version
-"${MOJOBPF_OPT:-$(llvm-config --bindir)/opt}" --version
-```
+runner is fine. The strict check gates Mojo, `llc` and `bpftool`, and
+that `mojobpf-lower` is there. It also lists `mojobpf-lower` and `opt`
+with version and hash. No lock pins those two, so check that both read
+`LLVM version 22.1.8`. Each build records them in its evidence.
 
 Then build and inspect the object:
 
@@ -193,7 +187,20 @@ mojobpf inspect --object out/xdp_counter.bpf.o \
 Look for `object out/xdp_counter.bpf.o (profile linux-bpfel-v3): ok`,
 the function `xdp_entry`, and helper IDs `1, 2` (map lookup and
 update). Keep `out/xdp_counter.evidence.json` with the object.
-This checks compilation and object structure. The
+This checks compilation and object structure.
+
+### Check it against a kernel
+
+With virtme-ng, QEMU and a kernel image that you can read, load the
+object in a disposable virtual machine:
+
+```bash
+mojobpf verify --kernel --object out/xdp_counter.bpf.o
+```
+
+It uses your own tools and your machine's kernel, and needs no lock
+file. [Step 7 of the quickstart](quickstart.md#7-load-in-a-disposable-guest)
+lists the packages and the options. The
 [quickstart](quickstart.md) shows how to write the project yourself
 and separates the optional guest tests.
 
@@ -328,14 +335,14 @@ start together:
 | `unit` | the unit lane, with tool supervision |
 | `compiler 1/3` to `3/3` | the compiler lane, split by `--shard` |
 | `package` | the package lane |
-| `quickstart` | the first-user build in clean Ubuntu and Fedora containers |
+| `quickstart` | the first-user build in clean Ubuntu and Fedora containers, then every command of the [quickstart](quickstart.md) on Ubuntu |
 | `kernel` | the kernel suites in KVM guests, from `kernel.yml` |
 | `ci` | nothing; it fails unless every other job succeeded |
 
 A pull request is tested as GitHub would merge it into `main`, on Linux
 6.12. A push to `main` runs the kernel suites on all five supported
-kernels. Only the `kernel` job loads BPF programs, in disposable guests,
-and it fails when the runner has no KVM.
+kernels. Only the `kernel` and `quickstart` jobs load BPF programs, in
+disposable guests. The `kernel` job fails when the runner has no KVM.
 
 Each lane uses the canonical interpreter above. The jobs also install a
 pinned bubblewrap package and allow unprivileged user namespaces, which
