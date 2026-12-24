@@ -332,7 +332,8 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   program without the test; the kernel does not.
 * `update(key, value, flags=0)` and `delete(key)` return 0 or a
   negative kernel error code. All three update flags work. `delete`
-  always fails on arrays.
+  always fails on arrays. An array with 4 entries has the keys 0 to 3;
+  the build refuses a larger constant key with `MBPF307`.
 * `value[] += 1` is not atomic: when several CPUs change one entry at
   the same time, counts get lost. `value.add(n)` adds in one step and
   loses nothing
@@ -594,9 +595,11 @@ a support claim (see [compatibility](compatibility.md)).
   `tests/elf/test_generalized_maps.py::test_mixed_percpuhash_percpu_refused`).
 * `key_slot()` / `key_slot1()` / `key_slot2()` / `key_slot3()`:
   a new key that holds 0, 1, 2 or 3. Every call gives a key of its
-  own, which a later call does not change. On an array, a key past
-  the last entry finds nothing
+  own, which a later call does not change
   (`compiler/tests/test_manifest_maps.py::test_each_slot_keeps_its_own_content`).
+  On an array, a key past the last entry finds nothing. If the key is a
+  constant, the build refuses it with `MBPF307`
+  (`compiler/tests/test_manifest_maps.py::test_a_constant_key_past_the_last_entry`).
 * `value_slot()`: a new value to store through, one for each call.
   A slot is used in the round of a loop that makes it; keeping it
   after that round is refused with `MBPF318`

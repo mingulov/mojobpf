@@ -213,7 +213,7 @@ Several of these codes do have a Mojo spelling there.
 | MBPF304 | A path that aborts, a block copy too long for BPF, or an operation LLVM cannot turn into BPF |
 | MBPF305 | Floating point, integers over 64 bits, vectors, or a large struct or array copied as one value |
 | MBPF306 | Inline assembly that is not the SDK's |
-| MBPF307 | A reserved ring buffer record that is not submitted or discarded once on every path, a second reservation before that, a second `unsafe_reserve_ptr`, or a map handle that is used as a number. Also a value slot that is used but never written |
+| MBPF307 | A reserved ring buffer record that is not submitted or discarded once on every path, a second reservation before that, a second `unsafe_reserve_ptr`, or a map handle that is used as a number. Also a constant key past the last entry of an array map, and a value slot that is used but never written |
 | MBPF309 | Constant or global data, such as a string or a lookup table |
 | MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
 | MBPF311 | A value used before it is set, a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
