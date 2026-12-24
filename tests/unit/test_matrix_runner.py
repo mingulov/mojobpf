@@ -6161,6 +6161,10 @@ def test_gating_merge_excuses_only_the_pinned_exclusion():
                 return _merge_rejection_text(runner, args, out)
             with redirect_stdout(printed):
                 assert runner.main(args) == 0
+            with open(os.path.join(out, "matrix-report.json")) as handle:
+                assert json.load(handle)["excluded"] == {
+                    "v6.12-kvm": [], "v7.4-kvm": ["packaging-installed"],
+                }
         return printed.getvalue()
 
     one = ("packaging-installed",)
