@@ -153,7 +153,7 @@ divisor is zero. As a second defense, every value that is stored, added
 in a map or returned is frozen, and every operand that the optimizations
 of the lowering have made undefined becomes zero after the last of them.
 Such a store then stays, instead of leaving old stack bytes in its place
-(`compiler/tests/test_general_lowering.py::test_a_divisor_that_unrolling_makes_zero`).
+(`compiler/tests/test_general_lowering.py::test_an_undefined_result_is_written_as_zero`).
 This neither makes the value right nor covers what only `llc` would find
 undefined; the definitions above do both.
 Memory is the exception: a program that indexes a local array out of

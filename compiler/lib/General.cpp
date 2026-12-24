@@ -1255,15 +1255,7 @@ private:
       freezeResults(*F);
       if (clearStack(*F, Locals[F])) WithCopies.insert(F);
     }
-    for (Function *F : functions()) {
-      // Zeros in a loop would count towards the size up to which it is unrolled.
-      if (WithCopies.contains(F)) removeDeadStores(*F);
-      unrollLoops(*F);
-      if (!Locals[F].empty()) removeDeadStores(*F);
-      zeroUndefined(*F);
-      if (!Locals[F].empty()) hideStackOffsets(*F);
-      putLoopHeadsFirst(*F);
-    }
+    for (Function *F : functions()) optimize(*F, !Locals[F].empty(), WithCopies.contains(F));
     if (!Maps.empty()) {
       SmallVector<MapDescription, 8> Rows;
       for (const MapFacts &X : Maps)
@@ -1277,15 +1269,34 @@ private:
     return Error::success();
   }
 
-  Error retarget() {
+public:
+  Error createMachine() {
     LLVMInitializeBPFTargetInfo();
     LLVMInitializeBPFTarget();
     LLVMInitializeBPFTargetMC();
-    const Triple Target("bpfel-unknown-none");
     std::string Problem;
     const auto *BPF = TargetRegistry::lookupTarget(Target, Problem);
     if (!BPF) return internal("LLVM has no BPF target: " + Problem);
     Machine.reset(BPF->createTargetMachine(Target, "v3", "", TargetOptions(), Reloc::Static));
+    return Error::success();
+  }
+
+  // The optimizations and what has to follow them.
+  void optimize(Function &F, bool HasLocals, bool HasCopies) {
+    // Zeros in a loop would count towards the size up to which it is unrolled.
+    if (HasCopies) removeDeadStores(F);
+    unrollLoops(F);
+    if (HasLocals) removeDeadStores(F);
+    zeroUndefined(F);
+    if (HasLocals) hideStackOffsets(F);
+    putLoopHeadsFirst(F);
+  }
+
+private:
+  const Triple Target{"bpfel-unknown-none"};
+
+  Error retarget() {
+    if (auto E = createMachine()) return E;
     M.setTargetTriple(Target);
     M.setDataLayout(Machine->createDataLayout());
     Entry->setSection(Spec.Section);
@@ -1638,6 +1649,15 @@ void recordInputLines(Module &M, const AsmParserContext &Context) {
         I.setDebugLoc(DILocation::get(M.getContext(), At->Start.Line + 1, 0, Scope));
   }
   B.finalize();
+}
+
+Error optimizeForTest(Module &M) {
+  const GeneralSpec None;
+  GeneralLowering Lowering(M, None);
+  if (auto E = Lowering.createMachine()) return E;
+  for (Function &F : M)
+    if (!F.isDeclaration()) Lowering.optimize(F, /*HasLocals=*/true, /*HasCopies=*/true);
+  return Error::success();
 }
 
 Error lowerGeneral(Module &M, const GeneralSpec &Spec, json::Object &Report) {

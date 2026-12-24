@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Test bindings exercise the production analysis; they never admit emission.
 #include "mojobpf/Audit.h"
+#include "mojobpf/General.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/ModuleSlotTracker.h"
@@ -46,7 +47,8 @@ int main(int argc, char **argv) {
   InitLLVM Init(argc, argv);
   cl::HideUnrelatedOptions(Options);
   if (!cl::ParseCommandLineOptions(argc, argv, "MojoBPF analysis-only test driver\n", &errs())) return 2;
-  if (Analysis != "key-freshness" && Analysis != "pointer-stores" && Analysis != "lowered")
+  if (Analysis != "key-freshness" && Analysis != "pointer-stores" && Analysis != "lowered" &&
+      Analysis != "optimized")
     return report(bindingFailure("unknown analysis mode"), 2);
   auto InputBytes = MemoryBuffer::getFile(Input, false, false);
   auto BindingBytes = MemoryBuffer::getFile(BindingsPath, false, false);
@@ -84,6 +86,11 @@ int main(int argc, char **argv) {
   }
   if (DebugInfoDiscarded)
     return report(mojobpf::compilerError("MBPF319", "adapter.target", "LLVM reader discarded unsupported input debug metadata"));
+  if (Analysis == "optimized") {
+    if (auto E = mojobpf::optimizeForTest(*M)) return report(std::move(E));
+    M->print(outs(), nullptr);
+    return 0;
+  }
   if (Analysis == "lowered") {
     auto Spec = mojobpf::readLoweringSpec((*BindingBytes)->getBuffer());
     if (!Spec) return report(Spec.takeError(), 2);
