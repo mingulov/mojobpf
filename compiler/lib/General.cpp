@@ -53,6 +53,7 @@
 #include "llvm/Transforms/Scalar/Scalarizer.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/SimplifyIndVar.h"
 #include <map>
@@ -395,6 +396,9 @@ struct FullUnroll : PassInfoMixin<FullUnroll> {
   explicit FullUnroll(bool &Done) : Done(Done) {}
   PreservedAnalyses run(Loop &L, LoopAnalysisManager &AM, LoopStandardAnalysisResults &AR,
                         LPMUpdater &U) {
+    // That pass also peels rounds off a loop that stays, but not off one that
+    // has been peeled as often as LLVM allows.
+    addStringMetadataToLoop(&L, "llvm.loop.peeled.count", 1000);
     PreservedAnalyses Kept = LoopFullUnrollPass().run(L, AM, AR, U);
     Done |= !Kept.areAllPreserved();
     return Kept;
@@ -1220,15 +1224,18 @@ private:
     }
   }
 
-  // Unroll short loops with a constant number of rounds completely, by the
-  // same pass and limits as clang -O2. Linux 7.4 refuses some loops over
-  // packet bytes that older kernels follow round by round. This comes after
-  // the checks and the zeros, so that LLVM's limits decide neither what is
-  // refused nor what an unset array element holds.
+  // Unroll short loops with a constant number of rounds, by the same pass and
+  // limits as clang -O2: completely or not at all. Linux 7.4 refuses some
+  // loops over packet bytes that older kernels follow round by round. This
+  // comes after the checks and the zeros, so that LLVM's limits decide neither
+  // what is refused nor what an unset array element holds.
   void unrollLoops(Function &F) {
     // The unroller counts the rounds and the cost of loops in clang's form,
     // with the test at the end and without empty blocks. That form gains
-    // nothing if no loop is unrolled, so try it on a copy.
+    // nothing if no loop is unrolled, so try it on a copy. If one is, the
+    // other loops of the function keep that form too. A stepped range stays a
+    // loop: it carries a second value, whether its counter has wrapped, and
+    // LLVM would need more passes to see that it never does.
     ValueToValueMapTy Copied;
     Function *Copy = CloneFunction(&F, Copied);
     bool Unrolled = false;

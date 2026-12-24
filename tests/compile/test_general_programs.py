@@ -634,6 +634,35 @@ def test_division_by_zero_is_defined(tmp_path, body, row):
     compare(path, model, ("out",))
 
 
+@pytest.mark.parametrize("loop,rounds,unrolled", [
+    ("for i in range(0, 12, 3):\n", range(0, 12, 3), False),
+    ("for i in range(9, 0, -4):\n", range(9, 0, -4), False),
+    ("for k in range(4):\n    var i = k * 3\n", range(0, 12, 3), True),
+], ids=["up", "down", "multiplied"])
+def test_loop_with_steps(tmp_path, loop, rounds, unrolled):
+    # docs/sdk.md recommends the last form where a loop must not remain.
+    path = built(tmp_path, program(
+        'comptime seen = ArrayMap["seen", UInt64, 256]',
+        GUARD.format(need=20) + loop + """\
+    var hit = seen.lookup(UInt32(load_u8(data, i)))
+    if hit:
+        hit[] += 1
+return 2
+""",
+    ))
+    if unrolled:
+        assert backward_jumps(path) == 0
+
+    def model(state, packet):
+        if len(packet) < 20:
+            return DROP
+        for i in rounds:
+            bump(state["seen"], packet[i])
+        return PASS
+
+    compare(path, model, ("seen",))
+
+
 def test_local_array_on_the_stack(tmp_path):
     path = built(tmp_path, program(
         "from std.collections import Array\n"

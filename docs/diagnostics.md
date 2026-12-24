@@ -224,6 +224,13 @@ Several of these codes do have a Mojo spelling there.
 
 `MBPF310` can also come from stage `build.backend`, when a program
 exceeds the stack only after the backend has saved registers on it.
+Unrolled loops can keep more values and so need more of it.
+
+Two reads of something unset are not refused, because they are defined
+as zero: an element of a local array, and a field that only some of the
+alternatives of a choice set, such as the value of an empty `Optional`
+read with `unsafe_value()` or behind `or_else`.
+
 Before the driver has compiled the source it cannot tell for certain
 whether these rules apply. `MBPF205` and `MBPF213`-`MBPF217` for the
 1.0 interface are then reported after the frontend instead of before.

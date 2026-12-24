@@ -110,11 +110,13 @@ names, map names, helper counts, loops and arithmetic are free:
    stack slots are placed by LLVM. A local array starts as zeros, except
    where the compiler can show that the program writes it first.
 
-After these checks, short loops with a constant number of rounds are
-unrolled by LLVM's full-unroll pass with its usual limits, because
-Linux 7.4 refuses some loops over packet bytes that it accepts as
-straight code. This happens last, so it cannot change what is refused
+After these checks, LLVM's full-unroll pass unrolls short loops with a
+constant number of rounds, because Linux 7.4 refuses some loops over
+packet bytes that it accepts as straight code
 (`tests/compile/test_general_programs.py::test_short_search_loop_is_unrolled`).
+Its usual limits apply, and a range with a step stays a loop. Unrolling
+comes after the checks, so it changes only one refusal: an unrolled loop
+can need more stack for the values it keeps, or less.
 
 LLVM may assume that an operation without a defined result never happens;
 BPF gives every operation a result. So before the first optimization, the
