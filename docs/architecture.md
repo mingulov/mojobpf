@@ -126,12 +126,25 @@ Its usual limits apply, and a range with a step stays a loop. Unrolling
 comes after the checks, so it changes only one refusal: an unrolled loop
 can need more stack for the values it keeps, or less.
 
-`llc` adds an offset to the address of a local variable with `|=` where the
-bits of the two cannot overlap, and the kernel refuses that on an address. So
-the lowering passes every variable offset into a local variable through an
-empty assembly template, about which `llc` knows nothing. That emits no
-instruction, and the kernel still sees the limits of the offset
-(`compiler/tests/test_general_lowering.py::test_variable_index_into_a_local_array`).
+The kernel has to see the limits of every index, and three things that LLVM
+does stand in its way. After the last optimization the lowering therefore
+
+- makes a signed comparison unsigned if LLVM knows that no side is negative,
+  because the kernel learns only one limit from a signed one
+  (`compiler/tests/test_general_lowering.py::test_signed_comparison_of_numbers_that_are_not_negative`);
+- computes the address of an element in the block that uses it, not before
+  the check of the index
+  (`compiler/tests/test_general_lowering.py::test_address_is_computed_after_the_check_of_its_index`);
+- passes a variable offset into a local variable, also one chosen from two
+  constants, through an empty assembly template. `llc` would add it with `|=`
+  where the bits of offset and address cannot overlap, and the kernel refuses
+  that on an address
+  (`compiler/tests/test_general_lowering.py::test_variable_index_into_a_local_array`,
+  `compiler/tests/test_general_lowering.py::test_address_chosen_inside_a_local_array`).
+
+It also writes signed minimum and maximum as a comparison and a select,
+because `llc` 22.1.8 can give wrong results for the intrinsics
+(`compiler/tests/test_general_lowering.py::test_minimum_compared_in_a_loop`).
 
 Linux 6.6 refuses a loop whose last instruction runs on into the loop's
 first one; only a jump may close a loop. `llc` sometimes makes such a loop,

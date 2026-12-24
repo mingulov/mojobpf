@@ -1303,6 +1303,7 @@ public:
     zeroUndefined(F);
     expandSignedMinMax(F);
     compareUnsigned(F);
+    addressWhereUsed(F);
     if (HasLocals) hideStackOffsets(F);
     putLoopHeadsFirst(F);
   }
@@ -1506,9 +1507,42 @@ private:
     for (Instruction &I : instructions(F)) {
       auto *C = dyn_cast<ICmpInst>(&I);
       if (!C || !C->isSigned()) continue;
+      // llc makes "x != 0" of "x >= 1" if it is unsigned, and from that Linux 6.6
+      // learns no lower bound. So leave a test for zero signed.
+      const bool Left = isa<ConstantInt>(C->getOperand(0));
+      if (auto *Limit = dyn_cast<ConstantInt>(C->getOperand(Left ? 0 : 1))) {
+        auto Fits = ConstantRange::makeExactICmpRegion(
+            ICmpInst::getUnsignedPredicate(Left ? C->getSwappedPredicate() : C->getPredicate()),
+            Limit->getValue());
+        if (Fits.isSingleElement() || Fits.inverse().isSingleElement()) continue;
+      }
       const SimplifyQuery Here(M.getDataLayout(), C);
       if (isKnownNonNegative(C->getOperand(0), Here) && isKnownNonNegative(C->getOperand(1), Here))
         C->setPredicate(C->getUnsignedPredicate());
+    }
+  }
+
+  // Mojo computes the address of an element as early as it can, also before the
+  // check of its index. The kernel refuses to add a number without bounds to an
+  // address, even if the sum is used only after the check. So compute it in
+  // each block that uses it.
+  void addressWhereUsed(Function &F) {
+    SmallVector<GetElementPtrInst *, 16> Early;
+    for (Instruction &I : instructions(F))
+      if (auto *G = dyn_cast<GetElementPtrInst>(&I)) Early.push_back(G);
+    // Users come after what they use, so this also moves an address that
+    // another one is computed from.
+    for (GetElementPtrInst *G : reverse(Early)) {
+      SmallDenseMap<BasicBlock *, Instruction *> Copies;
+      for (Use &U : make_early_inc_range(G->uses())) {
+        auto *User = cast<Instruction>(U.getUser());
+        BasicBlock *Block = User->getParent();
+        if (Block == G->getParent() || isa<PHINode>(User)) continue;
+        Instruction *&Copy = Copies[Block];
+        if (!Copy) Copy = G->clone(), Copy->insertBefore(*Block, Block->getFirstInsertionPt());
+        U.set(Copy);
+      }
+      if (G->use_empty()) G->eraseFromParent();
     }
   }
 
