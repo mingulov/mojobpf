@@ -156,6 +156,7 @@ def guest_plan():
             objects.append({
                 "tag": tag, "object": tag + ".o",
                 "kind": program.kind if program else "xdp",
+                "rounds": program.rounds if program else 0,
             })
     return {
         "packets": {

@@ -7,13 +7,16 @@ PLAN is a JSON file::
 
     {"packets": {"xdp": [hex, ...], "tc": [hex, ...]},
      "objects": [{"tag": ..., "object": file,
-                  "kind": "xdp" | "tc" | "tracepoint"}, ...]}
+                  "kind": "xdp" | "tc" | "tracepoint",
+                  "rounds": 0 or more}, ...]}
 
 bpftool loads each object with fresh maps. The packets then go through
 the bpf() syscall directly, because one process per packet would take
 minutes. Everything runs on CPU 0, so per-CPU maps have one writer; all
-CPUs are read back. For each object one line ``CORPUS {json}`` reports the
-observation that ``corpus.py`` describes, or why the load failed.
+CPUs are read back. With ``rounds``, all CPUs first run each packet that
+many times at once, which shows whether updates get lost. For each object
+one line ``CORPUS {json}`` reports the observation that ``corpus.py``
+describes, or why the load failed.
 
 Tracepoint programs cannot be test-run. They are attached to getpid for
 a moment, while this process and a child of it make a few calls.
@@ -145,13 +148,13 @@ def shorten(log):
     return log[-2 * LOG_LIMIT:]
 
 
-def run_packets(program, packets):
+def run_packets(program, packets, repeat=1):
     returns = []
     for index, packet in enumerate(packets):
         data = ctypes.create_string_buffer(packet, len(packet))
         request = attributes(
             "<IIIIQQII", program, 0, len(packet), 0,
-            ctypes.addressof(data), 0, 1, 0,
+            ctypes.addressof(data), 0, repeat, 0,
         )
         try:
             bpf(PROG_TEST_RUN, request)
@@ -161,6 +164,31 @@ def run_packets(program, packets):
             )) from exc
         returns.append(struct.unpack_from("<I", request, 4)[0])
     return returns
+
+
+def run_on_all_cpus(program, packets, rounds, cpus):
+    """Run the packets on every CPU, all starting at the same moment."""
+    if cpus < 2:
+        raise ValueError("the guest has only one CPU")
+    waiting, start = os.pipe()
+    children = []
+    for cpu in range(cpus):
+        child = os.fork()
+        if child == 0:
+            status = 1
+            try:
+                os.close(start)
+                os.sched_setaffinity(0, {cpu})
+                os.read(waiting, 1)
+                run_packets(program, packets, rounds)
+                status = 0
+            finally:
+                os._exit(status)
+        children.append(child)
+    os.close(waiting)
+    os.close(start)  # ends the read of every child
+    if any([os.waitpid(child, 0)[1] for child in children]):
+        raise ValueError("a run on one of %d CPUs failed" % cpus)
 
 
 def run_tracepoint(program):
@@ -220,6 +248,10 @@ def observe(bpftool, item, packets, cpus):
             maps["watched"].store(bytes(4), struct.pack("<I", os.getpid()))
             run_tracepoint(program)
         else:
+            if item["rounds"]:
+                run_on_all_cpus(
+                    program, packets[item["kind"]], item["rounds"], cpus
+                )
             returns = run_packets(program, packets[item["kind"]])
         return {
             "loaded": True,
