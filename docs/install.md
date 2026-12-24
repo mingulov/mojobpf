@@ -81,43 +81,40 @@ build from the exact release sources with that backend version.
 Compare extracted contents; wheel timestamps can change the container
 hash. A later checkout's README also changes the wheel metadata.
 
-## Verify release provenance
+## Verify a release
 
-For a release whose notes say it was built by the attested GitHub Actions
-pipeline, use [GitHub CLI](https://cli.github.com/) 2.102.0 or later (the
-release workflow pins 2.108.0). Older releases use their original checksum
-verification above; absence of an attestation is not a successful check.
-
-Run this from a trusted source checkout. Replace `vX.Y.Z` and confirm the
-maintainer ED25519 fingerprint
-`SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo` independently before
-trusting `docs/allowed_signers`. Authenticate `gh` for GitHub if necessary.
+You need Git and the [GitHub CLI](https://cli.github.com/), signed in with
+`gh auth login`. Run this in a clone of the repository that you trust. The
+maintainer's key in `docs/allowed_signers` has the fingerprint
+`SHA256:4SdMsG72+xOBHpyoHX9GDELA30Q9ulAlcRhBlDv/djo`.
 
 ```bash
 set -euo pipefail
 repo=mingulov/mojobpf
-tag=vX.Y.Z
-version="${tag#v}"
-git fetch https://github.com/"$repo".git "refs/tags/$tag:refs/tags/$tag"
-git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "refs/tags/$tag"
-commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
-dl=$(mktemp -d)
-gh release download "$tag" --repo "$repo" --dir "$dl"
-for asset in "mojobpf-$version-py3-none-any.whl" "mojobpf-$version.tar.gz" \
-    "mojobpf-$version.cyclonedx.json" "mojobpf-$version-sdist.cyclonedx.json" \
-    "checksums-$version.md" "evidence-$version.md" SHA256SUMS; do
-  gh attestation verify "$dl/$asset" --repo "$repo" \
+tag=v1.0.3
+git fetch "https://github.com/$repo.git" "refs/tags/$tag:refs/tags/$tag"
+git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag "$tag"
+commit=$(git rev-parse "$tag^{commit}")
+files=$(mktemp -d)
+gh release download "$tag" --repo "$repo" --dir "$files"
+gh attestation verify "$files/SHA256SUMS" --repo "$repo" \
     --signer-workflow "$repo/.github/workflows/release.yml" \
-    --signer-digest "$commit" --source-ref "refs/tags/$tag" --source-digest "$commit" \
-    --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1
-done
-(cd "$dl" && sha256sum --strict --check SHA256SUMS)
+    --source-ref "refs/tags/$tag" --source-digest "$commit" \
+    --deny-self-hosted-runners
+(cd "$files" && sed 's#  .*/#  #' SHA256SUMS | sha256sum --strict --check)
 ```
 
-Only the named release assets are covered, not GitHub's automatically
-generated source snapshots. A valid attestation proves where the file
-was built and binds its digest; it does not by itself prove behavior
-or supported kernel coverage. See the attached evidence record for that.
+The tag names the commit, the attestation says that the release workflow
+made `SHA256SUMS` from that commit, and `SHA256SUMS` covers every other
+file. The `sed` command drops the directories that the 1.0.2 file lists.
+GitHub's own "Source code" archives are not covered.
+
+Release 1.0.1 has no `SHA256SUMS`. Verify the attestation of its wheel and
+its `.tar.gz` in the same way. Earlier versions exist only as tags.
+
+This proves where the files come from, not how they behave. Releases
+after 1.0.3 include the kernel test report. Earlier ones include a written
+evidence record.
 
 ## Requirements
 

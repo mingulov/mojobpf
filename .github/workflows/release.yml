@@ -1,268 +1,150 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Only an owner-created, reviewed, signed stable tag can reach this workflow.
-# No jobs have both an OIDC attestation grant and release write permission.
-name: release-draft
+# Turn a signed version tag into a draft release. RELEASING.md has the
+# steps; a person publishes the draft.
+#
+# A manual run is a rehearsal: it checks and builds, but never attests,
+# because attestations go to a public log, and never creates a draft.
+name: release
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit whose CI run to check (the build still uses the selected branch)
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: release-draft-${{ github.ref }}
-  cancel-in-progress: false
-
-env:
-  GH_HOST: github.com
-  GH_PROMPT_DISABLED: "1"
-  REVIEWED_COMMIT: ${{ vars.MOJOBPF_RELEASE_DRAFT_SHA }}
+  group: release-${{ github.ref }}
 
 jobs:
-  admit:
-    name: Verify signed tag and canonical qualification
-    if: >-
-      github.repository == 'mingulov/mojobpf' &&
-      github.event_name == 'push' && github.ref_type == 'tag' &&
-      github.event.created && !github.event.deleted && !github.event.forced &&
-      github.actor == 'mingulov' && github.triggering_actor == 'mingulov' &&
-      vars.MOJOBPF_RELEASE_DRAFT_OPT_IN == 'true' &&
-      vars.MOJOBPF_RELEASE_DRAFT_SHA != ''
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
-      attestations: read
     outputs:
-      commit: ${{ steps.admitted.outputs.commit }}
-      version: ${{ steps.admitted.outputs.version }}
-      tag_oid: ${{ steps.admitted.outputs.tag_oid }}
+      version: ${{ steps.check.outputs.version }}
+      run: ${{ steps.check.outputs.run }}
+      beta: ${{ steps.check.outputs.beta }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Provision the verified GitHub CLI
-        run: bash ci/release_attestation.sh bootstrap
-      - name: Admit the exact qualified revision
-        id: admitted
+      # Checkout can replace the tag object, and with it the signature,
+      # by the commit it points at.
+      - name: fetch the signed tag
+        if: github.event_name == 'push'
+        run: git fetch --force origin "$GITHUB_REF:$GITHUB_REF"
+      - name: check the tag, the versions and the CI run on main
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash ci/release_attestation.sh admit
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          COMMIT: ${{ inputs.commit }}
+        run: python3 ci/release.py check --tag "$TAG" --commit "$COMMIT"
 
-  build-and-attest:
-    name: Build and attest the seven canonical assets
-    needs: admit
+  build:
+    needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The interpreter and build backend that the packaging suites use.
+      - uses: ./.github/actions/setup-host
+      - name: build the wheel and the sdist
+        run: |
+          .venv/python/bin/python3 -m pip wheel . --no-index --no-deps --no-build-isolation -w dist
+          .venv/python/bin/python3 setup.py -q sdist
+      - name: rebuild the wheel from the sdist and compare
+        run: |
+          mkdir "$RUNNER_TEMP/sdist"
+          tar -xzf dist/mojobpf-*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1
+          .venv/python/bin/python3 -m pip wheel "$RUNNER_TEMP/sdist" \
+            --no-index --no-deps --no-build-isolation -w "$RUNNER_TEMP/rebuilt"
+          python3 ci/release.py compare dist/*.whl "$RUNNER_TEMP"/rebuilt/*.whl
+      - name: write the SBOMs
+        run: |
+          python3 ci/release_sbom.py dist/*.whl "$VERSION" "dist/mojobpf-$VERSION.cyclonedx.json"
+          python3 ci/release_sbom.py dist/*.tar.gz "$VERSION" "dist/mojobpf-$VERSION-sdist.cyclonedx.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-report
+          run-id: ${{ needs.check.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/kernel-report
+      - name: add the kernel test report and the checksums
+        run: |
+          mv "$RUNNER_TEMP/kernel-report/matrix-report.json" "dist/mojobpf-$VERSION-kernel-report.json"
+          cd dist
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/
+            docs/release-notes-${{ needs.check.outputs.version }}.md
+          if-no-files-found: error
+
+  # The two jobs below hold the powerful tokens. They run no code from
+  # the repository, only on the files that `build` made.
+  attest:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
       id-token: write
       attestations: write
-    outputs:
-      artifact_id: ${{ steps.transfer.outputs.artifact-id }}
-      artifact_digest: ${{ steps.transfer.outputs.artifact-digest }}
-    env:
-      MOJOBPF_RELEASE_VERSION: ${{ needs.admit.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ needs.admit.outputs.commit }}
-          persist-credentials: false
-      - name: derive the version from the tag
-        run: |
-          set -euo pipefail
-          version="$MOJOBPF_RELEASE_VERSION"
-          test -f "docs/checksums-${version}.md" || { echo "missing docs/checksums-${version}.md"; exit 2; }
-          test -f "docs/evidence-${version}.md" || { echo "missing docs/evidence-${version}.md"; exit 2; }
-          test -f "docs/release-notes-${version}.md" || { echo "missing docs/release-notes-${version}.md"; exit 2; }
-          python3 - "$version" <<'PYEOF'
-          import ast
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          expected = sys.argv[1]
-          module = "src/mojobpf/__init__.py"
-          assignments = [
-              node.value for node in ast.parse(Path(module).read_text(encoding="utf-8")).body
-              if isinstance(node, ast.Assign)
-              and any(isinstance(target, ast.Name) and target.id == "__version__"
-                      for target in node.targets)
-          ]
-          observed = {
-              "pyproject.toml": tomllib.loads(Path("pyproject.toml").read_text(
-                  encoding="utf-8")).get("project", {}).get("version"),
-              "pixi.toml": tomllib.loads(Path("pixi.toml").read_text(
-                  encoding="utf-8")).get("workspace", {}).get("version"),
-              module: assignments[0].value
-              if len(assignments) == 1 and isinstance(assignments[0], ast.Constant)
-              else None,
-          }
-          for path, version in observed.items():
-              if version != expected:
-                  sys.exit(f"{path}: version {version!r} does not match tag {expected!r}")
-          PYEOF
-      - name: provision the pinned build backend
-        # The wheel's WHEEL/METADATA rows name the setuptools
-        # version that built them, so the backend is pinned by
-        # hash to the one the checksums record was built with.
-        run: |
-          set -euo pipefail
-          python3 -m venv /tmp/build-venv
-          printf '%s\n' 'setuptools==80.10.2 --hash=sha256:95b30ddfb717250edb492926c92b5221f7ef3fbcc2b07579bcd4a27da21d0173' > /tmp/build-requirements.txt
-          /tmp/build-venv/bin/python -m pip install --require-hashes --no-deps -r /tmp/build-requirements.txt
-      - name: build wheel and sdist
-        run: |
-          set -euo pipefail
-          /tmp/build-venv/bin/python -m pip wheel . --no-deps --no-build-isolation -w dist
-          /tmp/build-venv/bin/python setup.py -q sdist
-          ls dist/
-      - name: verify the sdist rebuilds the wheel
-        # The sdist must be self-contained: a wheel built from the
-        # unpacked sdist has byte-identical extracted contents to
-        # the wheel built from the tag tree, or this step fails.
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/sdistcheck && mkdir -p /tmp/sdistcheck
-          tar -xzf dist/mojobpf-*.tar.gz -C /tmp/sdistcheck
-          sdist_root=$(echo /tmp/sdistcheck/mojobpf-*)
-          test -d "$sdist_root"
-          (cd "$sdist_root" && /tmp/build-venv/bin/python -m pip wheel . --no-deps --no-build-isolation -w /tmp/sdistcheck/dist)
-          rm -rf /tmp/sdistwheel && mkdir -p /tmp/sdistwheel
-          python3 -m zipfile -e /tmp/sdistcheck/dist/mojobpf-*.whl /tmp/sdistwheel
-          python3 - > /tmp/sdist-contents.txt <<'PYEOF'
-          import hashlib
-          import os
-          rows = []
-          for root, _, files in os.walk('/tmp/sdistwheel'):
-              for name in files:
-                  path = os.path.join(root, name)
-                  digest = hashlib.sha256()
-                  with open(path, 'rb') as handle:
-                      for chunk in iter(lambda: handle.read(65536), b''):
-                          digest.update(chunk)
-                  rows.append('%s  %s' % (
-                      digest.hexdigest(),
-                      os.path.relpath(path, '/tmp/sdistwheel'),
-                  ))
-          print('\n'.join(sorted(
-              rows, key=lambda row: row.split(None, 1)[1])))
-          PYEOF
-          rm -rf /tmp/directwheel && mkdir -p /tmp/directwheel
-          python3 -m zipfile -e dist/mojobpf-*.whl /tmp/directwheel
-          python3 - > /tmp/direct-contents.txt <<'PYEOF'
-          import hashlib
-          import os
-          rows = []
-          for root, _, files in os.walk('/tmp/directwheel'):
-              for name in files:
-                  path = os.path.join(root, name)
-                  digest = hashlib.sha256()
-                  with open(path, 'rb') as handle:
-                      for chunk in iter(lambda: handle.read(65536), b''):
-                          digest.update(chunk)
-                  rows.append('%s  %s' % (
-                      digest.hexdigest(),
-                      os.path.relpath(path, '/tmp/directwheel'),
-                  ))
-          print('\n'.join(sorted(
-              rows, key=lambda row: row.split(None, 1)[1])))
-          PYEOF
-          diff -u /tmp/direct-contents.txt /tmp/sdist-contents.txt
-      - name: verify wheel contents against the checksums record
-        # Container bytes vary per build (zip metadata); the
-        # extracted contents must match the record exactly.
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/wheelcheck && mkdir -p /tmp/wheelcheck
-          python3 -m zipfile -e dist/mojobpf-*.whl /tmp/wheelcheck
-          python3 - > /tmp/contents.txt <<'PYEOF'
-          import hashlib
-          import os
-          rows = []
-          for root, _, files in os.walk('/tmp/wheelcheck'):
-              for name in files:
-                  path = os.path.join(root, name)
-                  digest = hashlib.sha256()
-                  with open(path, 'rb') as handle:
-                      for chunk in iter(lambda: handle.read(65536), b''):
-                          digest.update(chunk)
-                  rows.append('%s  %s' % (
-                      digest.hexdigest(),
-                      os.path.relpath(path, '/tmp/wheelcheck'),
-                  ))
-          print('\n'.join(sorted(
-              rows, key=lambda row: row.split(None, 1)[1])))
-          PYEOF
-          python3 - > /tmp/expected.txt <<'PYEOF'
-          import re
-          text = open('docs/checksums-%s.md' % __import__('os').environ['MOJOBPF_RELEASE_VERSION']).read()
-          rows = []
-          for block in re.findall(r'```text\n(.*?)```', text, re.S):
-              rows += [line for line in block.splitlines()
-                       if re.match(r'^[0-9a-f]{64}  ', line)]
-          assert rows, 'no checksum rows in the record'
-          print('\n'.join(sorted(
-              rows, key=lambda row: row.split(None, 1)[1])))
-          PYEOF
-          diff -u /tmp/expected.txt /tmp/contents.txt
-      - name: generate the SBOM
-        # CycloneDX SBOMs for the wheel and the sdist, emitted by
-        # the committed stdlib-only script (no new pinned inputs).
-        # The script fails closed when the package gains
-        # dependencies or the version mismatches.
-        run: |
-          set -euo pipefail
-          version="${MOJOBPF_RELEASE_VERSION}"
-          python3 ci/release_sbom.py dist/mojobpf-*.whl "$version" "dist/mojobpf-${version}.cyclonedx.json"
-          python3 ci/release_sbom.py dist/mojobpf-*.tar.gz "$version" "dist/mojobpf-${version}-sdist.cyclonedx.json"
-          python3 -m json.tool "dist/mojobpf-${version}.cyclonedx.json" > /dev/null
-          python3 -m json.tool "dist/mojobpf-${version}-sdist.cyclonedx.json" > /dev/null
-      - name: stage the canonical release assets
-        run: |
-          set -euo pipefail
-          python3 ci/release_attestation.py stage "$MOJOBPF_RELEASE_VERSION" dist docs release-assets
-      - name: generate SLSA build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+          name: release
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release-assets/*
+          subject-path: dist/*
           create-storage-record: false
-      - name: transfer the exact attested build assets
-        id: transfer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: release-assets/
-          if-no-files-found: error
-          archive: true
-          overwrite: false
-          retention-days: 14
 
-  verify-and-draft:
-    name: Verify transferred bytes and create the draft
-    needs: [admit, build-and-attest]
+  draft:
+    if: github.event_name == 'push'
+    needs: [check, attest]
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 10
     permissions:
-      actions: read
-      attestations: read
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ needs.admit.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Provision the verified GitHub CLI
-        run: bash ci/release_attestation.sh bootstrap
-      - name: Verify and draft without publishing
+          name: release
+      - name: create the draft
         env:
           GH_TOKEN: ${{ github.token }}
-          ADMITTED_COMMIT: ${{ needs.admit.outputs.commit }}
-          ADMITTED_TAG_OID: ${{ needs.admit.outputs.tag_oid }}
-          RELEASE_ARTIFACT_ID: ${{ needs.build-and-attest.outputs.artifact_id }}
-          RELEASE_ARTIFACT_DIGEST: ${{ needs.build-and-attest.outputs.artifact_digest }}
-        run: bash ci/release_attestation.sh draft
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+          TITLE: MojoBPF ${{ github.ref_name }}${{ needs.check.outputs.beta == 'true' && ' Beta' || '' }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          # GitHub accepts a second draft for the same tag.
+          existing=$(gh release list --limit 1000 --json tagName --jq 'map(select(.tagName == env.TAG)) | length')
+          if [ "$existing" != 0 ]; then
+            echo "::error::$TAG already has a release or a draft. Delete an unpublished draft, then re-run this job."
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --draft --verify-tag --prerelease="$PRERELEASE" \
+            --title "$TITLE" --notes-file "docs/release-notes-$VERSION.md"
