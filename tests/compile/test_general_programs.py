@@ -552,6 +552,28 @@ def test_helper_returns_several_values_from_two_places(
     compare(path, model, ("out",))
 
 
+def test_optional_from_an_inlined_helper(tmp_path):
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 1]\n\n' + """
+@inline(.always)
+def protocol(data: MutPointer[UInt8, MutAnyOrigin]) -> Optional[UInt64]:
+    if load_u8(data, 12) != 8:
+        return None
+    return UInt64(load_u8(data, 3))
+""",
+        GUARD.format(need=14)
+        + "_ = out.update(0, protocol(data).or_else(77))\nreturn 2\n",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 14:
+            return DROP
+        state["out"][0] = packet[3] if packet[12] == 8 else 77
+        return PASS
+
+    compare(path, model, ("out",))
+
+
 def test_local_array_copied_by_value(tmp_path):
     path = built(tmp_path, program(
         "from std.collections import Array\n"
