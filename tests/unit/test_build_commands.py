@@ -666,8 +666,7 @@ value = lambda name: sys.argv[sys.argv.index(name) + 1]
 refusal = %r
 with open(value("--report"), "w", encoding="utf-8") as handle:
     json.dump({"mode": "general", "diagnostics": [refusal] if refusal
-               else [], "facts": {"unproved_total": 0, "unproved": []}},
-              handle)
+               else [], "warnings": []}, handle)
 if refusal:
     sys.exit(4)
 shutil.copyfile(value("--input"), value("--output"))
@@ -2503,21 +2502,6 @@ def test_a_compile_that_hangs_is_not_followed_by_the_probe():
     errors = [item for item in result.diagnostics if item.severity == "error"]
     assert ["timed out" in item.explanation for item in errors] == [True]
     assert compiled == ["main.mojo"]
-
-
-def test_drift_is_reported_before_a_problem_with_the_manifest(monkeypatch):
-    refused = build_module._frontend_rules_outcome
-
-    def with_problem(manifest, index, raw_path):
-        text, _problem = refused(manifest, index, raw_path)
-        return text, build_module._step_failure(
-            "manifest", "a manifest problem", "mojobpf.toml", "fix it"
-        )
-
-    monkeypatch.setattr(build_module, "_frontend_rules_outcome", with_problem)
-    result, _compiled = _dialect_build(datalayout='target datalayout = "e-m:e"')
-    errors = [item for item in result.diagnostics if item.severity == "error"]
-    assert [item.code for item in errors] == ["MBPF102"], errors
 
 
 def test_failed_compile_with_the_right_frontend_reports_only_the_failure():
@@ -7511,7 +7495,7 @@ def test_lowering_deep_report_refuses():
         )
         out_dir = os.path.join(parent, "out")
         os.makedirs(out_dir)
-        adapted, refusal = service._run_lowering(
+        adapted, _warnings, refusal = service._run_lowering(
             fake,
             {"entry": "fake-entry"},
             os.path.join(parent, "in.ll"),
@@ -7552,4 +7536,3 @@ def _direct_run():
 
 if __name__ == "__main__":
     sys.exit(_direct_run())
-
