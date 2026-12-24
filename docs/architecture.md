@@ -587,7 +587,8 @@ of them is implied by the results above:
   `ci/run_vm_tests.py`, with per-lane loop-shape verdicts
   pinned under the pinned 1.2.0 frontend (see the
   compatibility documentation); each gating lane must pass
-  its full 28-suite scope; the merged verdict (140/140) is in
+  every gating suite that it does not exclude; the merged
+  verdict of release 1.0.1 (28 suites, 140/140) is in
   [evidence-1.0.1.md](https://github.com/mingulov/mojobpf/blob/v1.0.3/docs/evidence-1.0.1.md) (see the
   compatibility five-lane board description). The named
   `v6.12-tcg` fallback is a two-suite spot-proof lane
