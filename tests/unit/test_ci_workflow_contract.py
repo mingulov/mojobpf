@@ -83,6 +83,14 @@ def test_ci_runs_every_hosted_lane_in_full(lanes):
     assert '--shard' not in jobs['unit'] + jobs['package']
 
 
+def test_main_tests_every_pinned_kvm_kernel():
+    lock = json.loads((ROOT / 'ci' / 'kernels.lock.json').read_text(encoding='utf-8'))
+    kvm = {lane['id'] for lane in lock['lanes'] if lane['id'].endswith('-kvm')}
+    pull_request, main = map(json.loads, re.findall(r"'(\[.*?\])'", _ci_jobs()['kernel']))
+    assert set(main) == kvm and len(main) == len(kvm)
+    assert pull_request and set(pull_request) < kvm
+
+
 def test_gate_needs_every_other_job():
     jobs = _ci_jobs()
     gate = jobs.pop('ci')

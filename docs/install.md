@@ -325,11 +325,13 @@ start together:
 | `compiler 1/3` to `3/3` | the compiler lane, split by `--shard` |
 | `package` | the package lane |
 | `quickstart` | the first-user build in clean Ubuntu and Fedora containers |
+| `kernel` | the kernel suites in KVM guests, from `kernel.yml` |
 | `ci` | nothing; it fails unless every other job succeeded |
 
-A pull request is tested as GitHub would merge it into `main`. None of
-these jobs starts a guest or loads a BPF program, so a green `ci` says
-nothing about kernel behavior.
+A pull request is tested as GitHub would merge it into `main`, on Linux
+6.12. A push to `main` runs the kernel suites on all five supported
+kernels. Only the `kernel` job loads BPF programs, in disposable guests,
+and it fails when the runner has no KVM.
 
 Each lane uses the canonical interpreter above. The jobs also install a
 pinned bubblewrap package and allow unprivileged user namespaces, which
