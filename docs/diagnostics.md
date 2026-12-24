@@ -172,7 +172,7 @@ maps in the source or uses handles for the maps of the manifest
 | MBPF321 | An instruction BPF does not have, or a constant expression that may overflow |
 | MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer; also those two on a local variable. An atomic add to packet bytes is not found here: it builds, and the kernel refuses to load the program |
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
-| MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
+| MBPF336 | One map name with different facts, or a map named like the entry, the section or `license` |
 | MBPF337 | Source-declared maps mixed with handles for maps of the manifest (`MapHandle`, `RingbufHandle`) in one program |
 | MBPF339 | A warning at stage `build.backend`: Linux 6.6 refuses a loop of this object, 6.12 and later accept it |
 | MBPF340 | A warning: the result of a lookup is used without a test, so the kernel will probably refuse the program. The message names the map |
@@ -184,7 +184,8 @@ Unrolled loops can keep more values and so need more of it.
 Two reads of something unset are not refused, because they are defined
 as zero: an element of a local array, and a field that only some of the
 alternatives of a choice set, such as the value of an empty `Optional`
-read with `unsafe_value()` or behind `or_else`.
+read with `unsafe_value()` or behind `or_else`. An array created with
+`uninitialized=True` in a loop keeps the elements of the round before.
 
 Codes `MBPF107`, `MBPF213`-`MBPF215`, `MBPF217`, `MBPF220`, `MBPF301`,
 `MBPF308`, `MBPF315` and `MBPF317` belonged to the fixed program shapes,
@@ -250,7 +251,7 @@ The kernel refused the program: R0 invalid mem access 'map_value_or_null'
 * `where` counts instructions as `llvm-objdump -d` does. A function that is
   not inlined is named, and its instructions count on behind the program.
   A line `source` follows only if the object has line information. Objects
-  from `mojobpf build` have none.
+  from `mojobpf build` have no lines of your source.
 * The log of the load stands at the end, each line behind `  | `. A log of
   more than 4000 characters goes to a file in the temporary directory
   instead, and the output shows its path. From a log of more than 1100 lines

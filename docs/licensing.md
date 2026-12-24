@@ -26,7 +26,7 @@ top-level `license` field or an SPDX `$comment` marker).
 
 No third-party implementation code or compiler binaries are
 bundled in this release. The wheel ships the tool modules, the
-Mojo SDK sources, the adapter scripts, and the license texts
+Mojo SDK sources, the adapter script, and the license texts
 only
 (`tests/packaging/test_wheel_contents.py::test_no_bundled_compiler`).
 

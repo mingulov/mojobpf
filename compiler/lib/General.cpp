@@ -1403,7 +1403,7 @@ private:
                           Twine(kindName(Type)) + ", but the manifest declares '" +
                           Declared->Name + "' as " + kindName(Declared->Type),
                           "use the handle that fits the manifest: MapHandle, PercpuHandle, "
-                          "HashHandle or LruHandle", &Handle);
+                          "HashHandle, LruHandle or PercpuHashHandle", &Handle);
           }
           return refuse("MBPF307", "a map handle is used as something other than the map of a "
                         "helper", "pass handle.addr to a map function directly",

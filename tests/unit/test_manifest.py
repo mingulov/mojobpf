@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 
 sys.path.insert(
     0,
@@ -20,6 +21,7 @@ sys.path.insert(
     ),
 )
 
+from mojobpf import source_maps  # noqa: E402
 from mojobpf.diagnostics import MojobpfError  # noqa: E402
 from mojobpf.manifest import (  # noqa: E402
     SUPPORTED_PROFILE_IDS,
@@ -965,3 +967,14 @@ def _direct_run():
 
 if __name__ == "__main__":
     sys.exit(_direct_run())
+
+
+def test_a_map_of_the_source_may_have_a_value_of_4096_bytes():
+    declared = {"page": source_maps.SourceMap("array", 4, 4096, 1)}
+    listed = SimpleNamespace(manifest_path="mojobpf.toml", maps=(
+        SimpleNamespace(name="page", map_type="array", key_type="u32",
+                        value_type="bytes4096", max_entries=1),))
+    assert source_maps.manifest_problem(listed, declared) is None
+    listed.maps[0].value_type = "u64"
+    problem = source_maps.manifest_problem(listed, declared)
+    assert problem.code == "MBPF216" and "4096" in problem.explanation

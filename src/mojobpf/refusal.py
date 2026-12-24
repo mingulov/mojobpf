@@ -167,8 +167,8 @@ REASONS = (
         r"from non-GPL compatible program",
         "the program uses something of the kernel, usually a helper, that "
         "only programs under a GPL-compatible license may use.",
-        "use another helper or do without it. If you may license the program "
-        "that way, choose a GPL-compatible kernel_license in mojobpf.toml.",
+        "use another helper or do without it. MojoBPF cannot build programs "
+        "under a GPL-compatible license yet.",
     ),
 )
 

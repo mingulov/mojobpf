@@ -130,7 +130,7 @@ def test_export_list_internally_consistent():
         for name in names:
             assert name in signatures, (module, name)
         for key in signatures:
-            top = key.split(".")[0]
+            top = re.split(r"[.,]", key)[0]
             assert top in names, (module, key)
 
 

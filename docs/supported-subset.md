@@ -38,7 +38,7 @@ The build stops with a code, the line of your source and what to change
 | Floating point, integers over 64 bits, vectors, a large struct or array copied as one value | `MBPF305` |
 | Strings and other constant or global data | `MBPF309` |
 | `print`, unknown functions, indirect calls, a map access outside the entry | `MBPF303` |
-| Recursion | `MBPF312` |
+| Recursion | `MBPF312`, or `MBPF303` in a profile without `@no_inline` functions |
 | A path that aborts, a block copy too long for BPF | `MBPF304` |
 | Inline assembly that is not the SDK's | `MBPF306` |
 | An array whose length is not constant, more than 512 bytes of stack | `MBPF310` |
@@ -98,4 +98,7 @@ map value or stack; see [arrays](sdk.md#arrays-in-keys-and-values).
 An element of a local array that was never set reads 0, and so does a field
 that only some branches set
 (`tests/compile/test_general_programs.py::test_unset_array_elements_are_zero`).
+This holds once for each run of the program: an array that is created with
+`uninitialized=True` inside a loop still has the elements of the round before,
+so create it with `fill=0` there.
 An array index past the end of a local array has no defined result, as in C.
