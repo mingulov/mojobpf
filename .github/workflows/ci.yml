@@ -3,7 +3,8 @@
 # is the one check to require: it fails unless every other job succeeded.
 #
 # A pull request is tested as GitHub would merge it into main, not as
-# its branch stands alone. No job here loads a BPF program.
+# its branch stands alone. Only `kernel` loads BPF programs, in
+# disposable guests.
 name: ci
 
 on:
@@ -86,10 +87,18 @@ jobs:
   quickstart:
     uses: ./.github/workflows/quickstart.yml
 
+  # One kernel shows most mistakes in a pull request; main tests all five.
+  kernel:
+    uses: ./.github/workflows/kernel.yml
+    with:
+      lanes: >-
+        ${{ github.event_name == 'pull_request' && '["v6.12-kvm"]'
+        || '["v6.6-kvm", "v6.12-kvm", "v7.0.14-kvm", "v7.2-kvm", "v7.4-rc4-kvm"]' }}
+
   ci:
     if: always()
     # Every other job of this file belongs here; a unit test compares.
-    needs: [unit, compiler, package, quickstart]
+    needs: [unit, compiler, package, quickstart, kernel]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
