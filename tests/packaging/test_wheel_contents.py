@@ -64,7 +64,6 @@ PINNED_PAYLOAD = (
     "mojobpf/inspect.py",
     "mojobpf/manifest.py",
     "mojobpf/models.py",
-    "mojobpf/native_adapter.py",
     "mojobpf/resources/adapter/adapter_service.py",
     "mojobpf/resources/adapter/admission.json",
     "mojobpf/resources/adapter/audit.py",

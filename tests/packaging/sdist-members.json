@@ -231,7 +231,6 @@
   "src/mojobpf/inspect.py",
   "src/mojobpf/manifest.py",
   "src/mojobpf/models.py",
-  "src/mojobpf/native_adapter.py",
   "src/mojobpf/resources/adapter/adapter_service.py",
   "src/mojobpf/resources/adapter/admission.json",
   "src/mojobpf/resources/adapter/audit.py",
@@ -281,7 +280,6 @@
   "tests/reference_c/map_roundtrip_ref.bpf.c",
   "tests/reference_c/xdp_classifier_ref.bpf.c",
   "tests/unit/test_build_commands.py",
-  "tests/unit/test_native_adapter.py",
   "toolchains.lock.json",
   "tools/generate_adapter_resources.py",
   "tools/lock_refresh.py"

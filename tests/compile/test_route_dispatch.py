@@ -117,11 +117,11 @@ def _staged_output(root):
     return path
 
 
-def _interpret(response, root, **kwargs):
+def _interpret(response, root):
     diagnostics = []
     result = build_module._interpret_response(
         response, os.path.join(root, "response.json"), diagnostics,
-        exit_code=0, adapter_dir=root, **kwargs
+        exit_code=0, adapter_dir=root,
     )
     return result, diagnostics
 
@@ -197,19 +197,6 @@ def test_transforms_for_unknown_route_refuses():
         assert "side-channel" in str(exc)
     else:
         raise AssertionError("unknown route must refuse")
-
-
-def test_native_response_labels_native():
-    root = tempfile.mkdtemp(prefix="route-native-")
-    staged = _staged_output(root)
-    result, diagnostics = _interpret({
-        "schema_version": 1,
-        "ok": True,
-        "outputs": {"adapted_ir": staged},
-        "diagnostics": [],
-    }, root, native=True)
-    assert result == (staged, "native"), diagnostics
-    assert diagnostics == []
 
 
 # ---------------------------------------------------------------------------
@@ -358,13 +345,10 @@ def test_author_spec_classifier():
     }, spec
 
 
-def test_cpu_policy_coherent_across_routes():
-    # The parsed adapter pair and the native author each emit the
-    # required cpu/features keys explicitly (independent spec
-    # authors). Both must agree with each other and with the single
-    # SUPPORTED_PROFILES policy cpu; any drift fails here, never
-    # silently.
-    from mojobpf import capabilities, native_adapter
+def test_author_spec_cpu_matches_the_profile():
+    # The adapter writes the cpu/features keys itself. They must
+    # agree with the profile registry; any drift fails here.
+    from mojobpf import capabilities
     service = load_module("adapter_service_cpu_policy", SERVICE)
     root = tempfile.mkdtemp(prefix="cpu-policy-")
     manifest = _write_manifest(root, CLASSIFIER_MANIFEST)
@@ -372,22 +356,9 @@ def test_cpu_policy_coherent_across_routes():
         "classifier", "xdp_entry", manifest, "linux-bpfel-v3",
     )
     assert refusal is None
-    native_doc = {
-        "schema_version": 1,
-        "project": {"name": "consumer"},
-        "artifact": {"name": "consumer",
-                     "source_license": "Apache-2.0 WITH LLVM-exception",
-                     "kernel_license": "Apache-2.0 WITH LLVM-exception"},
-        "target": {"profile": "linux-bpfel-v3", "core": False},
-        "programs": [{"source": "kernel.mojo", "entry": "independent_entry",
-                      "program_type": "xdp", "section": "xdp"}],
-        "maps": [],
-    }
-    native_spec = json.loads(native_adapter.derive_native_spec(
-        native_adapter.canonical_json(native_doc), "linux-bpfel-v3"))
     policy_cpu = capabilities.SUPPORTED_PROFILES["linux-bpfel-v3"].cpu
-    assert spec["cpu"] == native_spec["cpu"] == policy_cpu
-    assert spec["features"] == native_spec["features"] == ""
+    assert spec["cpu"] == policy_cpu
+    assert spec["features"] == ""
 
 
 def test_author_spec_missing_entry_refuses():

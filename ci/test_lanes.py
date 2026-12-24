@@ -143,7 +143,6 @@ OWNERS = {
         'tests/unit/test_guest_proc.py',
         'tests/unit/test_hosted_provision.py',
         'tests/unit/test_lock_refresh.py',
-        'tests/unit/test_native_adapter.py',
         'tests/unit/test_nm_crosscheck.py',
         'tests/unit/test_portability_locks.py',
         'tests/unit/test_prog_flags.py',

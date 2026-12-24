@@ -127,11 +127,9 @@ def resolve_under_root(path: str, root: str) -> str | None:
         return None
     return resolved
 
-# This module is mirrored standalone into native bundles (loaded via
-# ``spec_from_file_location`` with no parent package), so it must stay
-# free of ``mojobpf`` imports. The capped-read core therefore lives
-# here, in stdlib only; :mod:`mojobpf.safeio` re-exports it for the
-# other readers.
+# This module stays free of ``mojobpf`` imports, so every other module
+# can use it. The capped-read core therefore lives here, in stdlib
+# only; :mod:`mojobpf.safeio` re-exports it for the other readers.
 OBJECT_LIMIT = 16 * 1024 * 1024
 MANIFEST_LIMIT = 1024 * 1024
 LOCK_LIMIT = 1024 * 1024

@@ -64,13 +64,12 @@ def test_second_install_still_refuses_tool(lanes, tmp_path):
     assert compiler in marker.read_text()
 
 
-def test_mixed_native_module_cannot_enter_host_lane(lanes, tmp_path):
-    # R11 L172 without the 'portable lane refused tool execution'
-    # message assert: that message does not exist at tip. The
-    # refusal and its journal entry are the surviving policy.
-    code = ('import sys,pytest; sys.path.insert(0, "src"); '
-            'pytest.main(["-q", "--assert=plain", "-p", "no:cacheprovider", '
-            '"tests/unit/test_native_adapter.py::test_native_runtime_closure_mapping_is_observational"])')
+def test_module_that_runs_a_compiler_cannot_enter_the_lane(lanes, tmp_path):
+    module = tmp_path / 'test_uses_compiler.py'
+    module.write_text('import subprocess\n\n\ndef test_compiler():\n'
+                      '    subprocess.run(["/usr/bin/cc", "--version"], check=True)\n')
+    code = ('import pytest; pytest.main(["-q", "--assert=plain", "-p", "no:cacheprovider", '
+            f'{str(module)!r}])')
     result, marker = guarded(lanes, tmp_path, code)
     assert result.returncode == 1, result.stderr
     assert '/usr/bin/cc' in marker.read_text()

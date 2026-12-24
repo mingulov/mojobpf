@@ -186,8 +186,6 @@ def test_all_archive_markdown_links_resolve(distribution):
 
 
 def assert_native_fixture_inventory(source):
-    # NOTE (staged scope): tests/packaging/test_native_adapter_install.py
-    # rejoins with the deferred installed-v2 feature package.
     required = ["tests/harness/packaging_source.py",
                 "tests/packaging/test_adapter_generation.py",
                 "tests/compile/probe.mojo", "tests/compile/map_roundtrip.mojo",
@@ -314,21 +312,7 @@ def test_archive_python_tests_collect_without_checkout(distribution):
                                  "tests", "compiler/tests"])
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "test_build_commands.py::" in result.stdout
-    assert "test_native_adapter.py::" in result.stdout
     assert "test_parsed_elf.py::" in result.stdout
-
-
-def test_archive_native_fixture_imports_without_checkout(distribution):
-    work, exported, source, _ = distribution
-    # real_bundle imports compiler_controls lazily. Exercise that import seam
-    # explicitly; fixture execution would compile and belongs in the native lane.
-    result = run_archive_python(work, exported, source, ["-c",
-        "import sys; from pathlib import Path; "
-        "sys.path.insert(0, 'tests/unit'); import test_native_adapter as native; "
-        "controls = native.compiler_controls(); "
-        "assert Path(controls.__file__).resolve().is_relative_to(Path.cwd()); "
-        "assert callable(controls.lower_tool)"])
-    assert result.returncode == 0, (result.stdout, result.stderr)
 
 
 def test_archive_lock_regeneration_inputs_runnable_without_checkout(distribution):
@@ -438,12 +422,12 @@ def test_archive_missing_test_import_fails_collection(distribution):
     work, exported, source, _ = distribution
     damaged = work / "missing-test-import"
     shutil.copytree(source, damaged)
-    (damaged / "tests/unit/test_native_adapter.py").unlink()
+    (damaged / "tests/kernel/test_jmp_qual.py").unlink()
     result = run_archive_python(work, exported, damaged,
                                 ["-m", "pytest", "--collect-only", "-q",
-                                 "tests/unit/test_build_commands.py"])
+                                 "compiler/tests/test_isa_jmp.py"])
     assert result.returncode == 2, (result.stdout, result.stderr)
-    assert "ModuleNotFoundError: No module named 'test_native_adapter'" in result.stdout
+    assert "ModuleNotFoundError: No module named 'test_jmp_qual'" in result.stdout
 
 
 @pytest.fixture(scope="module")
