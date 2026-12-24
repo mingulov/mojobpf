@@ -326,8 +326,9 @@ Error refuseType(const Type *T, const Instruction &At) {
                   "-bit integer does not fit a BPF register",
                   "use integers of at most 64 bits", &At);
   return refuse("MBPF305", "a vector, struct or array is used as one value",
-                holdsArray(T) ? "use a FixedArray of mojobpf.maps: its elements can be read and "
-                                "changed without a copy of the array"
+                holdsArray(T) ? "work on single elements of a FixedArray, in a loop to set or copy "
+                                "all of them; give a function that is not inlined only the "
+                                "elements that it needs, or remove its @no_inline"
                               : "work on its integer fields one by one", &At);
 }
 

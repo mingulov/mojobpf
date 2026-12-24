@@ -475,11 +475,10 @@ def count_sizes(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
     var value = sizes.lookup(0)
     if not value:
         return 2
-    var i = Int(packet_len(XdpCtx.from_ctx(ctx)) // 100)
-    if i > 15:
-        i = 15
+    var hundreds = packet_len(XdpCtx.from_ctx(ctx)) // 100
     atomic_add(value[].packets, 1)
-    atomic_add(value[].cells[i], 1)
+    if hundreds < 16:
+        atomic_add(value[].cells[hundreds], 1)
     return 2
 ```
 
@@ -489,20 +488,32 @@ def count_sizes(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   change it with `value[].cells[i] += 1`, or add to it with `atomic_add`.
   The array may be larger than the stack
   (`tests/compile/test_struct_maps.py::test_histogram_in_a_struct_value`).
-* The kernel wants to see a limit on a variable index, or it refuses to
-  load the program. Write `if i > 15: i = 15` as above, do the work under
-  `if i < 16:`, or use `cells[i & 15]` if the count is a power of two. Make
-  `i` from an unsigned integer, so that it cannot be negative.
+* The kernel wants to see both limits of a variable index, or it refuses to
+  load the program. Keep the index an unsigned number and use it as it is:
+  `if n < 16: value[].cells[n] += 1`. Every integer type can be an index
+  (`tests/compile/test_struct_maps.py::test_index_of_any_integer_type`). If
+  the count is a power of two, `cells[n & 15]` needs no `if`. Do not write
+  `var i = Int(n)` before the check: `Int` can be negative, `if i < 16` says
+  nothing about that, and the kernel may answer "unbounded min value". Do
+  not cut the number to `UInt8` or `UInt16` either: the kernel does not see
+  that the check of the cut number holds for the index.
 * The compiler does not check the index, and the kernel only checks that
   the access stays inside the whole map value, or inside the stack for a
   local variable. With a limit that is too high, a program can load and
   change the fields or variables next to the array.
 * A `FixedArray` can also be the key or value type of a map, a local
   variable, or the element type of another one. Its argument `fill` sets
-  all elements, and `len(array)` is the count
+  all elements, and `len(array)` is the count. There is no list of values
+  and no `for x in array`: set and read different elements in a loop over
+  the index
   (`tests/compile/test_struct_maps.py::test_array_as_value_key_and_local_variable`,
   `tests/compile/test_struct_maps.py::test_array_of_structs_and_of_arrays`).
-  A local variable takes its whole size on the 512-byte stack.
+  A local variable takes its whole size on the 512-byte stack, and so does
+  its copy for `update`
+  (`tests/compile/test_struct_maps.py::test_copies_of_arrays_take_no_stack_for_their_elements`).
+* Copy or clear an array of more than 64 elements in a loop, and also copy
+  between two map values that way. A function that is not inlined cannot
+  take an array: give it the elements that it needs.
 
 The rest of this section describes the handles.
 

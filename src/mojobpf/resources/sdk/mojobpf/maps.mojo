@@ -117,6 +117,7 @@
 # the IR audit with named diagnostics; nothing silently falls back.
 
 from std.atomic import Atomic, Ordering
+from std.builtin.int import index as _to_int
 from std.builtin.rebind import downcast
 from std.ffi import external_call
 from std.reflection import reflect
@@ -199,9 +200,9 @@ struct FixedArray[T: TrivialRegisterPassable, count: Int](
         self._elements = StaticTuple[Self.T, Self.count](fill=fill)
 
     @inline(.always)
-    def __getitem__(ref self, index: Int) -> ref[self] Self.T:
+    def __getitem__[I: Indexer](ref self, index: I) -> ref[self] Self.T:
         return Pointer(to=self).unsafe_bitcast[Self.T]()[
-            unsafe_offset=index
+            unsafe_offset=_to_int(index)
         ]
 
     @inline(.always)
