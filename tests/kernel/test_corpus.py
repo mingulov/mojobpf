@@ -10,6 +10,10 @@ bring about every declared outcome, a reference with a planted bug must
 be told apart, and programs that are unsafe must build and then be
 refused by the verifier for the expected reason.
 
+The same guest runs the user projects of ``tests/packaging``, whose results
+``tests/harness/projects.py`` states exactly. The installed package builds
+them too, but on one kernel only.
+
 Instructions are never compared. The verifier's instruction counts are
 printed as information. ``tests/harness/corpus.py`` lists the programs
 and explains the comparison.
@@ -39,18 +43,18 @@ import bpf_interp  # noqa: E402
 import corpus  # noqa: E402
 import guest_proc  # noqa: E402
 import lane_lock  # noqa: E402
+import projects  # noqa: E402
 import tool_admission  # noqa: E402
 
 SUITE_ID = "kernel-corpus"
 VNG_RELEASE = os.environ.get("MOJOBPF_VNG_RELEASE", "v6.12")
 VNG_TIMEOUT = int(os.environ.get("MOJOBPF_VNG_TIMEOUT", "900"))
 BUILD_JOBS = min(4, os.cpu_count() or 1)
-GUEST_RUNNER = os.path.join(REPO_ROOT, "tests", "harness", "corpus_guest.py")
 SCRIPT = "guest_corpus.sh"
 # Three objects per compared program: ours, C, and C with its bug.
 SIDES = ("ours", "c", "bug")
 STAGED = (
-    "corpus_guest.py", "plan.json", SCRIPT,
+    *projects.STAGED, "plan.json", SCRIPT,
     *("%s.%s.o" % (name, side)
       for name in sorted(corpus.PROGRAMS) for side in SIDES),
     *("%s.ours.o" % name for name in sorted(corpus.REFUSED)),
@@ -76,9 +80,7 @@ def _step(argv, **options):
     return done.returncode, done.stdout
 
 
-def _build_ours(name, sources, stage):
-    project = os.path.join(stage, "corpus", name)
-    out = os.path.join(stage, "out", name)
+def _drive(name, project, out):
     code, text = _step(
         [sys.executable, "-m", "mojobpf", "build",
          "--manifest", os.path.join(project, "mojobpf.toml"),
@@ -88,6 +90,19 @@ def _build_ours(name, sources, stage):
     )
     if code != 0:
         raise AssertionError("program %s does not build:\n%s" % (name, text))
+
+
+def _build_project(name, stage):
+    folder = os.path.join(stage, "projects", name)
+    out = os.path.join(stage, "out", "project-" + name)
+    document, files = projects.copy_project(name, folder)
+    _drive(name, folder, out)
+    projects.take_object(name, out, stage, document, files)
+
+
+def _build_ours(name, sources, stage):
+    out = os.path.join(stage, "out", name)
+    _drive(name, os.path.join(stage, "corpus", name), out)
     with open(os.path.join(out, name + ".evidence.json"), "rb") as handle:
         guest_proc.verify_captured_project_inputs(
             handle.read(),
@@ -129,6 +144,8 @@ def build_all(stage):
         handle.write(_read("bpf.h"))
     jobs = []
     with concurrent.futures.ThreadPoolExecutor(BUILD_JOBS) as pool:
+        for name in projects.NAMES:
+            jobs.append(pool.submit(_build_project, name, stage))
         for name in sorted([*corpus.PROGRAMS, *corpus.REFUSED]):
             files = ["prog.mojo", "mojobpf.toml"]
             if name in corpus.PROGRAMS:
@@ -177,6 +194,7 @@ echo "guest-kernel: $(uname -r)"
 "$BPFTOOL" version | head -2
 sha256sum {staged}
 /usr/bin/python3 corpus_guest.py "$BPFTOOL" plan.json 2>&1
+/usr/bin/python3 projects_guest.py "$BPFTOOL" 2>&1
 echo "=== end guest_corpus ==="
 """
 
@@ -207,7 +225,7 @@ def guest_run():
         )
     except tool_admission.ToolMissingError as exc:
         raise EnvironmentFailure(str(exc))
-    shutil.copyfile(GUEST_RUNNER, os.path.join(stage, "corpus_guest.py"))
+    projects.stage_tools(stage)
     with open(os.path.join(stage, "plan.json"), "w") as handle:
         json.dump(guest_plan(), handle)
     with open(os.path.join(stage, SCRIPT), "w") as handle:
@@ -339,6 +357,12 @@ def test_unsafe_programs_are_refused():
         )
 
 
+def test_user_projects_give_exact_results():
+    seen = projects.observations(executed()["output"])
+    for name in projects.NAMES:
+        projects.check(name, seen[name], VNG_RELEASE)
+
+
 def test_guest_provenance():
     run = executed()
     try:
@@ -348,7 +372,8 @@ def test_guest_provenance():
         )
     except lane_lock.LaneLockError as exc:
         raise AssertionError("guest kernel must be locked: %s" % exc)
-    assert "pins left: False" in run["output"], "the guest left pins behind"
+    for line in ("\npins left: False", "\nproject pins left: False"):
+        assert line in run["output"], "the guest left pins behind"
     recorder = guest_proc.active_recorder()
     reported = guest_proc.parse_reported_hashes(run["output"])
     for name in STAGED:
@@ -391,6 +416,7 @@ CASE_INPUTS = {
     "test_unsafe_programs_are_refused": _case_inputs(
         corpus.REFUSED, ("ours",)
     ),
+    "test_user_projects_give_exact_results": projects.case_inputs(),
     "test_guest_provenance": _case_inputs(corpus.PROGRAMS, SIDES),
 }
 

@@ -163,14 +163,17 @@ def run_packets(program, packets):
     return returns
 
 
-def run_tracepoint(program):
-    events = "/sys/kernel/tracing/events"
-    if not os.path.isdir(events):
+def mount_tracing():
+    if not os.path.isdir("/sys/kernel/tracing/events"):
         subprocess.run(
             ["mount", "-t", "tracefs", "tracefs", "/sys/kernel/tracing"],
             check=True,
         )
-    with open(events + "/syscalls/sys_enter_getpid/id") as handle:
+
+
+def run_tracepoint(program):
+    mount_tracing()
+    with open("/sys/kernel/tracing/events/syscalls/sys_enter_getpid/id") as handle:
         event = int(handle.read())
     # Type 2 is a tracepoint; the period is one event.
     request = ctypes.create_string_buffer(

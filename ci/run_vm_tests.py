@@ -219,7 +219,7 @@ SUITE_WEIGHTS = {
     "kernel-cleanup": 140,
     "kernel-packet": 105,
     "kernel-tracing-lifecycle": 105,
-    "kernel-corpus": 95,
+    "kernel-corpus": 110,
     "kernel-parse": 65,
     "verifier-subset": 60,
     "packaging-uprobe-consumer": 50,
@@ -727,7 +727,8 @@ SUITE_CASES = {
     "kernel-corpus": (
         "test_guest_provenance test_packets_reach_every_outcome  "
         "test_planted_bugs_are_caught test_programs_match_c  "
-        "test_unsafe_programs_are_refused"
+        "test_unsafe_programs_are_refused  "
+        "test_user_projects_give_exact_results"
     ).split(),
     "kernel-lru": (
         "test_decode_bpftool_lru_dump_shape  "
