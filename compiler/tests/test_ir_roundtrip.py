@@ -25,7 +25,7 @@ import sys
 import tempfile
 import unittest
 
-from test_target_model import lower_tool
+from lowering_tools import lower_tool
 
 
 ROOT = Path(__file__).resolve().parents[2]

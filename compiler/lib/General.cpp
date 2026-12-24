@@ -78,6 +78,37 @@
 
 using namespace llvm;
 namespace mojobpf {
+
+char CompilerError::ID;
+CompilerError::CompilerError(StringRef Code, StringRef Stage, StringRef Explanation,
+                             StringRef Location, StringRef Remedy)
+    : Code(Code), Stage(Stage), Severity("error"), Explanation(Explanation),
+      Location(Location), Remedy(Remedy) {}
+void CompilerError::log(raw_ostream &OS) const {
+  OS << Code << " (" << Stage << "/" << Severity << "): " << Explanation
+     << "; location: " << Location << "; remedy: " << Remedy;
+}
+std::error_code CompilerError::convertToErrorCode() const {
+  return inconvertibleErrorCode();
+}
+json::Object CompilerError::diagnostic() const {
+  return json::Object{{"code", Code}, {"stage", Stage}, {"severity", Severity},
+          {"explanation", Explanation}, {"location", Location}, {"remedy", Remedy}};
+}
+Error compilerError(StringRef Code, StringRef Stage, StringRef Explanation,
+                    StringRef Location, StringRef Remedy) {
+  return make_error<CompilerError>(Code, Stage, Explanation, Location, Remedy);
+}
+json::Array takeDiagnostics(Error ErrorValue) {
+  json::Array Result;
+  handleAllErrors(std::move(ErrorValue), [&](const CompilerError &E) {
+    Result.push_back(E.diagnostic());
+  }, [&](const ErrorInfoBase &E) {
+    Result.push_back(CompilerError("MBPF319", "adapter.target", E.message(),
+                                  "module", "retain the input and report this compiler failure").diagnostic());
+  });
+  return Result;
+}
 namespace {
 
 // Kernel limits: BPF_OBJ_NAME_LEN minus the NUL, MAX_USED_MAPS and
