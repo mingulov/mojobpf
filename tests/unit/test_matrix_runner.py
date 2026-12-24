@@ -41,11 +41,11 @@ REPO_ROOT = os.path.dirname(
 )
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-
+sys.path.insert(0, os.path.join(REPO_ROOT, "ci"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
 
+import validation as validation_mod  # noqa: E402
 from guest_proc import pid_dead  # noqa: E402
-from mojobpf import validation as validation_mod  # noqa: E402
 
 
 def _load_runner():

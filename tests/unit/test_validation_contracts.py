@@ -16,16 +16,14 @@ import json
 import os
 import re
 import sys
-import tempfile
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"
-    ),
+REPO_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "ci"))
 
-from mojobpf.validation import (  # noqa: E402
+from validation import (  # noqa: E402
     AVAILABILITY,
     EXECUTION_OUTCOMES,
     FAILURE_STAGES,
@@ -39,17 +37,13 @@ from mojobpf.validation import (  # noqa: E402
     SuiteResult,
     TargetManifest,
     aggregate,
-    export_schema_bundle,
     load_schema,
     plan,
-    schema_digest,
-    verify_schema_bundle,
 )
-from mojobpf.validation.aggregate import verify_suite_result  # noqa: E402
-from mojobpf.validation.models import (  # noqa: E402
+from validation.aggregate import verify_suite_result  # noqa: E402
+from validation.models import (  # noqa: E402
     IMPLEMENTATION_STATES,
     SCHEMA_FILES,
-    digest_of,
 )
 
 COMMIT = "a" * 40
@@ -350,10 +344,6 @@ def test_schemas_present_and_versioned():
         schema = load_schema(name)
         assert schema["$schema"].endswith("/draft/2020-12/schema")
         assert "Apache-2.0 WITH LLVM-exception" in schema["$comment"]
-        with open(_schema_path(name), "rb") as handle:
-            expected = hashlib.sha256(handle.read()).hexdigest()
-        assert schema_digest(name) == expected
-        assert len(expected) == 64
 
 
 def test_schema_documents_pin_version_1():
@@ -2037,116 +2027,6 @@ def test_suite_result_rejects_bad_ledger_counts():
     _assert_contract_error("MBPF327", SuiteResult.from_dict, suite)
 
 
-def test_schema_bundle_round_trip():
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = os.path.join(tmp, "bundle")
-        manifest = export_schema_bundle(dest)
-        assert manifest["bundle"] == "mojobpf-test-contracts"
-        assert manifest["version"] == 1
-        assert manifest["contracts"] == [
-            "test-contracts-v1",
-            "suite-result-v1",
-        ]
-        assert sorted(manifest["schemas"]) == sorted(SCHEMA_FILES)
-        assert os.path.isfile(os.path.join(dest, "README.txt"))
-        checked = verify_schema_bundle(dest, digest_of(manifest))
-        assert checked == manifest
-
-
-def test_schema_bundle_rejects_tampering_and_loss():
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = os.path.join(tmp, "bundle")
-        manifest = export_schema_bundle(dest)
-        pin = digest_of(manifest)
-        with open(
-            os.path.join(dest, "result.schema.json"), "a", encoding="utf-8"
-        ) as handle:
-            handle.write(" ")
-        _assert_contract_error(
-            "MBPF329", verify_schema_bundle, dest, pin
-        )
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = os.path.join(tmp, "bundle")
-        manifest = export_schema_bundle(dest)
-        pin = digest_of(manifest)
-        os.unlink(os.path.join(dest, "cost.schema.json"))
-        _assert_contract_error(
-            "MBPF329", verify_schema_bundle, dest, pin
-        )
-    with tempfile.TemporaryDirectory() as tmp:
-        manifest = export_schema_bundle(tmp)
-        pin = digest_of(manifest)
-        manifest["contracts"] = ["test-contracts-v1"]
-        with open(
-            os.path.join(tmp, "bundle.json"), "w", encoding="utf-8"
-        ) as handle:
-            json.dump(manifest, handle)
-        _assert_contract_error(
-            "MBPF329", verify_schema_bundle, tmp, pin
-        )
-
-
-def test_schema_bundle_matches_live_schemas():
-    with tempfile.TemporaryDirectory() as tmp:
-        manifest = export_schema_bundle(tmp)
-        for name in ("target", "fixture", "run-plan", "result", "cost"):
-            filename = "%s.schema.json" % name
-            assert manifest["schemas"][filename]["sha256"] == schema_digest(
-                name
-            )
-
-
-def test_schema_bundle_manifest_pin():
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = os.path.join(tmp, "bundle")
-        manifest = export_schema_bundle(dest)
-        pin = digest_of(manifest)
-        assert len(pin) == 64
-        assert verify_schema_bundle(dest, pin) == manifest
-        _assert_contract_error(
-            "MBPF329", verify_schema_bundle, dest, "0" * 64
-        )
-
-
-def test_schema_bundle_pin_rejects_resigned_tampering():
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = os.path.join(tmp, "bundle")
-        manifest = export_schema_bundle(dest)
-        pin = digest_of(manifest)
-        schema_path = os.path.join(dest, "result.schema.json")
-        with open(schema_path, encoding="utf-8") as handle:
-            doc = json.load(handle)
-        doc["$defs"]["execution_outcome"]["enum"].append("FAKE_PASS")
-        raw = json.dumps(doc, indent=2, sort_keys=True).encode("utf-8")
-        with open(schema_path, "wb") as handle:
-            handle.write(raw)
-        manifest["schemas"]["result.schema.json"]["sha256"] = _sha_raw(
-            raw
-        )
-        with open(
-            os.path.join(dest, "bundle.json"), "w", encoding="utf-8"
-        ) as handle:
-            json.dump(manifest, handle)
-        # Self-consistent but resigned, so the pinned check rejects it.
-        _assert_contract_error(
-            "MBPF329", verify_schema_bundle, dest, pin
-        )
-
-
-def test_schema_bundle_pin_is_required():
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = os.path.join(tmp, "bundle")
-        export_schema_bundle(dest)
-        try:
-            verify_schema_bundle(dest)
-        except TypeError:
-            pass
-        else:
-            raise AssertionError(
-                "verify_schema_bundle must require a pinned digest"
-            )
-
-
 def _emitted_codes(path):
     # Quoted literals only: emissions are "MBPFnnn" strings,
     # while range mentions in comments stay backquoted.
@@ -2170,7 +2050,7 @@ def test_validation_codes_never_overlap_adapter_codes():
     validation = set()
     for name in ("models.py", "aggregate.py"):
         validation |= _emitted_codes(
-            os.path.join(root, "src", "mojobpf", "validation", name)
+            os.path.join(root, "ci", "validation", name)
         )
     assert validation == {
         "MBPF323", "MBPF324", "MBPF325", "MBPF326", "MBPF327",

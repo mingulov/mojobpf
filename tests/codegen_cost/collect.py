@@ -22,7 +22,7 @@ ELF64 little-endian ET_REL/EM_BPF is the current container scope.
 
 Parser work limits bound hostile inputs, rather than setting size budgets.
 Only the Python standard library and the installed/source mojobpf readers
-and frozen validation formatting are used.
+and the checkout's ``ci/validation`` records are used.
 """
 
 from __future__ import annotations
@@ -46,7 +46,9 @@ from types import MappingProxyType
 
 from mojobpf.elf_reader import ElfError, parse_elf, section_bytes
 from mojobpf.evidence import EvidenceError, qualify_artifacts
-from mojobpf.validation.models import ContractError, CostRecord, RunPlan, TargetManifest, canonical_json
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
+from validation.models import ContractError, CostRecord, RunPlan, TargetManifest, canonical_json
 
 MAX_OBJECT_BYTES = 32 * 1024 * 1024
 MAX_CATALOG_BYTES = 4 * 1024 * 1024

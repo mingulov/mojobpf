@@ -26,6 +26,7 @@ graft compiler
 include AGENTS.md
 recursive-include docs *.md
 recursive-include schemas *.json
+recursive-include ci/validation *.py *.json
 recursive-include examples *.mojo *.toml *.md *.bin *.json *.c
 include ci/kernels.lock.json ci/kernels.arm64.lock.json ci/toolchains.investigational.lock.json
 include ci/canonical-test-requirements.txt

@@ -29,8 +29,8 @@ composition: every suite seals an immutable run plan, records one
 ``test-contracts-v1`` case result per case, and emits a terminal
 ``suite-result-v1`` record the matrix re-aggregates. Text logs
 remain evidence, never the verdict authority. The record
-construction itself runs through the first-party
-``mojobpf.validation`` contract library (same checkout, lazily
+construction itself runs through the
+``ci/validation`` contract library (same checkout, lazily
 imported); this module carries only the suite-side wiring
 (harness-record mapping, guest-exit classification, owned-process
 census, emission) so the matrix can re-verify every claim.
@@ -2292,7 +2292,7 @@ def classify_guest_exit(returncode, output, *, records=(),
 # between suites and the matrix runner. Each suite seals one
 # immutable run plan (case IDs, target, revisions, input hashes,
 # typed expectations), records one case result per case, runs the
-# real ``mojobpf.validation`` aggregation over its own records,
+# real ``ci/validation`` aggregation over its own records,
 # and prints the plan, the results and the terminal suite record
 # as single-line ``MOJOBPF_*`` JSON documents. The matrix
 # extracts these lines, re-parses and re-aggregates them against
@@ -2336,12 +2336,12 @@ _validation_mod = None
 
 
 def _validation():
-    """Import ``mojobpf.validation`` from this checkout (cached).
+    """Import ``ci/validation`` from this checkout (cached).
 
     The contracts library lives in the same checkout as the
     suites (same-bits guarantee); it is imported lazily so the
     guest-runner composition above stays importable without it.
-    Refuses a ``mojobpf`` resolving outside this checkout: a
+    Refuses a ``validation`` resolving outside this checkout: a
     version-skewed contract library must fail loudly, never
     silently emit records the matrix reads differently.
     """
@@ -2349,19 +2349,18 @@ def _validation():
     if _validation_mod is None:
         here = os.path.dirname(os.path.abspath(__file__))
         repo_root = os.path.dirname(os.path.dirname(here))
-        src = os.path.join(repo_root, "src")
-        if os.path.isdir(src) and src not in sys.path:
-            sys.path.insert(0, src)
-        import mojobpf.validation as validation
-        anchor = os.path.join(
-            src, "mojobpf", "validation", "__init__.py"
-        )
+        ci = os.path.join(repo_root, "ci")
+        for entry in (os.path.join(repo_root, "src"), ci):
+            if entry not in sys.path:
+                sys.path.insert(0, entry)
+        import validation
+        anchor = os.path.join(ci, "validation", "__init__.py")
         actual = os.path.abspath(
             getattr(validation, "__file__", "")
         )
         if actual != os.path.abspath(anchor):
             raise RuntimeError(
-                "mojobpf.validation resolved outside this "
+                "ci/validation resolved outside this "
                 "checkout: %s" % (getattr(validation, "__file__", None),)
             )
         _validation_mod = validation

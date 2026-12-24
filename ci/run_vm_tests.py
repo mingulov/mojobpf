@@ -105,15 +105,16 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_LOCK = os.path.join(REPO_ROOT, "ci", "kernels.lock.json")
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "ci"))
 
 from mojobpf import execution as execution_mod  # noqa: E402
-from mojobpf import validation as validation_mod  # noqa: E402
+import validation as validation_mod  # noqa: E402
 from mojobpf.verify import (  # noqa: E402
     LOCAL_RUN_ADMISSION_MODE,
     LOCAL_RUN_TRUST_ROOT,
     LOCKED_ADMISSION_MODE,
 )
-from mojobpf.validation.aggregate import (  # noqa: E402
+from validation.aggregate import (  # noqa: E402
     verify_suite_result,
 )
 

@@ -9,25 +9,6 @@ stable ``MBPF323``-``MBPF329`` diagnostic code (the adapter owns
 ``MBPF301``-``MBPF322``; the ranges never overlap); unknown fields
 and unknown schema versions are never partially interpreted.
 
-Contract acquisition for standalone consumers (no sibling checkout needed,
-works from an installed ``mojobpf`` package or an unpacked source archive
-since the schemas ship with the distribution)::
-
-    python3 -c "from mojobpf.validation import digest_of, export_schema_bundle; \\
-        print(digest_of(export_schema_bundle('mojobpf-test-contracts')))"
-    python3 -c "from mojobpf.validation import verify_schema_bundle; \\
-        print(verify_schema_bundle('mojobpf-test-contracts', \\
-        '<pinned-manifest-digest>'))"
-
-Bootstrap: the publisher runs the export step and prints the canonical
-SHA-256 manifest digest; each release publishes that digest alongside
-the bundle. Consumers pin the published digest independently and pass
-it to :func:`verify_schema_bundle`, which requires it: there is no
-unpinned mode, since a self-consistent bundle can re-pin its own
-tampered schemas. The bundle is tests-only support data; standalone
-consumers gain no runtime dependency on this package beyond the
-export step.
-
 Standard library only.
 """
 
@@ -40,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from ..diagnostics import (
+from mojobpf.diagnostics import (
     SEVERITY_ERROR,
     Diagnostic,
     MojobpfError,
@@ -49,8 +30,6 @@ from ..diagnostics import (
 SCHEMA_VERSION = 1
 TEST_CONTRACTS_VERSION = "test-contracts-v1"
 SUITE_RESULT_VERSION = "suite-result-v1"
-BUNDLE_NAME = "mojobpf-test-contracts"
-BUNDLE_VERSION = 1
 SCHEMA_FILES = (
     "target.schema.json",
     "fixture.schema.json",
@@ -60,7 +39,7 @@ SCHEMA_FILES = (
 )
 
 STAGE_CONTRACT = "validation.contract"
-STAGE_BUNDLE = "validation.bundle"
+STAGE_SCHEMA = "validation.schema"
 
 # Execution outcomes, availability values and implementation states are the
 # exact enums from validation spec section 3.3. Availability is independent
@@ -428,63 +407,7 @@ def _check_behavior(value: Any, location: str) -> dict[str, Any]:
     return checked
 
 
-def _source_schemas_dir() -> Path:
-    return Path(__file__).resolve().parents[3] / "schemas"
-
-
-def _packaged_schemas_dir() -> Path | None:
-    try:
-        from importlib import resources
-
-        candidate = resources.files("mojobpf") / "schemas"
-        if candidate.is_dir():
-            return Path(str(candidate))
-    except Exception:
-        pass
-    try:
-        from importlib import metadata
-
-        dist = metadata.distribution("mojobpf")
-        for installed in dist.files or []:
-            text = str(installed).replace("\\", "/")
-            if text.endswith("mojobpf/schemas/result.schema.json"):
-                located = Path(str(dist.locate_file(installed)))
-                if located.is_file():
-                    return located.parent
-    except Exception:
-        pass
-    try:
-        import sys
-
-        for base in (sys.prefix, getattr(sys, "base_prefix", sys.prefix)):
-            candidate = Path(base) / "share/mojobpf/schemas"
-            if (candidate / "result.schema.json").is_file():
-                return candidate
-    except Exception:
-        pass
-    return None
-
-
-def schemas_dir() -> Path:
-    """Return the directory holding the frozen contract schemas.
-
-    Prefers the installed distribution (package data or the
-    ``share/mojobpf/schemas`` data files installed by the wheel),
-    falling back to the source checkout. Works from an installed
-    package or an unpacked source archive without a checkout.
-    """
-    packaged = _packaged_schemas_dir()
-    if packaged is not None and (packaged / "result.schema.json").is_file():
-        return packaged
-    source = _source_schemas_dir()
-    if (source / "result.schema.json").is_file():
-        return source
-    raise _fail(
-        "MBPF329",
-        "contract schemas not found (checked installed package data and %s)"
-        % source,
-        stage=STAGE_BUNDLE,
-    )
+_SCHEMAS_DIR = Path(__file__).resolve().parent / "schemas"
 
 
 def load_schema(name: str) -> dict[str, Any]:
@@ -495,33 +418,17 @@ def load_schema(name: str) -> dict[str, Any]:
     filename = "%s.schema.json" % name
     if filename not in SCHEMA_FILES:
         raise _fail("MBPF329", "unknown schema %r" % name,
-                    stage=STAGE_BUNDLE)
-    path = schemas_dir() / filename
+                    stage=STAGE_SCHEMA)
+    path = _SCHEMAS_DIR / filename
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError) as exc:
         raise _fail(
             "MBPF329", "cannot load schema %s: %s" % (filename, exc),
-            stage=STAGE_BUNDLE,
+            stage=STAGE_SCHEMA,
         )
     return _require_mapping(data, "schema %s" % filename, filename)  # type: ignore[return-value]
-
-
-def schema_digest(name: str) -> str:
-    """Return the SHA-256 hex digest of one frozen schema file's bytes."""
-    filename = "%s.schema.json" % name
-    if filename not in SCHEMA_FILES:
-        raise _fail("MBPF329", "unknown schema %r" % name,
-                    stage=STAGE_BUNDLE)
-    try:
-        raw = (schemas_dir() / filename).read_bytes()
-    except OSError as exc:
-        raise _fail(
-            "MBPF329", "cannot read schema %s: %s" % (filename, exc),
-            stage=STAGE_BUNDLE,
-        )
-    return hashlib.sha256(raw).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -2023,162 +1930,3 @@ class SuiteResult:
                 "malformed SuiteResult instance: %s" % (exc,),
                 location="suite",
             )
-
-
-def export_schema_bundle(dest: str | Path) -> dict[str, Any]:
-    """Export the versioned, digest-pinned tests-only schema bundle.
-
-    Writes the five frozen schemas, a digest manifest (``bundle.json``)
-    and acquisition notes (``README.txt``) into ``dest`` and returns the
-    manifest. The publisher prints ``digest_of(manifest)`` and publishes
-    it with the release; consumers verify with
-    :func:`verify_schema_bundle` and that pinned digest before trusting
-    any schema in the bundle.
-    """
-    dest_dir = Path(dest)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    entries: dict[str, Any] = {}
-    for filename in SCHEMA_FILES:
-        raw = (schemas_dir() / filename).read_bytes()
-        (dest_dir / filename).write_bytes(raw)
-        entries[filename] = {
-            "version": SCHEMA_VERSION,
-            "sha256": hashlib.sha256(raw).hexdigest(),
-        }
-    manifest = {
-        "bundle": BUNDLE_NAME,
-        "version": BUNDLE_VERSION,
-        "contracts": [TEST_CONTRACTS_VERSION, SUITE_RESULT_VERSION],
-        "schemas": entries,
-    }
-    (dest_dir / "bundle.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    (dest_dir / "README.txt").write_text(
-        "mojobpf test-contracts bundle (version %d)\n"
-        "\n"
-        "tests-only schema data for %s and %s.\n"
-        "Verify against the release-published manifest digest before use\n"
-        "(the pin is required; there is no unpinned mode):\n"
-        "\n"
-        "  python3 -c \"from mojobpf.validation import verify_schema_bundle;"
-        " print(verify_schema_bundle('.', '<pinned-digest>'))\"\n"
-        "\n"
-        "Re-export from an installed mojobpf package or an unpacked source\n"
-        "archive (no sibling checkout needed) and print the digest to\n"
-        "publish with the release:\n"
-        "\n"
-        "  python3 -c \"from mojobpf.validation import digest_of,"
-        " export_schema_bundle;"
-        " print(digest_of(export_schema_bundle("
-        "'mojobpf-test-contracts')))\"\n"
-        % (BUNDLE_VERSION, TEST_CONTRACTS_VERSION, SUITE_RESULT_VERSION),
-        encoding="utf-8",
-    )
-    return manifest
-
-
-def verify_schema_bundle(
-    bundle_dir: str | Path,
-    expected_manifest_digest: str,
-) -> dict[str, Any]:
-    """Verify a schema bundle against its pinned manifest digest.
-
-    Returns the manifest only when every schema matches its manifest
-    entry and the manifest's canonical digest equals the independently
-    pinned ``expected_manifest_digest`` (the SHA-256 hex of the
-    canonical JSON of the trusted manifest, published with the
-    release). The pin is required: a self-consistent bundle can
-    re-pin its own tampered schemas, so an unpinned check proves
-    nothing.
-    """
-    root = Path(bundle_dir)
-    manifest_path = root / "bundle.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise _fail(
-            "MBPF329", "cannot read bundle manifest: %s" % exc,
-            location=str(manifest_path),
-            stage=STAGE_BUNDLE,
-        )
-    _require_mapping(manifest, "bundle manifest", str(manifest_path))
-    if manifest.get("bundle") != BUNDLE_NAME:
-        raise _fail(
-            "MBPF329",
-            "not a %s bundle: %r" % (BUNDLE_NAME, manifest.get("bundle")),
-            location=str(manifest_path),
-            stage=STAGE_BUNDLE,
-        )
-    if not _is_exact_int(manifest.get("version"), BUNDLE_VERSION):
-        raise _fail(
-            "MBPF329",
-            "unsupported bundle version %r" % (manifest.get("version"),),
-            location=str(manifest_path),
-            stage=STAGE_BUNDLE,
-        )
-    if manifest.get("contracts") != [
-        TEST_CONTRACTS_VERSION,
-        SUITE_RESULT_VERSION,
-    ]:
-        raise _fail(
-            "MBPF329",
-            "bundle contracts must be %r" % (
-                [TEST_CONTRACTS_VERSION, SUITE_RESULT_VERSION],
-            ),
-            location=str(manifest_path),
-            stage=STAGE_BUNDLE,
-        )
-    schemas = manifest.get("schemas")
-    if not isinstance(schemas, Mapping):
-        raise _fail(
-            "MBPF329",
-            "bundle manifest schemas must be a mapping",
-            location=str(manifest_path),
-            stage=STAGE_BUNDLE,
-        )
-    for filename in SCHEMA_FILES:
-        entry = schemas.get(filename)
-        if not isinstance(entry, Mapping):
-            raise _fail(
-                "MBPF329",
-                "bundle is missing schema entry %s" % filename,
-                location=str(manifest_path),
-                stage=STAGE_BUNDLE,
-            )
-        if not _is_exact_int(entry.get("version"), SCHEMA_VERSION):
-            raise _fail(
-                "MBPF329",
-                "bundle schema %s has unsupported version %r"
-                % (filename, entry.get("version")),
-                location=str(manifest_path),
-                stage=STAGE_BUNDLE,
-            )
-        try:
-            raw = (root / filename).read_bytes()
-        except OSError:
-            raise _fail(
-                "MBPF329",
-                "bundle is missing schema file %s" % filename,
-                location=str(root / filename),
-                stage=STAGE_BUNDLE,
-            )
-        actual = hashlib.sha256(raw).hexdigest()
-        if actual != entry.get("sha256"):
-            raise _fail(
-                "MBPF329",
-                "bundle schema %s digest mismatch" % filename,
-                location=str(root / filename),
-                stage=STAGE_BUNDLE,
-            )
-    pinned = digest_of(manifest)
-    if pinned != expected_manifest_digest:
-        raise _fail(
-            "MBPF329",
-            "bundle manifest digest %s does not match the pinned "
-            "digest %s" % (pinned, expected_manifest_digest),
-            location=str(manifest_path),
-            stage=STAGE_BUNDLE,
-        )
-    return json.loads(canonical_json(dict(manifest)))
