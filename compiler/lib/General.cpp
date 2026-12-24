@@ -1019,6 +1019,7 @@ public:
     if (auto E = checkRecords()) return E;
     if (auto E = checkMemoryBounds()) return E;
     if (auto E = checkKeys()) return E;
+    Report["warnings"] = findMissingChecks();
     StripDebugInfo(M);
     if (auto E = lower()) return E;
     json::Array Rows;
@@ -1054,6 +1055,40 @@ private:
     SmallVector<Function *, 2> Out{Entry};
     if (Sub) Out.push_back(Sub);
     return Out;
+  }
+
+  // The lookups whose result is read or changed although nothing asks whether
+  // there is one. Any use that is not understood counts as such a question.
+  json::Array findMissingChecks() const {
+    json::Array Found;
+    for (const MapCall &Lookup : MapCalls) {
+      if (Lookup.Helper != MapLookup) continue;
+      const Instruction *Used = nullptr;
+      bool Asks = false;
+      SmallSetVector<const Value *, 8> Same;
+      Same.insert(Lookup.Call);
+      for (unsigned N = 0; N < Same.size() && !Asks; ++N)
+        for (const Use &U : Same[N]->uses()) {
+          auto *I = cast<Instruction>(U.getUser());
+          auto *Copy = dyn_cast<CallBase>(I);
+          if (isa<CastInst, PHINode, FreezeInst>(I) || (Copy && isAddressCopy(*Copy)) ||
+              (isa<GetElementPtrInst>(I) && !U.getOperandNo()) ||
+              (isa<SelectInst>(I) && U.getOperandNo()))
+            Same.insert(I);
+          else if (isa<LoadInst>(I) || (isa<AtomicRMWInst>(I) && !U.getOperandNo()) ||
+                   (isa<StoreInst>(I) && U.getOperandNo() == 1))
+            Used = I;
+          else
+            Asks = true;
+        }
+      if (Asks || !Used) continue;
+      auto Warning = takeDiagnostics(refuse(
+          "MBPF340", "the result of a lookup in map '" + Maps[Lookup.Map].Name + "' is used "
+          "without a check; the kernel refuses this, because the lookup may find nothing",
+          "check the result first: if hit: before hit[], or return when found.is_null()", Used));
+      Found.push_back(std::move(Warning.front()));
+    }
+    return Found;
   }
 
   // One exported entry with the declared name and signature, and at most one
@@ -1495,11 +1530,13 @@ private:
                       "compute the value or address in a variable", &I);
       if (isa<UndefValue>(U))
         // Mojo's loop over the arguments of max(a, b, c) leaves an address unset.
-        return refuse("MBPF311", "a value is used before it is set",
+        return refuse("MBPF311", "a value is used before it is set, or is the result of a "
+                      "division by the constant 0",
                       isa<PHINode>(I) && U->getType()->isPointerTy()
                           ? "set every variable on every path before its first use; if this line "
                             "calls max() or min() with three numbers, write max(max(a, b), c)"
-                          : "set every variable on every path before its first use", &I);
+                          : "set every variable on every path before its first use, and do not "
+                            "divide by 0", &I);
     }
     switch (I.getOpcode()) {
     case Instruction::Ret: case Instruction::Br: case Instruction::Switch:
@@ -1691,8 +1728,9 @@ private:
         }
       Total = SaturatingAdd(Total, Shared);
       if (Total <= MaxFrame) continue;
-      return refuse("MBPF310", "local variables need " + Twine(Total) +
-                    " bytes of stack; BPF has 512",
+      return refuse("MBPF310", "the local variables of '" + displayName(*F) + "' need " +
+                    Twine(Total) + " bytes of stack, the largest " + Twine(Largest) +
+                    "; BPF has 512",
                     "keep large data in a map, for example a per-CPU array with one entry",
                     Biggest);
     }

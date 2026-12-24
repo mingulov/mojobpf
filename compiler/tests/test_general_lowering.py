@@ -1404,6 +1404,72 @@ def test_atomic_add_to_a_local_variable(tmp_path):
   ret i32 2"""), "MBPF322", "local variable", line="atomicrmw")
 
 
+# --- a lookup whose result is not checked --------------------------------------
+
+@pytest.mark.parametrize("body,warned", [
+    # Used at once, after a change of its form, and through a choice.
+    ("%v = load i64, ptr %p\n ret i32 0", True),
+    ("%q = getelementptr i8, ptr %p, i64 4\n store i32 1, ptr %q\n ret i32 0",
+     True),
+    ("%o = atomicrmw add ptr %p, i64 1 monotonic\n ret i32 0", True),
+    # Not used.
+    ("ret i32 0", False),
+    # Compared as a number, as a pointer, and together with another number.
+    ("""%c = icmp eq i64 %h, 0
+  br i1 %c, label %out, label %in
+in:
+  %v = load i64, ptr %p
+  ret i32 1
+out:
+  ret i32 0""", False),
+    ("""%c = icmp ne ptr %p, null
+  br i1 %c, label %in, label %out
+in:
+  %v = load i64, ptr %p
+  ret i32 1
+out:
+  ret i32 0""", False),
+    ("""%n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %both = or i64 %h, %n
+  %c = icmp eq i64 %both, 0
+  br i1 %c, label %out, label %in
+in:
+  %v = load i64, ptr %p
+  ret i32 1
+out:
+  ret i32 0""", False),
+    # Checked behind a choice between two lookups.
+    (f"""%n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %odd = trunc i64 %n to i1
+  br i1 %odd, label %again, label %both
+again:
+  %h2 = call i64 @{LOOKUP}(i64 2)
+  br label %both
+both:
+  %x = phi i64 [ %h, %start ], [ %h2, %again ]
+  %c = icmp eq i64 %x, 0
+  br i1 %c, label %out, label %in
+in:
+  %r = call ptr asm "", "=r,0"(i64 %x)
+  %v = load i64, ptr %r
+  ret i32 1
+out:
+  ret i32 0""", False),
+])
+def test_warning_for_a_lookup_without_a_check(tmp_path, body, warned):
+    text = module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  {body}""")
+    result, report, _ = lower(tmp_path, text)
+    assert result.returncode == 0, result.stderr
+    found = report["warnings"]
+    assert [item["code"] for item in found] == ["MBPF340"] * warned
+    if warned:
+        assert "map 'm'" in found[0]["explanation"]
+        assert found[0]["location"].startswith("line ")
+
+
 # --- fields that the loader finds ---------------------------------------------
 
 READ_PID = "__mojobpf_core_read_task_pid_v1"
