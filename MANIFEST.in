@@ -11,6 +11,8 @@ include tools/generate_admission.py
 include tests/harness/lane_lock.py tests/harness/guest_proc.py tests/harness/tool_admission.py
 # compiler/tests runs the objects it builds in the interpreter.
 include tests/harness/bpf_interp.py
+# compiler/tests reads the relocations of an object with it.
+include tests/core/btfext_reader.py
 graft compiler
 
 # Public source-archive documentation and standalone inputs.
@@ -24,13 +26,11 @@ include ci/canonical-test-requirements.txt
 include toolchains.lock.json pixi.toml pixi.lock
 include quickstart/counter quickstart/counter.py quickstart/acceptance.py quickstart/pixi.toml quickstart/pixi.lock
 include tests/compile/probe.mojo tests/compile/map_roundtrip.mojo tests/compile/map_roundtrip_mutated.mojo
+include tests/ir/test_audit.py
 include tests/harness/packaging_source.py
 include tests/codegen_cost/cases.json tests/codegen_cost/collect.py
 include tests/packaging/sdist-members.json
 include tests/packaging/test_wheel_contents.py tests/packaging/test_sdist_distribution.py
-# Archive self-containment: docs/compiler-target-model.md links this
-# cited acceptance file, so the archive must carry it for its own
-# markdown links to resolve (test_all_archive_markdown_links_resolve).
 include tests/unit/test_build_commands.py
 # Native ELF controls required by the acceptance suites shipped in the
 # source archive.

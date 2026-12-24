@@ -184,7 +184,7 @@ def test_all_archive_markdown_links_resolve(distribution):
 def assert_native_fixture_inventory(source):
     required = ["tests/harness/packaging_source.py",
                 "tests/compile/probe.mojo", "tests/compile/map_roundtrip.mojo",
-                "tests/compile/map_roundtrip_mutated.mojo",
+                "tests/compile/map_roundtrip_mutated.mojo", "tests/ir/test_audit.py",
                 "examples/xdp_pass/xdp_pass.mojo",
                 "examples/xdp_pass/xdp_pass_mutated.mojo",
                 "tests/reference_c/xdp_classifier_ref.bpf.c",
