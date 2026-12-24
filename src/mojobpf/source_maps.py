@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from .diagnostics import Diagnostic, MojobpfError, SEVERITY_ERROR
@@ -57,6 +57,15 @@ _DECLARATION_WORDS = re.compile(
     r"\b(?:Map|ArrayMap|HashMap|LruHashMap|PercpuArrayMap|PercpuHashMap)\b"
     r"|__mojobpf_map_"
 )
+_DECLARATION = re.compile(
+    r"\b(?:Map|ArrayMap|HashMap|LruHashMap|PercpuArrayMap|PercpuHashMap)"
+    r"\s*\["
+)
+_DOCSTRING = re.compile(r'""".*?"""', re.DOTALL)
+# What the 1.0.x map handles and operations leave in the output.
+_FIXED_MAP_OPERATION = re.compile(
+    r"mojobpf_map\d|__mojobpf_(?:lookup|update|delete_elem|ringbuf_\w+)_v1"
+)
 # Any map operation, even one with facts the lowering will refuse. The
 # adapter service selects the general lowering by the same pattern.
 _ANY_OPERATION = re.compile(
@@ -80,10 +89,10 @@ class SourceMap:
     max_entries: int
 
 
-def sources_declare_maps(
+def _source_texts(
     manifest_path: str, sources: Iterable[str]
-) -> bool:
-    """Whether a source or a module it imports names a map type."""
+) -> Iterator[tuple[str, str]]:
+    """The path and text of each source, then of each imported module."""
     # The inputs module itself imports the manifest module.
     from .inputs import InputError, discover_imports, resolve_under_root
 
@@ -95,26 +104,63 @@ def sources_declare_maps(
             if resolve_under_root(path, os.path.realpath(project))
         ]
     except ValueError:  # a NUL byte, refused by the manifest parser
-        return False
+        return
 
-    def mentions(path: str) -> bool:
-        try:
-            text = read_capped(path, limit=MOJO_LIMIT, kind="Mojo source")
-        except (OSError, ValueError):
-            return False
-        return bool(
-            _DECLARATION_WORDS.search(text.decode("utf-8", "replace"))
-        )
+    def texts(names: Iterable[str]) -> Iterator[tuple[str, str]]:
+        for name in names:
+            try:
+                data = read_capped(name, limit=MOJO_LIMIT, kind="Mojo source")
+            except (OSError, ValueError):
+                continue
+            yield name, data.decode("utf-8", "replace")
 
-    if any(mentions(path) for path in paths):
-        return True
+    yield from texts(paths)
     try:
         imports = discover_imports(
             tuple(paths), project_dir=project, sdk_dir=sdk_dir()
         )
     except (InputError, OSError, ValueError):
-        return False
-    return any(mentions(path) for path in imports)
+        return
+    yield from texts(imports)
+
+
+def sources_declare_maps(
+    manifest_path: str, sources: Iterable[str]
+) -> bool:
+    """Whether a source or a module it imports names a map type."""
+    return any(
+        _DECLARATION_WORDS.search(text)
+        for _, text in _source_texts(manifest_path, sources)
+    )
+
+
+def unused_declaration(
+    manifest_path: str, source: str, ir_text: str
+) -> Diagnostic | None:
+    """Explain why a program with a map declaration got the 1.0.x rules.
+
+    ``ir_text`` is the frontend's output, which has no operation on a
+    source-declared map. The answer is ``None`` when the program uses
+    the 1.0.x maps, or when no source line declares a map.
+    """
+    if _FIXED_MAP_OPERATION.search(ir_text):
+        return None
+    for path, text in _source_texts(manifest_path, [source]):
+        # Blank out docstrings, keeping the line numbers.
+        code = _DOCSTRING.sub(lambda m: "\n" * m[0].count("\n"), text)
+        for number, line in enumerate(code.splitlines(), 1):
+            if _DECLARATION.search(line.partition("#")[0]):
+                return Diagnostic(
+                    code="MBPF338",
+                    stage="build.frontend",
+                    severity=SEVERITY_ERROR,
+                    explanation="the program declares maps but never uses "
+                    "one, so the rules for programs without them apply",
+                    location="%s:%d: %s" % (path, number, line),
+                    remedy="call lookup, update or delete on a declared "
+                    "map, or remove the declarations",
+                )
+    return None
 
 
 def manifest_map_problem(entry) -> str | None:
