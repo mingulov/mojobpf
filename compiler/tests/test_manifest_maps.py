@@ -667,3 +667,19 @@ def test_a_record_in_each_round_of_a_loop(tmp_path):
             "[ %next, %loop ]", "[ %next, %c.held ]"),
         "MBPF307", "only some paths",
     )
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_warning_for_a_lookup_without_a_check(tmp_path, checked):
+    body = MAP + key("a", 1) + LOOKUP.format("%m") + pointer("p", "f")
+    if checked:
+        body += ("  %none = icmp eq i64 %f, 0\n"
+                 "  br i1 %none, label %out, label %found\n"
+                 "out:\n  ret i32 1\nfound:\n")
+    result, report, _ = lower(
+        tmp_path, program(body + "  store i64 7, ptr %p\n"), BOTH)
+    assert result.returncode == 0, result.stderr
+    found = report["warnings"]
+    assert [item["code"] for item in found] == ["MBPF340"] * (not checked)
+    if not checked:
+        assert "'mojobpf_map0'" in found[0]["explanation"], found

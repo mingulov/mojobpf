@@ -11,6 +11,7 @@ remedy. Nothing here loads a program into a kernel.
 Requires the working Mojo compiler, ``mojobpf-lower`` and LLVM ``llc``.
 """
 
+import importlib
 import json
 import random
 import sys
@@ -25,6 +26,7 @@ sys.path.insert(0, str(ROOT / "tests" / "core"))
 
 from bpf_interp import KTIME, PID_TGID, Fault, Machine  # noqa: E402
 from btfext_reader import read_relocations  # noqa: E402
+from mojobpf import cli  # noqa: E402
 from mojobpf.build import BuildRequest, build_project  # noqa: E402
 from mojobpf.inspect import (  # noqa: E402
     object_map_key_sizes,
@@ -966,6 +968,24 @@ def test_missing_null_check_still_builds(tmp_path):
     assert "hits.lookup(0)[] += 1" in excerpt, warning
     with pytest.raises(Fault, match="before its test for null"):
         execute(tmp_path / "out" / "general.bpf.o", "xdp")
+
+
+def test_every_way_to_build_shows_the_warning(tmp_path, capsys, monkeypatch):
+    assert build(tmp_path, program(
+        'comptime hits = ArrayMap["hits", UInt64, 1]',
+        "hits.lookup(0)[] += 1\nreturn 2\n")).success
+    path = str(tmp_path / "project" / "mojobpf.toml")
+    lock = str(ROOT / "toolchains.lock.json")
+    cli.main(["check", "--manifest", path, "--lockfile", lock])
+    printed = capsys.readouterr()
+    assert "compile OK" in printed.out, printed
+    assert "MBPF340" in printed.out, printed
+    monkeypatch.syspath_prepend(str(ROOT / "quickstart"))
+    counter = importlib.import_module("counter")
+    counter.compile_source(path, tmp_path / "quick", lock)
+    printed = capsys.readouterr()
+    assert "ELF inspection OK" in printed.out, printed
+    assert "MBPF340" in printed.err, printed
 
 
 def test_no_inline_function_under_the_subprogram_profile(tmp_path):

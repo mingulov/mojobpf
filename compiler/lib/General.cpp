@@ -17,7 +17,7 @@
 // stack bytes in its place. freezeResults alone does not do that: LLVM removes
 // the freeze of a division, because it takes the divisor as nonzero. So
 // zeroUndefined runs after the last optimization and puts zero for every
-// undefined operand. This does not give such a value the result of BPF, and it
+// undefined operand. No program is known that needs it. This does not give such a value the result of BPF, and it
 // does not cover what only the backend finds undefined.
 //
 // One thing stays the author's: a load or store through a pointer must stay
@@ -1091,13 +1091,17 @@ private:
   // The lookups whose result is read or changed although nothing asks whether
   // there is one. Any use that is not understood counts as such a question.
   json::Array findMissingChecks() const {
+    SmallVector<std::pair<const CallInst *, StringRef>, 16> Lookups;
+    for (const MapCall &C : MapCalls)
+      if (C.Helper == MapLookup) Lookups.push_back({C.Call, Maps[C.Map].Name});
+    for (auto [Call, Helper] : HelperCalls)
+      if (Helper->ID == MapLookup) Lookups.push_back({Call, mapOf(*Call).Name});
     json::Array Found;
-    for (const MapCall &Lookup : MapCalls) {
-      if (Lookup.Helper != MapLookup) continue;
+    for (auto [Lookup, Map] : Lookups) {
       const Instruction *Used = nullptr;
       bool Asks = false;
       SmallSetVector<const Value *, 8> Same;
-      Same.insert(Lookup.Call);
+      Same.insert(Lookup);
       for (unsigned N = 0; N < Same.size() && !Asks; ++N)
         for (const Use &U : Same[N]->uses()) {
           auto *I = cast<Instruction>(U.getUser());
@@ -1114,7 +1118,7 @@ private:
         }
       if (Asks || !Used) continue;
       auto Warning = takeDiagnostics(refuse(
-          "MBPF340", "the result of a lookup in map '" + Maps[Lookup.Map].Name + "' is used "
+          "MBPF340", "the result of a lookup in map '" + Map + "' is used "
           "without a check; the kernel refuses this, because the lookup may find nothing",
           "check the result first: if hit: before hit[], or return when found.is_null()", Used));
       Found.push_back(std::move(Warning.front()));

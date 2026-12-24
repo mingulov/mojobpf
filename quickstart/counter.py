@@ -153,9 +153,9 @@ def local_lock(build, mojo, selected_llvm):
 def compile_source(manifest_path, out, lock):
     manifest = parse_manifest(str(manifest_path))
     result = build_project(BuildRequest(str(manifest_path), str(out), default_adapter_path(), lockfile_path=str(lock)))
+    for d in result.diagnostics:
+        print(f"{d.code} [{d.stage}]: {d.explanation}; {d.location or ''}; {d.remedy}", file=sys.stderr)
     if not result.success:
-        for d in result.diagnostics:
-            print(f"{d.code} [{d.stage}]: {d.explanation}; {d.location or ''}; {d.remedy}", file=sys.stderr)
         raise SetupError("build failed; no new successful object is reported. Correct the source or toolchain and rerun.")
     evidence = next(Path(a.path) for a in result.artifacts if a.role == "evidence")
     record = json.loads(evidence.read_bytes())
