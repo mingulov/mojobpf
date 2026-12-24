@@ -1095,6 +1095,44 @@ def test_a_divisor_from_the_round_before(tmp_path, body, expected):
         2, {i: expected(x) for i, x in enumerate(xs)})
 
 
+@pytest.mark.parametrize("sink", [
+    f"  %r = call i64 @{UPDATE}(i64 1, i64 %v, i64 0)",
+    f"  %r = call i64 @{UPDATE}(i64 %v, i64 1, i64 0)",
+    f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %none = icmp eq i64 %h, 0
+  br i1 %none, label %b, label %found
+found:
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %old = atomicrmw add ptr %p, i64 %v monotonic
+  br label %b""",
+], ids=["value", "key", "amount"])
+def test_a_divisor_that_unrolling_makes_zero(tmp_path, sink):
+    # Without a guard for the divisor, LLVM removes a freeze of the result and
+    # then makes the result undefined.
+    body = f"""\
+  br label %a
+a:
+  %i = phi i64 [ 0, %start ], [ %next, %b ]
+  %x = phi i64 [ 0, %start ], [ 8, %b ]
+  %v = urem i64 1, %x
+{sink}
+  br label %b
+b:
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 2
+  br i1 %more, label %a, label %done
+done:
+  ret i32 2"""
+    if "label %found" in sink:
+        body = body.replace("  br label %b\n  br label %b\nb:",
+                            "  br label %b\nb:")
+        # accepted() has put the key 1 into the map; results() has not.
+        assert results(tmp_path, module(body)) == (2, {})
+    else:
+        assert results(tmp_path, module(body)) == (2, {1: 1})
+
+
 def test_a_block_that_shifts_before_its_count_is_defined(tmp_path):
     # LLVM takes "100 % (%i & 3)" as less than 3; BPF gives 100 for 0.
     rounds = ROUNDS.replace("%round ]", "%use ]").replace(
