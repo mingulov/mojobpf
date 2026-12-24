@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Run the gating kernel suites in disposable KVM guests.
+#
+# Each lane is one pinned kernel from ci/kernels.lock.json, split into
+# three parallel shards. QEMU and the build tools are observed and
+# recorded in the report; the kernel images must match their pinned
+# hashes. kernel-result is the one check to require: it fails unless
+# every shard succeeded and the merged report holds every gating suite
+# on every requested lane.
+name: kernel
+
+on:
+  workflow_call:
+    inputs:
+      lanes:
+        description: JSON list of KVM lane ids from ci/kernels.lock.json
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      lanes:
+        description: JSON list of KVM lane ids from ci/kernels.lock.json
+        required: true
+        type: string
+        default: '["v6.12-kvm", "v6.6-kvm", "v7.0.14-kvm", "v7.2-kvm", "v7.4-rc4-kvm"]'
+
+permissions:
+  contents: read
+
+# Names bash explicitly so that pipelines fail with their first command.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  shard:
+    name: ${{ matrix.lane }} ${{ matrix.shard }}/3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(inputs.lanes) }}
+        shard: [1, 2, 3]
+    env:
+      LANE: ${{ matrix.lane }}
+      SHARD: ${{ matrix.shard }}/3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: name the work directories
+        run: |
+          echo "HOSTED_PREFIX=$RUNNER_TEMP/kernel" >> "$GITHUB_ENV"
+          echo "HOSTED_DOWNLOADS=$RUNNER_TEMP/downloads" >> "$GITHUB_ENV"
+      # Kernel packages, tool archives and wheels. The provisioner checks
+      # every restored file against its pinned hash. The Pixi environment
+      # is not cached: it installs from its lock in under half a minute,
+      # and its 2.5 GB would evict the kernel packages.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/downloads
+          key: kernel-${{ matrix.lane }}-${{ hashFiles('ci/hosted_provision.sh', 'ci/kernels.lock.json', 'ci/hosted_kernel_sources.json', 'ci/*requirements.txt') }}
+      - name: provision KVM, QEMU, the pinned kernel and the toolchain
+        run: |
+          bash ci/hosted_provision.sh all "$LANE"
+          bash ci/hosted_provision.sh env >> "$GITHUB_ENV"
+          echo "$HOSTED_PREFIX/bin" >> "$GITHUB_PATH"
+      - name: boot one guest under KVM
+        run: bash ci/hosted_provision.sh boot "$LANE"
+      - name: run the kernel suites
+        env:
+          # This runner exists for one job and its guests are disposable.
+          MOJOBPF_TARGET_LEASE: '1'
+          MOJOBPF_CONSUMER_GUEST_LEASE: '1'
+        run: >-
+          "$HOSTED_PREFIX/python/bin/python3" ci/run_vm_tests.py
+          --lane "$LANE" --gating --shard "$SHARD"
+          --local-run --toolchain-lock "$HOSTED_PREFIX/toolchains.local.lock.json"
+          --consumer-path "$HOSTED_PREFIX/bin"
+          --out-dir "$RUNNER_TEMP/report"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kernel-shard-${{ matrix.lane }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: error
+
+  kernel-result:
+    name: kernel-result
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LANES: ${{ inputs.lanes }}
+      SHARDS: ${{ needs.shard.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-shard-*
+          path: shards
+      # Names any lane or suite that a dead shard left out.
+      - name: merge the reports and require full coverage
+        run: |
+          # A single artifact is unpacked without its own directory.
+          mapfile -t reports < <(find shards -name matrix-report.json | sort)
+          python3 ci/run_vm_tests.py --merge "${reports[@]}" \
+            --gating --expect-lanes "$(jq -er 'join(",")' <<<"$LANES")" \
+            --expect-commit "$(git rev-parse HEAD)" --out-dir kernel-report \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kernel-report
+          path: kernel-report/
+          if-no-files-found: error
+      # A shard can also fail outside its suites, with a complete report.
+      - name: require every shard
+        if: always()
+        run: |
+          echo "shards: $SHARDS"
+          test "$SHARDS" = success

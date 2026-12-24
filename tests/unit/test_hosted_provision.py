@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Hermetic tests for the hosted KVM provisioner (ci/hosted_provision.sh).
+"""Hermetic tests for the hosted kernel lane: ci/hosted_provision.sh
+and .github/workflows/kernel.yml.
 
 Every test runs without network, sudo, pixi or a real KVM device: refusal
 paths execute the shipped script, version and path gates call its
 sourced functions, and the kernel fetch uses file:// locks. The positive
-KVM probe is verified manually on a KVM host and by the qualifying run
-itself, which fails closed without it.
+KVM probe is verified by the kernel workflow itself, which fails
+without it.
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(REPO_ROOT, "ci", "hosted_provision.sh")
+WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "kernel.yml")
 
 
 def run_script(*args, cwd=None, env=None, timeout=120):
@@ -29,7 +33,7 @@ def source_functions():
     probe = (
         "set -euo pipefail\n"
         f"HOSTED_PROVISION_SOURCED=1 source {SCRIPT}\n"
-        "declare -F check_qemu_version check_vng_version check_consumer_prefix\n"
+        "declare -F check_qemu_version check_vng_version check_prefix\n"
     )
     result = subprocess.run(
         ["bash", "-c", probe], capture_output=True, text=True, timeout=30)
@@ -51,7 +55,7 @@ def call_gate(function, *args):
 def test_provisioner_usage_lists_steps():
     result = run_script("--help")
     assert result.returncode == 0, result.stderr
-    for step in ("probe", "qemu", "vng", "kernels", "consumer", "profile", "all"):
+    for step in ("probe", "qemu", "vng", "python", "kernels", "tools", "toolchain", "boot", "env", "all"):
         assert step in result.stdout, result.stdout
 
 
@@ -149,13 +153,13 @@ def test_vng_version_gate_requires_exact_release():
         assert result.returncode != 0, bad
 
 
-def test_consumer_prefix_must_leave_checkout(tmp_path):
+def test_prefix_must_leave_checkout(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     good = tmp_path / "consumer"
-    assert call_gate("check_consumer_prefix", str(repo), str(good)).returncode == 0
+    assert call_gate("check_prefix", str(repo), str(good)).returncode == 0
     for bad in (str(repo), str(repo / "sub"), ""):
-        result = call_gate("check_consumer_prefix", str(repo), bad)
+        result = call_gate("check_prefix", str(repo), bad)
         assert result.returncode != 0, bad
 
 
@@ -189,7 +193,18 @@ def _kernel_env(prefix, lock, sources, cache):
         "HOSTED_LOCK": str(lock),
         "HOSTED_KERNEL_SOURCES": str(sources),
         "HOSTED_CACHE_ROOT": str(cache),
+        "HOSTED_DOWNLOADS": str(prefix.parent / "downloads"),
+        "PATH": "%s:%s" % (_dpkg_stub(prefix.parent), os.environ["PATH"]),
     }
+
+
+def _dpkg_stub(directory):
+    """The fixture debs are plain bytes; only the call matters here."""
+    stub = directory / "stub"
+    stub.mkdir(exist_ok=True)
+    (stub / "dpkg").write_text('#!/bin/sh\ntest "$1" = -x && touch "$3/unpacked"\n')
+    (stub / "dpkg").chmod(0o755)
+    return stub
 
 
 def test_kernels_fetch_verifies_hashes(tmp_path):
@@ -198,8 +213,39 @@ def test_kernels_fetch_verifies_hashes(tmp_path):
     lock, sources, name = _file_lock(tmp_path)
     result = run_script("kernels", env=_kernel_env(prefix, lock, sources, cache))
     assert result.returncode == 0, result.stderr
-    assert (cache / "test-release" / name).is_file()
-    assert (prefix / "kernels.env").is_file()
+    lane = cache / "test-release" / "amd64"
+    assert (lane / name).is_file() and (lane / "unpacked").exists()
+
+
+def test_restored_download_is_checked_again(tmp_path):
+    lock, sources, name = _file_lock(tmp_path)
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    cache = tmp_path / "cache"
+    env = _kernel_env(tmp_path / "prefix", lock, sources, cache)
+    # Without a source the only way to pass is the restored file.
+    (tmp_path / name).rename(downloads / name)
+    assert run_script("kernels", env=env).returncode == 0
+    (downloads / name).write_bytes(b"corrupt")
+    shutil.rmtree(cache)
+    result = run_script("kernels", env=env)
+    assert result.returncode != 0, result.stdout
+    assert "hash mismatch" in result.stderr, result.stderr
+    assert not cache.exists(), "a refused file reached the kernel cache"
+
+
+def test_kernels_step_fetches_only_the_named_lanes(tmp_path):
+    lock, sources, _name = _file_lock(tmp_path)
+    env = _kernel_env(tmp_path / "prefix", lock, sources, tmp_path / "cache")
+    assert run_script("kernels", "v6.12-kvm", env=env).returncode == 0
+    result = run_script("kernels", "v9-kvm", env=env)
+    assert result.returncode != 0 and "v9-kvm" in result.stderr, result.stderr
+
+
+def test_boot_refuses_an_emulated_lane(tmp_path):
+    result = run_script("boot", "v6.12-tcg", env={"HOSTED_PREFIX": str(tmp_path / "prefix")})
+    assert result.returncode != 0, result.stdout
+    assert "does not use KVM" in result.stderr, result.stderr
 
 
 def test_kernels_fetch_refuses_tampered_bytes(tmp_path):
@@ -222,56 +268,6 @@ def test_kernels_fetch_refuses_missing_url(tmp_path):
     assert name in result.stderr, result.stderr
 
 
-RECEIPTS = ("kvm.env", "qemu.env", "vng.env", "kernels.env", "consumer.env")
-
-
-def _write_receipts(prefix, kernels_line):
-    prefix.mkdir(parents=True, exist_ok=True)
-    for receipt in RECEIPTS:
-        (prefix / receipt).write_text("seed=1\n")
-    (prefix / "kernels.env").write_text(kernels_line + "\n")
-
-
-def test_profile_digest_is_deterministic_and_sensitive(tmp_path):
-    first = tmp_path / "one"
-    second = tmp_path / "two"
-    _write_receipts(first, "kernel.line=abc123")
-    _write_receipts(second, "kernel.line=abc123")
-    one = run_script("profile", env={"HOSTED_PREFIX": str(first)})
-    two = run_script("profile", env={"HOSTED_PREFIX": str(second)})
-    assert one.returncode == 0, one.stderr
-    assert two.returncode == 0, two.stderr
-    assert one.stdout == two.stdout
-    assert one.stdout.startswith("profile_sha256=")
-    _write_receipts(second, "kernel.line=zzz999")
-    three = run_script("profile", env={"HOSTED_PREFIX": str(second)})
-    assert three.returncode == 0, three.stderr
-    assert three.stdout != one.stdout
-
-
-def test_profile_ignores_volatile_disk_observation(tmp_path):
-    first = tmp_path / "one"
-    second = tmp_path / "two"
-    _write_receipts(first, "kernel.line=abc123")
-    _write_receipts(second, "kernel.line=abc123")
-    (first / "kvm.env").write_text("seed=1\ndisk.avail_kb=111\n")
-    (second / "kvm.env").write_text("seed=1\ndisk.avail_kb=999\n")
-    one = run_script("profile", env={"HOSTED_PREFIX": str(first)})
-    two = run_script("profile", env={"HOSTED_PREFIX": str(second)})
-    assert one.returncode == 0, one.stderr
-    assert two.returncode == 0, two.stderr
-    assert one.stdout == two.stdout
-
-
-def test_profile_refuses_missing_receipt(tmp_path):
-    prefix = tmp_path / "prefix"
-    _write_receipts(prefix, "kernel.line=abc123")
-    (prefix / "qemu.env").unlink()
-    result = run_script("profile", env={"HOSTED_PREFIX": str(prefix)})
-    assert result.returncode != 0, result.stdout
-    assert "qemu.env" in result.stderr, result.stderr
-
-
 def test_reviewed_sources_cover_every_lock_deb():
     lock = json.load(open(os.path.join(REPO_ROOT, "ci", "kernels.lock.json")))
     sources = json.load(open(os.path.join(REPO_ROOT, "ci", "hosted_kernel_sources.json")))
@@ -287,3 +283,43 @@ def test_bootstrap_refuses_missing_prefix():
     result = run_script("probe", env={"HOSTED_PREFIX": ""})
     assert result.returncode != 0, result.stdout
     assert "HOSTED_PREFIX" in result.stderr, result.stderr
+
+
+def _workflow():
+    with open(WORKFLOW, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def test_kernel_workflow_is_only_called_or_dispatched():
+    text = _workflow()
+    triggers = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert re.findall(r"^  (\w+):", triggers, re.M) == ["workflow_call", "workflow_dispatch"]
+    # Read access and no secrets: it runs the code of pull requests.
+    assert re.findall(r"permissions:\n((?: +.*\n)+)", text) == ["  contents: read\n"]
+    assert "secrets" not in text and "github.token" not in text
+    assert text.count("persist-credentials: false") == text.count("actions/checkout@")
+    uses = re.findall(r"uses: *(.*)", text)
+    assert uses
+    for line in uses:
+        assert re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", line), line
+
+
+def test_kernel_workflow_cannot_pass_without_every_result():
+    text = _workflow()
+    shard, result = text.split("  kernel-result:\n", 1)
+    assert "continue-on-error" not in text
+    # Without pipefail the merge would pass on the exit code of tee.
+    assert "defaults:\n  run:\n    shell: bash\n" in text
+    count = len(re.search(r"shard: \[([\d, ]+)\]", shard).group(1).split(","))
+    assert "SHARD: ${{ matrix.shard }}/%d\n" % count in shard
+    assert '--gating --shard "$SHARD"' in shard and "--suite" not in text
+    assert 'boot "$LANE"' in shard and shard.count("if:") == 1
+    # A failed or skipped shard must fail this job, not skip it.
+    assert "name: kernel-result\n    needs: shard\n    if: always()\n" in result
+    assert "SHARDS: ${{ needs.shard.result }}" in result
+    assert re.search(
+        r'- name: require every shard\n +if: always\(\)\n +run: \|\n'
+        r' +echo .*\n +test "\$SHARDS" = success\n', result)
+    for flag in ("--gating", "--expect-lanes", "--expect-commit"):
+        assert flag in result, flag
+    assert re.search(r"name: kernel-report\n +path: kernel-report/\n +if-no-files-found: error", result)

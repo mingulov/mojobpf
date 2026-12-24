@@ -1,12 +1,13 @@
+#!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Isolated GitHub-hosted qualification provisioner. Every step fails
-# closed: KVM is probed (never assumed), QEMU comes from the
-# authenticated Noble archive, vng matches the lock's exact version
-# string, kernel debs verify against ci/kernels.lock.json hashes, and
-# the consumer toolchain reuses the reviewed pixi lock at an
-# independent path. The profile step binds every observed input into
-# profile_sha256 for independent owner approval before real
-# qualification. Usage: HOSTED_PREFIX=$HOME/hosted-qual bash ci/hosted_provision.sh all
+# Prepare a disposable x86-64 Ubuntu 24.04 machine for the kernel
+# suites: HOSTED_PREFIX=<dir outside the checkout> bash ci/hosted_provision.sh all
+#
+# Every download is checked against a hash in this repository each
+# time it is used, so a restored cache is trusted no more than the
+# network. QEMU is the exception: the signed Ubuntu archive vouches
+# for it and the matrix report records its version. Any failure stops
+# the run. There is no fallback to emulation.
 set -euo pipefail
 
 SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -14,21 +15,51 @@ REPO="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
 LOCK="${HOSTED_LOCK:-$REPO/ci/kernels.lock.json}"
 SOURCES="${HOSTED_KERNEL_SOURCES:-$REPO/ci/hosted_kernel_sources.json}"
 CACHE_ROOT="${HOSTED_CACHE_ROOT:-$HOME/.cache/virtme-ng}"
-REQUIRED_DISK_GB="${HOSTED_REQUIRED_DISK_GB:-10}"
 
-fail() { printf '%s\n' "hosted provision refused: $1" >&2; exit 2; }
+# The test interpreter of the other lanes, from
+# https://github.com/astral-sh/python-build-standalone/releases/tag/20261009
+PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.11.17+20261009-x86_64-unknown-linux-gnu-install_only.tar.gz"
+PYTHON_SHA=035b0ccfe7f3d38ab3ddab505290d200c6a265b95fbd5fac76c358751d6bb6a8
+# https://github.com/prefix-dev/pixi/releases/tag/v0.87.0
+PIXI_URL=https://github.com/prefix-dev/pixi/releases/download/v0.87.0/pixi-x86_64-unknown-linux-musl.tar.gz
+PIXI_SHA=8b101f60fcd7a3792e5788f92477f9e5d77ab7aa57f30ab25e244fbf7bac6aa7
+# The static build published by the bpftool project, with libbpf 1.6:
+# https://github.com/libbpf/bpftool/releases/tag/v7.6.0
+BPFTOOL_URL=https://github.com/libbpf/bpftool/releases/download/v7.6.0/bpftool-v7.6.0-amd64.tar.gz
+BPFTOOL_ARCHIVE_SHA=51ffd3dd4f46fdc46736433a971e828dc70835c6b18ad20cabffd10abcf00358
+BPFTOOL_SHA=d3cf595a90a522367ba3f55a16f54d307f6d54df2219f5faad9b6e51b6a67a40
+# Three suites pin the bytes of their C control objects, and those
+# bytes name the compiler build. Only this Fedora clang reproduces them.
+KOJI=https://kojipkgs.fedoraproject.org/packages
+CLANG_RPMS="
+81927347bc47e1a28df39948f06bb9420831fce3446a4b1b1f348783197f0697 llvm/22.1.8/4.fc44/data/signed/6d9f90a6/x86_64/clang-22.1.8-4.fc44.x86_64.rpm
+fdd9a2a0098fb0b3fd1594020ff5fce44ce8e6c9cdc23d3a26eb0add086a073e llvm/22.1.8/4.fc44/data/signed/6d9f90a6/x86_64/clang-libs-22.1.8-4.fc44.x86_64.rpm
+c033e24457336cc887611599a180b623893cefaf2ad0a540741fdd812b20a81d llvm/22.1.8/4.fc44/data/signed/6d9f90a6/x86_64/llvm-libs-22.1.8-4.fc44.x86_64.rpm
+cde77df3beeca1283c16632fe0c1994418102dc9d21706dd7cc755cc95e83b8e libedit/3.1/59.20260512cvs.fc44/data/signed/6d9f90a6/x86_64/libedit-3.1-59.20260512cvs.fc44.x86_64.rpm
+594ef5114f0713bdba2a819b70e662e67321755889247ffec2bed31ad6ca4d9f glibc/2.43/9.fc44/data/signed/6d9f90a6/x86_64/glibc-2.43-9.fc44.x86_64.rpm
+"
 
-require_prefix() {
-    test -n "${HOSTED_PREFIX:-}" || fail "HOSTED_PREFIX is unset"
-    mkdir -p "$HOSTED_PREFIX" || fail "cannot create $HOSTED_PREFIX"
-}
+fail() { printf 'hosted provision refused: %s\n' "$*" >&2; exit 2; }
 
 require_env() {
     test "$(id -u)" -ne 0 || fail "refusing to provision as root"
     test "$(uname -m)" = x86_64 || fail "host is not x86_64"
-    command -v python3 >/dev/null || fail "python3 is missing"
-    command -v curl >/dev/null || fail "curl is missing"
-    command -v sha256sum >/dev/null || fail "sha256sum is missing"
+    for tool in python3 curl sha256sum; do
+        command -v "$tool" >/dev/null || fail "$tool is missing"
+    done
+    test -n "${HOSTED_PREFIX:-}" || fail "HOSTED_PREFIX is unset; name a directory outside the checkout"
+    mkdir -p "$HOSTED_PREFIX/bin"
+    check_prefix "$REPO" "$(readlink -f "$HOSTED_PREFIX")" || fail "bad HOSTED_PREFIX"
+    DOWNLOADS="${HOSTED_DOWNLOADS:-$HOSTED_PREFIX/downloads}"
+    mkdir -p "$DOWNLOADS"
+}
+
+# The consumer suites refuse a toolchain found inside the checkout.
+check_prefix() {
+    if [[ -z "$2" || "$2" == "$1" || "$2" == "$1"/* ]]; then
+        printf '%s\n' "prefix '$2' is not outside the checkout" >&2
+        return 1
+    fi
 }
 
 check_qemu_version() {
@@ -45,230 +76,268 @@ check_vng_version() {
     fi
 }
 
-check_consumer_prefix() {
-    if [[ -z "$2" || "$2" == "$1" || "$2" == "$1"/* ]]; then
-        printf '%s\n' "consumer prefix '$2' is not outside the checkout" >&2
-        return 1
+# fetch URL SHA256: leave the verified file in $DOWNLOADS and name it
+# in $fetched. A file already there is checked, never assumed good.
+fetch() {
+    local url=$1 sha=$2
+    fetched="$DOWNLOADS/${url##*/}"
+    if [[ ! -e "$fetched" ]]; then
+        curl -fsSL --retry 3 --max-time 600 "$url" -o "$fetched.part" || fail "download failed: $url"
+        mv -- "$fetched.part" "$fetched"
     fi
+    printf '%s  %s\n' "$sha" "$fetched" | sha256sum --strict --quiet -c - >&2 \
+        || fail "hash mismatch for $fetched; delete it (or the cache it came from) and rerun"
 }
 
 step_probe() {
     require_env
-    require_prefix
-    command -v cc >/dev/null || fail "a host C compiler is missing for the KVM probe"
-    test -c /dev/kvm || fail "/dev/kvm is absent or not a character device"
-    stat -c 'kvm.device=%F mode=%a owner=%U group=%G' /dev/kvm >"$HOSTED_PREFIX/kvm.env"
-    work="$(mktemp -d "$HOSTED_PREFIX/kvm-probe.XXXXXX")"
-    trap 'rm -rf "$work"' RETURN
-    cat >"$work/api.c" <<'EOF'
-#include <fcntl.h>
-#include <linux/kvm.h>
-#include <stdio.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
-int main(void) {
-    if (geteuid() == 0) return 1;
-    int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
-    if (fd < 0) { perror("open /dev/kvm"); return 2; }
-    int version = ioctl(fd, KVM_GET_API_VERSION, 0);
-    if (version != 12) { fprintf(stderr, "KVM API %d, expected 12\n", version); return 3; }
-    int vm = ioctl(fd, KVM_CREATE_VM, 0);
-    if (vm < 0) { perror("KVM_CREATE_VM"); return 4; }
-    printf("kvm.api=%d vm_create=ok\n", version);
-    close(vm);
-    close(fd);
-    return 0;
-}
-EOF
-    cc -Wall -Wextra -Werror -O2 "$work/api.c" -o "$work/api" >&2 || fail "cannot build the KVM probe"
-    if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-        printf '#!/bin/bash\nexec "$@"\n' >"$HOSTED_PREFIX/as-kvm"
-        "$work/api" >>"$HOSTED_PREFIX/kvm.env" || fail "KVM API probe failed"
-        echo "kvm.access=direct" >>"$HOSTED_PREFIX/kvm.env"
-    else
-        test "$(stat -c %G /dev/kvm)" = kvm || fail "/dev/kvm group is not kvm"
-        runner_uid="$(id -u)"
-        kvm_gid="$(stat -c %g /dev/kvm)"
-        test "$runner_uid" -gt 0 && test "$kvm_gid" -gt 0 || fail "bad probe ids"
-        command -v sudo >/dev/null || fail "sudo is missing for the kvm group drop"
-        command -v setpriv >/dev/null || fail "setpriv is missing for the kvm group drop"
-        cat >"$HOSTED_PREFIX/as-kvm" <<EOF
-#!/bin/bash
-exec /usr/bin/sudo -n /usr/bin/setpriv --reuid=$runner_uid --regid=$kvm_gid --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- "\$@"
-EOF
-        "$HOSTED_PREFIX/as-kvm" "$work/api" >>"$HOSTED_PREFIX/kvm.env" || fail "KVM API probe failed"
-        echo "kvm.access=setpriv-kvm-gid" >>"$HOSTED_PREFIX/kvm.env"
+    test -c /dev/kvm || fail "/dev/kvm is absent; the kernel suites need KVM"
+    # Hosted runners own /dev/kvm as root:kvm 0660 and the runner user is
+    # not in that group. Runners live for one job, so open the device.
+    if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+        sudo -n chmod 0666 /dev/kvm || fail "cannot open /dev/kvm to this user"
     fi
-    chmod 755 "$HOSTED_PREFIX/as-kvm"
-    avail_kb="$(df --output=avail -k "$HOSTED_PREFIX" | tail -n 1 | tr -d ' ')"
-    echo "disk.avail_kb=$avail_kb" >>"$HOSTED_PREFIX/kvm.env"
-    test "$avail_kb" -ge $((REQUIRED_DISK_GB * 1024 * 1024)) || fail "less than ${REQUIRED_DISK_GB}GB free under $HOSTED_PREFIX"
+    python3 - <<'PY' || fail "KVM does not work here"
+import fcntl
+import os
+
+fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+version = fcntl.ioctl(fd, 0xAE00)  # KVM_GET_API_VERSION
+if version != 12:
+    raise SystemExit("KVM API %d, expected 12" % version)
+os.close(fcntl.ioctl(fd, 0xAE01, 0))  # KVM_CREATE_VM
+print("kvm: API 12, VM creation works")
+PY
 }
 
 step_qemu() {
     require_env
-    require_prefix
-    command -v sudo >/dev/null || fail "sudo is missing for package installation"
-    sudo -n true || fail "passwordless sudo is unavailable"
-    test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg || fail "Ubuntu archive keyring is absent (not a Noble runner?)"
-    apt_root="$(mktemp -d /tmp/mojobpf-apt.XXXXXX)"
-    mkdir "$apt_root/lists"
-    chmod 755 "$apt_root" "$apt_root/lists"
-    cat >"$apt_root/noble.sources" <<'APT'
-Types: deb
-URIs: https://archive.ubuntu.com/ubuntu
-Suites: noble noble-updates
-Components: main universe
-Architectures: amd64
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-
-Types: deb
-URIs: https://security.ubuntu.com/ubuntu
-Suites: noble-security
-Components: main universe
-Architectures: amd64
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-APT
-    chmod 644 "$apt_root/noble.sources"
-    apt_options=(
-        "-o" "Dir::Etc::sourcelist=$apt_root/noble.sources"
-        "-o" "Dir::Etc::sourceparts=-"
-        "-o" "Dir::State::lists=$apt_root/lists"
-        "-o" "APT::Update::Error-Mode=any"
-        "-o" "APT::Get::AllowUnauthenticated=false"
-        "-o" "Acquire::AllowInsecureRepositories=false"
-        "-o" "Acquire::AllowDowngradeToInsecureRepositories=false"
-        "-o" "Acquire::https::Verify-Peer=true"
-        "-o" "Acquire::https::Verify-Host=true"
-        "-o" "Acquire::Languages=none"
-    )
-    sudo -n apt-get "${apt_options[@]}" update -qq || fail "authenticated Noble metadata refresh failed"
-    : >"$HOSTED_PREFIX/qemu.env"
-    for name in qemu-system-x86 bwrap; do
-        version="$(apt-cache "${apt_options[@]}" policy "$name" | awk '/^[[:space:]]*Candidate:/ {print $2}')"
-        [[ "$version" =~ ^[0-9][A-Za-z0-9.+:~-]+$ ]] || fail "no pinned candidate for $name"
-        expected="$(apt-cache "${apt_options[@]}" show "$name=$version" | awk '/^SHA256:/ {print $2}' | sort -u)"
-        [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "no unique index hash for $name=$version"
-        (cd "$apt_root" && apt-get "${apt_options[@]}" download "$name=$version") || fail "download failed for $name=$version"
-        matches=("$apt_root/${name}"_*.deb)
-        test "${#matches[@]}" -eq 1 || fail "ambiguous download for $name"
-        printf '%s  %s\n' "$expected" "${matches[0]}" | sha256sum --strict -c - || fail "hash mismatch for $name=$version"
-        test "$(dpkg-deb -f "${matches[0]}" Package)" = "$name" || fail "downloaded Package is not $name"
-        test "$(dpkg-deb -f "${matches[0]}" Version)" = "$version" || fail "downloaded Version is not $version"
-        printf 'qemu.%s.version=%s\nqemu.%s.sha256=%s\n' "$name" "$version" "$name" "$expected" >>"$HOSTED_PREFIX/qemu.env"
-        debs+=("${matches[0]}")
-    done
-    sudo -n apt-get "${apt_options[@]}" install -y --no-install-recommends "${debs[@]}" || fail "package installation failed"
+    sudo -n apt-get update -qq || fail "apt metadata refresh failed"
+    # bsdtar unpacks the clang packages.
+    sudo -n apt-get install -y -qq --no-install-recommends qemu-system-x86 libarchive-tools >/dev/null \
+        || fail "package installation failed"
     installed="$(/usr/bin/qemu-system-x86_64 --version | head -n 1)"
-    check_qemu_version "$installed" || fail "installed QEMU is outside Noble 8.2.x"
-    printf 'qemu.installed=%s\n' "$installed" >>"$HOSTED_PREFIX/qemu.env"
-    printf 'bwrap.installed=%s\n' "$(bwrap --version)" >>"$HOSTED_PREFIX/qemu.env"
+    check_qemu_version "$installed" || fail "unexpected QEMU"
+    echo "qemu: $installed"
 }
 
 step_vng() {
     require_env
-    require_prefix
     expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runner"]["version"])' "$LOCK")"
-    test -n "$expected" || fail "no runner version in $LOCK"
-    python3 -m venv --help >/dev/null 2>&1 || fail "python3 venv support is missing"
     rm -rf "$HOSTED_PREFIX/vng"
-    python3 -m venv "$HOSTED_PREFIX/vng" || fail "cannot create the vng venv"
-    venv_python="$HOSTED_PREFIX/vng/bin/python"
-    "$HOSTED_PREFIX/vng/bin/pip" install "virtme-ng==${expected#virtme-ng }" || fail "cannot install virtme-ng $expected"
-    observed="$("$venv_python" -m vng --version)" || fail "vng --version failed"
-    check_vng_version "$observed" "$expected" || fail "installed vng is not $expected"
-    {
-        echo "vng.expected=$expected"
-        echo "vng.observed=$observed"
-        echo "vng.freeze=$("$HOSTED_PREFIX/vng/bin/pip" freeze 2>/dev/null | grep -i '^virtme-ng==' || true)"
-    } >"$HOSTED_PREFIX/vng.env"
+    /usr/bin/python3 -m venv "$HOSTED_PREFIX/vng" || fail "cannot create the vng environment"
+    # pip checks the hashes on cached wheels too.
+    "$HOSTED_PREFIX/vng/bin/pip" install -q --disable-pip-version-check --cache-dir "$DOWNLOADS/pip" \
+        --only-binary=:all: --require-hashes -r "$REPO/ci/vng-requirements.txt" || fail "cannot install $expected"
+    observed="$("$HOSTED_PREFIX/vng/bin/vng" --version)" || fail "vng --version failed"
+    check_vng_version "$observed" "$expected" || fail "unexpected vng"
+    ln -sfn "$HOSTED_PREFIX/vng/bin/vng" "$HOSTED_PREFIX/bin/vng"
+    ln -sfn "$HOSTED_PREFIX/vng/bin/virtme-run" "$HOSTED_PREFIX/bin/virtme-run"
+    echo "vng: $observed"
 }
 
+step_python() {
+    require_env
+    fetch "$PYTHON_URL" "$PYTHON_SHA"
+    rm -rf "$HOSTED_PREFIX/python"
+    tar -xzf "$fetched" -C "$HOSTED_PREFIX"
+    "$HOSTED_PREFIX/python/bin/python3" -m pip install -q --disable-pip-version-check --cache-dir "$DOWNLOADS/pip" \
+        --only-binary=:all: --require-hashes -r "$REPO/ci/canonical-test-requirements.txt" \
+        || fail "cannot install the test requirements"
+    "$HOSTED_PREFIX/python/bin/python3" --version
+}
+
+# All lanes, or only the lane ids given as arguments.
 step_kernels() {
     require_env
-    require_prefix
-    test -f "$LOCK" || fail "lockfile is absent: $LOCK"
-    test -f "$SOURCES" || fail "kernel URL map is absent: $SOURCES"
-    : >"$HOSTED_PREFIX/kernels.env"
-    mkdir -p "$CACHE_ROOT" || fail "cannot create $CACHE_ROOT"
-    plan="$(mktemp)"
-    python3 - "$LOCK" "$SOURCES" >"$plan" <<'EOF' || fail "kernel fetch plan failed"
+    plan="$(python3 - "$LOCK" "$SOURCES" "$@" <<'PY'
 import json
 import sys
+
 lock = json.load(open(sys.argv[1]))
 sources = json.load(open(sys.argv[2]))
+wanted = set(sys.argv[3:])
+unknown = wanted - {lane["id"] for lane in lock["lanes"]}
+if unknown:
+    raise SystemExit("unknown lane(s): %s" % ", ".join(sorted(unknown)))
+rows = {}
 for lane in lock["lanes"]:
+    if wanted and lane["id"] not in wanted:
+        continue
     for deb in lane["kernel_debs"]:
-        url = sources.get(deb["file"])
-        if not url:
+        if deb["file"] not in sources:
             raise SystemExit("no reviewed URL for %s" % deb["file"])
-        print("%s|%s|%s|%s" % (lane["release"], deb["file"], url, deb["sha256"]))
-EOF
-    while IFS='|' read -r release file url sha; do
-        test -n "$release" && test -n "$file" && test -n "$url" && test -n "$sha" || fail "malformed fetch plan row"
-        dest="$CACHE_ROOT/$release/$file"
-        mkdir -p "$(dirname "$dest")"
-        tmp="$(mktemp "$CACHE_ROOT/fetch.XXXXXX")"
-        curl -fsSL --retry 3 "$url" -o "$tmp" || fail "download failed for $file"
-        printf '%s  %s\n' "$sha" "$tmp" | sha256sum --strict -c - || fail "hash mismatch for $file"
-        mv -- "$tmp" "$dest"
-        printf 'kernel.%s.%s.sha256=%s\n' "$release" "$file" "$sha" >>"$HOSTED_PREFIX/kernels.env"
-    done <"$plan"
-    rm -f "$plan"
+        rows[lane["release"], sources[deb["file"]], deb["sha256"]] = None
+for row in rows:
+    print("|".join(row))
+PY
+    )" || fail "kernel fetch plan failed"
+    test -n "$plan" || fail "the lock names no kernels"
+    while IFS='|' read -r release url sha; do
+        fetch "$url" "$sha"
+        # The layout vng itself writes, so it never downloads anything.
+        dest="$CACHE_ROOT/$release/amd64"
+        mkdir -p "$dest"
+        cp -- "$fetched" "$dest/"
+        dpkg -x "$fetched" "$dest" || fail "cannot unpack $fetched"
+        echo "kernel: $release ${fetched##*/}"
+    done <<<"$plan"
 }
 
-step_consumer() {
+step_tools() {
     require_env
-    require_prefix
-    command -v pixi >/dev/null || fail "pixi is missing for the consumer toolchain"
-    consumer="$HOSTED_PREFIX/consumer"
-    check_consumer_prefix "$REPO" "$consumer" || fail "consumer prefix is inside the checkout"
-    test -f "$REPO/pixi.toml" && test -f "$REPO/pixi.lock" || fail "reviewed pixi manifests are absent"
-    rm -rf "$consumer"
-    mkdir -p "$consumer"
-    cp "$REPO/pixi.toml" "$REPO/pixi.lock" "$consumer/"
-    (cd "$consumer" && pixi install --frozen) || fail "consumer toolchain install failed"
-    mojo="$consumer/.pixi/envs/default/bin/mojo"
-    test -x "$mojo" || fail "consumer mojo is missing"
-    {
-        echo "consumer.prefix=$consumer"
-        echo "consumer.mojo=$("$mojo" --version)"
-    } >"$HOSTED_PREFIX/consumer.env"
+    fetch "$BPFTOOL_URL" "$BPFTOOL_ARCHIVE_SHA"
+    tar -xzf "$fetched" -C "$HOSTED_PREFIX" bpftool
+    printf '%s  %s\n' "$BPFTOOL_SHA" "$HOSTED_PREFIX/bpftool" | sha256sum --strict --quiet -c - || fail "unexpected bpftool"
+    # Ubuntu has its own bpftool wrapper in /usr/sbin. The host PATH
+    # starts with /usr/local, but the guests, which share this root file
+    # system, look in /bin first and in /usr/local last.
+    sudo -n install -m 0755 "$HOSTED_PREFIX/bpftool" /usr/local/bin/bpftool
+    sudo -n install -m 0755 "$HOSTED_PREFIX/bpftool" /usr/bin/bpftool
+    cat >"$HOSTED_PREFIX/bpftool-pins.json" <<JSON
+{"schema_version": 1, "status": "reviewed", "generated_by": "ci/hosted_provision.sh",
+ "bpftool": {"version": "bpftool v7.6.0", "sha256": "$BPFTOOL_SHA", "exec_sha256": null}}
+JSON
+
+    fedora="$HOSTED_PREFIX/fedora"
+    rm -rf "$fedora"
+    mkdir "$fedora"
+    while read -r sha rpm; do
+        test -n "$rpm" || continue
+        fetch "$KOJI/$rpm" "$sha"
+        bsdtar -xf "$fetched" -C "$fedora" './usr/*' || fail "cannot unpack $fetched"
+    done <<<"$CLANG_RPMS"
+    # Fedora's loader and C library, with the host's other libraries.
+    cat >"$HOSTED_PREFIX/bin/clang" <<SH
+#!/bin/sh
+exec "$fedora/usr/lib64/ld-linux-x86-64.so.2" --argv0 clang \\
+    --library-path "$fedora/usr/lib64:$fedora/usr/lib64/llvm22/lib64:/usr/lib/x86_64-linux-gnu" \\
+    "$fedora/usr/bin/clang-22" -resource-dir "$fedora/usr/lib/clang/22" "\$@"
+SH
+    chmod 0755 "$HOSTED_PREFIX/bin/clang"
+    "$HOSTED_PREFIX/bin/clang" --version | head -n 1 | grep -Fx "clang version 22.1.8 (Fedora 22.1.8-4.fc44)" \
+        || fail "unexpected clang"
+    # clang --target=bpf does not search the multiarch directory that
+    # holds <asm/types.h> on Ubuntu.
+    test -e /usr/include/asm || sudo -n ln -s x86_64-linux-gnu/asm /usr/include/asm
 }
 
-step_profile() {
-    require_prefix
-    for receipt in kvm.env qemu.env vng.env kernels.env consumer.env; do
-        test -f "$HOSTED_PREFIX/$receipt" || fail "missing $receipt; run the steps in order"
+step_toolchain() {
+    require_env
+    fetch "$PIXI_URL" "$PIXI_SHA"
+    tar -xzf "$fetched" -C "$HOSTED_PREFIX" pixi
+    mkdir -p "$HOSTED_PREFIX/toolchain"
+    cp "$REPO/quickstart/pixi.toml" "$REPO/quickstart/pixi.lock" "$HOSTED_PREFIX/toolchain/"
+    "$HOSTED_PREFIX/pixi" install --frozen --manifest-path "$HOSTED_PREFIX/toolchain/pixi.toml" \
+        || fail "toolchain installation failed"
+    env="$HOSTED_PREFIX/toolchain/.pixi/envs/default"
+    # Only these go on PATH: the environment also has a Python. Mojo
+    # warns when it cannot find its crash handler, and the suites
+    # refuse compiler warnings.
+    for tool in mojo modular-crashpad-handler llc opt llvm-config; do
+        test -x "$env/bin/$tool" || fail "$tool is missing from the toolchain"
+        ln -sfn "$env/bin/$tool" "$HOSTED_PREFIX/bin/$tool"
     done
-    {
-        echo "provisioner.sha256=$(sha256sum "$SCRIPT" | cut -d' ' -f1)"
-        echo "repo.commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-        echo "runner.image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
-        for receipt in kvm.env qemu.env vng.env kernels.env consumer.env; do
-            # Volatile observations stay in the receipt for humans but
-            # never enter the digest: every lane must reproduce the
-            # same profile from the same provisioned inputs.
-            grep -v '^disk\.avail_kb=' "$HOSTED_PREFIX/$receipt" | sort
-        done
-    } >"$HOSTED_PREFIX/profile.txt"
-    printf 'profile_sha256=%s\n' "$(sha256sum "$HOSTED_PREFIX/profile.txt" | cut -d' ' -f1)"
+    cross="$env/bin/x86_64-conda-linux-gnu"
+    "$env/bin/cmake" -S "$REPO/compiler" -B "$HOSTED_PREFIX/lower" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+        -DCMAKE_PREFIX_PATH="$env" -DLLVM_DIR="$("$env/bin/llvm-config" --cmakedir)" \
+        -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_C_COMPILER="$cross-gcc" -DCMAKE_CXX_COMPILER="$cross-g++" \
+        -DCMAKE_AR="$cross-ar" -DCMAKE_RANLIB="$cross-ranlib" -DCMAKE_LINKER="$cross-ld" >/dev/null \
+        || fail "cannot configure the lowerer"
+    "$env/bin/cmake" --build "$HOSTED_PREFIX/lower" --target mojobpf-lower || fail "cannot build the lowerer"
+    # The installed consumers look the lowerer up on PATH.
+    ln -sfn "$HOSTED_PREFIX/lower/mojobpf-lower" "$HOSTED_PREFIX/bin/mojobpf-lower"
+    # These builds differ from the release lock's, so record their
+    # hashes in a local lock, as docs/install.md describes. The matrix
+    # report repeats it.
+    PATH="$HOSTED_PREFIX/bin:/usr/local/bin:$PATH" PYTHONPATH="$REPO/src" MODULAR_HOME="$env/share/max" \
+        python3 - "$REPO/toolchains.lock.json" "$HOSTED_PREFIX/toolchains.local.lock.json" <<'PY' || fail "cannot lock the local tools"
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+
+from mojobpf import ToolchainConfig, probe_toolchain
+
+release = json.load(open(sys.argv[1]))
+tools = {}
+for tool in probe_toolchain(ToolchainConfig()).tools:
+    if tool.name not in ("mojo", "llc", "bpftool"):
+        continue
+    if tool.status != "present":
+        raise SystemExit("%s: %s" % (tool.name, tool.status))
+    tools[tool.name] = {"version": tool.version, "sha256": tool.sha256, "exec_sha256": tool.exec_sha256}
+if len(tools) != 3:
+    raise SystemExit("found only %s" % sorted(tools))
+# Only recorded, never admitted. llc hides its version from the probe
+# above; llvm-config comes from the same package.
+for name in ("clang", "llvm-config"):
+    path = shutil.which(name)
+    output = subprocess.run([path, "--version"], check=True, capture_output=True, text=True).stdout
+    tools[name] = {"version": output.splitlines()[0], "exec_sha256": None,
+                   "sha256": hashlib.sha256(open(path, "rb").read()).hexdigest()}
+for name, tool in sorted(tools.items()):
+    print("toolchain: %s %s" % (name, tool["version"]))
+with open(sys.argv[2], "w") as out:
+    json.dump({"schema_version": 1, "status": "bootstrap", "generated_by": "ci/hosted_provision.sh",
+               "license": release["license"], "adapter": release["adapter"], "tools": tools}, out, indent=2)
+PY
+}
+
+# Boot one guest and prove it is the locked kernel under KVM, with the
+# pinned bpftool: vng falls back to emulation without failing.
+step_boot() {
+    require_env
+    read -r release kernel accelerator < <(python3 - "$LOCK" "${1:?lane id}" <<'PY'
+import json
+import sys
+
+for lane in json.load(open(sys.argv[1]))["lanes"]:
+    if lane["id"] == sys.argv[2]:
+        print(lane["release"], lane["kernel_release"], lane["accelerator"])
+PY
+    ) || fail "unknown lane $1"
+    test "$accelerator" = kvm || fail "lane $1 does not use KVM"
+    # shellcheck disable=SC2016 # the guest expands these
+    guest="$(PATH="$HOSTED_PREFIX/bin:$PATH" timeout 120 vng --run "$release" --exec \
+        'echo; echo "guest $(uname -r) $(cat /sys/devices/system/clocksource/clocksource0/available_clocksource)"
+         echo; echo "bpftool $(sha256sum "$(command -v bpftool)")"' \
+        </dev/null)" || fail "the guest did not boot: $guest"
+    grep -F "guest $kernel " <<<"$guest" | grep -F kvm-clock || fail "not kernel $kernel under KVM: $guest"
+    grep -F "bpftool $BPFTOOL_SHA " <<<"$guest" || fail "the guest finds another bpftool: $guest"
+}
+
+# What the matrix runner needs besides $HOSTED_PREFIX/bin on PATH.
+step_env() {
+    require_env
+    cat <<ENV
+MODULAR_HOME=$HOSTED_PREFIX/toolchain/.pixi/envs/default/share/max
+MOJOBPF_LOWER=$HOSTED_PREFIX/lower/mojobpf-lower
+MOJOBPF_BPFTOOL_PINS=$HOSTED_PREFIX/bpftool-pins.json
+ENV
 }
 
 usage() {
     cat <<'EOF'
-usage: HOSTED_PREFIX=<dir> hosted_provision.sh <probe|qemu|vng|kernels|consumer|profile|all>
-Isolated GitHub-hosted qualification provisioning. Each step fails
-closed and records a receipt under $HOSTED_PREFIX; profile binds
-every receipt into profile_sha256.
+usage: HOSTED_PREFIX=<dir> hosted_provision.sh STEP
+steps: probe qemu vng python kernels [LANE...] tools toolchain all [LANE...]
+       boot LANE, env
+Prepare a disposable Ubuntu 24.04 machine for ci/run_vm_tests.py.
+env prints the variables the runner needs besides <dir>/bin on PATH,
+one NAME=VALUE per line.
 EOF
 }
 
 main() {
-    case "${1:-}" in
+    local step="${1:-}"
+    test $# -eq 0 || shift
+    case "$step" in
         --help|-h) usage ;;
-        probe|qemu|vng|kernels|consumer|profile) "step_$1" ;;
-        all) step_probe; step_qemu; step_vng; step_kernels; step_consumer; step_profile ;;
+        probe|qemu|vng|python|tools|toolchain|env) "step_$step" ;;
+        kernels|boot) "step_$step" "$@" ;;
+        all) step_probe; step_qemu; step_vng; step_python; step_kernels "$@"; step_tools; step_toolchain ;;
         *) usage >&2; return 2 ;;
     esac
 }
