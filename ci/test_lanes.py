@@ -98,6 +98,7 @@ OWNERS = {
         'tests/compile/test_diagnostic_catalog.py',
         'tests/compile/test_example_cli_builds.py',
         'tests/compile/test_frontend_dialect.py',
+        'tests/compile/test_general_programs.py',
         'tests/compile/test_probe_export.py',
         'tests/compile/test_route_dispatch.py',
         'tests/compile/test_subset_rejection.py',

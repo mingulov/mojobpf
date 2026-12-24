@@ -178,8 +178,8 @@ CHECKER_CASES = (
 
 def test_sdk_version_pinned():
     assert sdk_module.SDK_SCHEMA_VERSION == 1
-    assert sdk_module.SDK_SURFACE_MINOR == 8
-    assert sdk_module.SDK_VERSION == "1.8"
+    assert sdk_module.SDK_SURFACE_MINOR == 9
+    assert sdk_module.SDK_VERSION == "1.9"
     assert sdk_module.SDK_VERSION == "%d.%d" % (
         sdk_module.SDK_SCHEMA_VERSION,
         sdk_module.SDK_SURFACE_MINOR,
@@ -270,6 +270,8 @@ def test_no_underscore_names_exported():
         for name in sdk_module.SDK_EXPORTS[module]:
             assert not name.startswith("_"), (module, name)
         for key in sdk_module.SDK_SIGNATURES[module]:
+            if key in ("MapValue.__bool__", "MapValue.__getitem__"):
+                continue  # operators: `if value:` and `value[]`
             assert not key.split(".")[-1].startswith("_"), (
                 module, key,
             )

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
-# MojoBPF SDK reference (surface 1.8)
+# MojoBPF SDK reference (surface 1.9)
 
 The `mojobpf` Mojo package is the only importable surface a kernel
 program may use. It ships eight modules under the packaged SDK
@@ -13,7 +13,7 @@ working directory):
 | `mojobpf.parse` | Ethernet field accessors with one optional VLAN tag |
 | `mojobpf.checksum` | Incremental ones-complement checksum arithmetic |
 | `mojobpf.helpers` | Map lookup/update/delete wrappers plus the nullable result type |
-| `mojobpf.maps` | Array, per-CPU array, hash, LRU hash, and per-CPU hash map handles, key/value slots, constants |
+| `mojobpf.maps` | Maps declared in the source; array, per-CPU array, hash, LRU hash, and per-CPU hash map handles, key/value slots, constants |
 | `mojobpf.events` | Fixed-record ring-buffer output: record layout, field views, PID/clock/CPU/output wrappers, ring handle, explicit reserve/submit/discard vocabulary |
 | `mojobpf.core` | CO-RE field vocabulary: relocated `task_struct.pid` read plus `task_struct.scx` existence check |
 | `mojobpf.uprobe` | Controlled-uprobe register vocabulary: pinned x86-64 first-argument read |
@@ -26,7 +26,7 @@ A claim without a citation is not a claim.
 
 ## Version and compatibility
 
-The SDK surface version is `1.8`
+The SDK surface version is `1.9`
 (`tests/unit/test_sdk_surface.py::test_sdk_version_pinned`).
 Within one major version only additive changes are allowed: new
 modules or new names may appear, but removing or renaming a module
@@ -45,7 +45,10 @@ to the `mojobpf.maps` module, version 1.7 adds exactly
 `bpf_skb_load_bytes`, `bpf_skb_store_bytes`, and the two skb
 helper-ID constants to the `mojobpf.helpers` module, and
 version 1.8 adds exactly `PercpuHashHandle` and
-`MAP_TYPE_PERCPU_HASH` to the `mojobpf.maps` module; the 1.0
+`MAP_TYPE_PERCPU_HASH` to the `mojobpf.maps` module, and
+version 1.9 adds exactly `Map`, `MapValue`, `ArrayMap`,
+`PercpuArrayMap`, `HashMap`, `LruHashMap`, and `PercpuHashMap`
+to the `mojobpf.maps` module; the 1.0
 surface is frozen and enforced as an unchanged subset of the
 current one
 (`tests/packaging/test_sdk_compat.py::test_additive_only_within_major`).
@@ -287,6 +290,55 @@ and sequence
 `tests/ir/test_audit.py::test_event_module_passes_audit_and_validate`).
 
 ## `mojobpf.maps`
+
+### Maps declared in the source
+
+```mojo
+from mojobpf.maps import ArrayMap
+from mojobpf.packet import XdpCtx, load_u8, packet_addr, packet_base, packet_short
+
+comptime packets = ArrayMap["proto_packets", UInt64, 256]
+
+
+@export
+def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
+    var frame = XdpCtx.from_ctx(ctx)
+    if packet_short(frame, 34):
+        return 2
+    var data = packet_base(packet_addr(frame, 0))
+    var seen = packets.lookup(UInt32(load_u8(data, 23)))
+    if seen:
+        seen[] += 1
+    return 2
+```
+
+* `ArrayMap[name, V, max_entries]` and `PercpuArrayMap[...]` have
+  `UInt32` keys. `HashMap[name, K, V, max_entries]`,
+  `LruHashMap[...]` and `PercpuHashMap[...]` name the key type too.
+  All are spellings of `Map[name, kind, K, V, max_entries]`.
+* The name is a C identifier of at most 15 characters. Keys and
+  values are integers of 8 to 64 bits; other types are refused by
+  the compiler, naming the line
+  (`tests/compile/test_general_programs.py::test_only_integer_keys_and_values`).
+* `lookup(key)` returns a `MapValue`. Test it (`if value:`), then
+  read or change the stored value with `value[]`. The build accepts a
+  program without the test; the kernel does not.
+* `update(key, value, flags=0)` and `delete(key)` return 0 or a
+  negative kernel error code. All three update flags work. `delete`
+  always fails on arrays.
+* `value[] += 1` is not atomic. Use a per-CPU map when several CPUs
+  count at once and the total must be exact.
+* A program may use up to 64 maps, any entry name, and any program
+  type and section of its profile. The manifest needs no `[[maps]]`
+  table. If it lists one, its facts must match the source
+  (`tests/compile/test_general_programs.py::test_map_table_must_match_the_source`).
+* These maps and the handles below cannot be mixed in one program
+  (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
+
+[Diagnostics](diagnostics.md#programs-with-source-declared-maps) lists
+what is refused. The rest of this section describes the handles.
+
+### Map handles
 
 Array, per-CPU array, hash, LRU hash, and per-CPU hash maps
 with `u32` keys and `u64` values in 1-4 entries, declared in
@@ -700,6 +752,8 @@ Third parties build the shape through the installed package only
   `tests/core/test_core_audit.py::test_guarded_optional_read_refused`,
   `tests/core/test_core_object.py::test_core_btfext_negatives_refused`,
   `tests/kernel/test_core_layouts.py::test_missing_field_fails_explicitly`).
+* The limits below on shapes, map types and updates bind programs with
+  map handles, not programs that declare their maps in the source.
 * Program types and helpers beyond the proven shapes are outside
   the surface: XDP programs use helpers 1-3, the tracepoint
   counter adds helper 14, the tracepoint event program adds
