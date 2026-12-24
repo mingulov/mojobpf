@@ -2,39 +2,39 @@
 """ABI layout and coherence proof for the classifier programs.
 
 Checks every numeric claim in ``tests/elf/abi_layouts.json`` (the
-single coherence record tying SDK source behavior to LLVM type
-layouts and decoder assumptions) against genuine build artifacts
-from four independent legs:
+single coherence record tying SDK source behavior to LLVM type layouts
+and decoder assumptions) against genuine build artifacts from four
+independent legs:
 
 * Mojo: ``tests/elf/layouts_probe.mojo`` built with the pinned
-  compiler reports ``size_of``/``align_of`` for every SDK value
-  type and dumps known struct values byte by byte;
+  compiler reports ``size_of``/``align_of`` for every SDK value type
+  and dumps known struct values byte by byte;
 * C: ``tests/reference_c/sdk_layouts.c`` built with the system C
   compiler reports ``sizeof``/``_Alignof``/``offsetof`` for the
-  mirrored declarations (an independent control sharing no code
-  with the SDK);
-* LLVM: the frontend IR gives the host data layout, the adapted
-  IR gives the exact kernel-visible BPF triple and data layout,
-  and the C fixture compiled with ``clang --target=bpf`` gives
-  the BPF-target struct layout computed from its type records;
-* IR scan: every classifier's adapted IR is scanned to prove no
+  mirrored declarations (an independent control sharing no code with
+  the SDK);
+* LLVM: the frontend IR gives the host data layout, the lowered
+  program gives the exact kernel-visible BPF triple and data layout,
+  and the C fixture compiled with ``clang --target=bpf`` gives the
+  BPF-target struct layout computed from its type records;
+* IR scan: every classifier's lowered program is scanned to prove no
   packed-struct cast exists (each packet-rooted load is a single
-  byte), each context-rooted load is a 32-bit word at offset 0
-  or 4, the record's guard needs are present and fail closed,
-  and the entry signature stays ``i32 @xdp_entry(ptr)``.
+  byte), each context-rooted load is a 32-bit word at offset 0 or 4,
+  the record's guard needs are present and fail closed, and the entry
+  signature stays ``i32 @xdp_entry(ptr)``.
 
-One classifier object is also checked for the decoder row: no
-BTF sections (classifiers carry no maps) and the exact license
-bytes. Map BTF and map decoding belong to the map contract
-suite and are referenced, not duplicated, here.
+One classifier object is also checked for the decoder row: no BTF
+sections (classifiers carry no maps) and the exact license bytes. Map
+BTF and map decoding belong to the map contract suite and are
+referenced, not duplicated, here.
 
-Requires the pinned Mojo compiler, LLVM ``llc``, a system C
-compiler, and ``clang`` with the BPF target on PATH. Missing
-tools fail loudly as environment failures; any mismatch is a
-proof failure. Neither ever passes.
+Requires the pinned Mojo compiler, LLVM ``llc``, a system C compiler,
+and ``clang`` with the BPF target on PATH. Missing tools fail loudly
+as environment failures; any mismatch is a proof failure. Neither ever
+passes.
 
-Runnable directly (``python3 tests/elf/test_layouts.py``) or
-under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_layouts.py``) or under any
+``test_``-style runner. Standard library only.
 """
 
 import json
@@ -49,16 +49,14 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 SDK_DIR = os.path.join(SDK_INCLUDE, "mojobpf")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 LAYOUT_PROBE = os.path.join(REPO_ROOT, "tests", "elf", "layouts_probe.mojo")
 C_FIXTURE = os.path.join(
     REPO_ROOT, "tests", "reference_c", "sdk_layouts.c"
@@ -71,14 +69,13 @@ sys.path.insert(
 import audit  # noqa: E402
 
 EM_BPF = 247
-ET_REL = 1
 LICENSE_BYTES = b"Apache-2.0 WITH LLVM-exception\x00"
 
 SSA = r"%?[A-Za-z0-9_.$-]+"
 DEFINE_RE = re.compile(r"^define\s+\S+\s+i32\s+@xdp_entry\(ptr[^)]*\)")
 ASM_RE = re.compile(r"^%(\S+)\s*=\s*call\s+ptr\s+asm\s+\"\",\s*\"=r,0\"")
 GEP_RE = re.compile(
-    r"^%([A-Za-z0-9_.$-]+)\s*=\s*getelementptr\s+inbounds\s+"
+    r"^%([A-Za-z0-9_.$-]+)\s*=\s*getelementptr\s+(?:inbounds\s+)?"
     r"(i\d+),\s*ptr\s+(" + SSA + r")\s*,\s*(.*)$"
 )
 LOAD_RE = re.compile(
@@ -146,49 +143,9 @@ def load_record():
 
 
 def build_ir(name):
-    """Frontend -> frozen audit -> adapter; return (raw, adapted)."""
+    """Build one fixture; return (raw_ir, lowered)."""
     source = os.path.join(COMPILE_DIR, name + ".mojo")
-    if not os.path.isfile(source):
-        raise EnvironmentFailure("missing fixture: %s" % source)
-    workdir = tempfile.mkdtemp(prefix="mojo-layout-")
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    proc = run_step(
-        ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS, "-I", SDK_INCLUDE,
-         "-o", raw_path, source]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend reported diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    try:
-        mode = audit.validate(raw_ir)
-    except audit.AuditError as exc:
-        raise AssertionError(
-            "frozen audit rejected %s: %s" % (source, exc)
-        )
-    assert mode == "classifier", (
-        "%s must validate as the classifier shape, got %r" % (source, mode)
-    )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path,
-         "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted = handle.read()
-    return raw_ir, adapted
+    return driver.build_parts(source, driver.manifest(source))[:2]
 
 
 _CACHED = {}
@@ -196,13 +153,6 @@ _CACHED = {}
 
 def built(name):
     if name not in _CACHED:
-        for tool in ("mojo", "llc"):
-            if shutil.which(tool) is None:
-                raise EnvironmentFailure("%s not found on PATH" % tool)
-        if not os.path.isdir(SDK_INCLUDE):
-            raise EnvironmentFailure("missing SDK dir: %s" % SDK_INCLUDE)
-        if not os.path.isfile(ADAPTER):
-            raise EnvironmentFailure("missing adapter: %s" % ADAPTER)
         _CACHED[name] = build_ir(name)
     return _CACHED[name]
 

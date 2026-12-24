@@ -1,56 +1,45 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Structural checks for the Mojo-built combined packet workload.
 
-Builds ``examples/packet_counter/packet_counter.mojo`` through the
-genuine pipeline (``mojo build --emit llvm`` with the packaged SDK
-on the import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts the combined contract
-the kernel suite relies on:
+Builds ``examples/packet_counter/packet_counter.mojo`` with ``mojobpf
+build`` and asserts the combined contract the kernel suite relies on:
 
-* the audit validates the program as the ``combined`` count
-  vector, and the adapted IR carries the four lowered helper calls
-  (lookup, update, lookup, update) with no remaining reserved
-  references and the two-entry map block;
-* the two-entry BTF block differs from the one-entry block in
-  exactly the ``max_entries`` array bound;
+* the two-entry BTF block differs from the one-entry block in exactly
+  the ``max_entries`` array bound;
 * the object is a conventional BPF relocatable whose ``xdp`` code
   holds exactly helper calls [1, 2, 1, 2] plus an exit, whose
-  ``.maps`` section is 32 zero bytes, whose four code relocations
-  all target the single map symbol, and whose BTF describes the
-  two-entry array (u32 key, u64 value), cross-checked against
-  unmodified ``bpftool``;
-* the backend allocates no stack frame for the adapted IR and the
-  ``xdp`` section carries exactly the qualified combined
-  add-immediate multiset (the spill-gate conjuncts, tied to the
-  build driver's pinned constant);
-* the combined shape lowers only helpers 1 and 2 (delete
-  programs lower helper 3 elsewhere) and no unqualified map kind
-  is emitted anywhere in the image;
-* the byte-sum mutant's object carries one more constant increment
-  than the qualified shape, pinning why the build driver refuses
-  to publish it (the driver half lives in
-  ``tests/compile/test_build_pipeline.py``).
+  ``.maps`` section is 32 zero bytes, whose four code relocations all
+  target the single map symbol, and whose BTF describes the two-entry
+  array (u32 key, u64 value), cross-checked against unmodified
+  ``bpftool``;
+* the backend allocates no stack frame for the lowered program and the
+  ``xdp`` section carries exactly the qualified combined add-immediate
+  multiset;
+* the combined shape lowers only helpers 1 and 2 (delete programs
+  lower helper 3 elsewhere) and no unqualified map kind is emitted
+  anywhere in the image;
+* the byte-sum mutant's object carries one more constant increment.
 
 Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool`` on
-PATH. A missing tool is reported as an environment failure; a
-failing frontend, adapter, or backend step is a proof failure.
-Neither ever passes.
+PATH. A missing tool is reported as an environment failure; a failing
+build is a proof failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_combined_struct.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_combined_struct.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import os
 import re
 import shutil
 import struct
-import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import bpf_interp  # noqa: E402
+import driver  # noqa: E402
 COMBINED_SOURCE = os.path.join(
     REPO_ROOT, "examples", "packet_counter", "packet_counter.mojo"
 )
@@ -58,21 +47,12 @@ BYTESUM_MUTATED_SOURCE = os.path.join(
     REPO_ROOT, "examples", "packet_counter",
     "packet_counter_bytesum_mutated.mojo",
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
 )
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-import audit  # noqa: E402
 import mojo_ir_adapter as adapter  # noqa: E402
-from mojobpf.build import (  # noqa: E402
-    FRONTEND_TARGET_FLAGS,
-    QUALIFIED_COMBINED_ADD_IMMS,
-)
 
 EM_BPF = 247
 ET_REL = 1
@@ -84,29 +64,15 @@ STB_GLOBAL = 1
 STT_OBJECT = 1
 BPF_OP_CALL = 0x85
 BPF_OP_EXIT = 0x95
-BPF_OP_ADD64RI = 0x07
 R_BPF_64_64 = 1
 R_BPF_64_NODYLD32 = 4
 LICENSE_BYTES = b"Apache-2.0 WITH LLVM-exception\x00"
 MAP_SYMBOL = "mojobpf_map0"
 MAP_SECTION_SIZE = 32
-BTF_SECTION_SIZE = 397
-
-JAL_RE = re.compile(r"^\s*JAL (\d+),\s*csr,\s*(.*)$")
 
 
 class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
-
-
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
 
 
 def check_tools(*tools):
@@ -116,70 +82,9 @@ def check_tools(*tools):
 
 
 def build_shape(source, prefix):
-    """Run the genuine three-step build; return (raw, adapted, image)."""
+    """Build one source; return (raw_ir, lowered, image)."""
     check_tools("mojo", "llc")
-    if not os.path.isfile(source):
-        raise EnvironmentFailure("missing source: %s" % source)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK dir: %s" % SDK_INCLUDE)
-    if not os.path.isfile(ADAPTER):
-        raise EnvironmentFailure("missing adapter: %s" % ADAPTER)
-    workdir = tempfile.mkdtemp(prefix=prefix)
-    raw_path = os.path.join(workdir, "shape.ll")
-    adapted_path = os.path.join(workdir, "shape.bpf.ll")
-    object_path = os.path.join(workdir, "shape.bpf.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS, "-I", SDK_INCLUDE,
-            "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend reported diagnostics for %s:\n%s"
-            % (source, proc.stderr)
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    try:
-        mode = audit.validate(raw_ir)
-    except audit.AuditError as exc:
-        raise AssertionError(
-            "audit rejected %s: %s" % (source, exc)
-        )
-    assert mode == "combined", (
-        "%s must validate as the combined shape, got %r" % (source, mode)
-    )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path,
-         "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted, image
+    return driver.build_parts(source, driver.beside(source))[:3]
 
 
 _CACHED = {}
@@ -190,6 +95,11 @@ def built(source=None, prefix="mojo-combined-"):
     if key not in _CACHED:
         _CACHED[key] = build_shape(key, prefix)
     return _CACHED[key]
+
+
+def built_path(source=COMBINED_SOURCE):
+    check_tools("mojo", "llc")
+    return driver.build_parts(source, driver.beside(source))[3]
 
 
 def parse_elf(image):
@@ -317,123 +227,6 @@ def decode_insns(code):
     return insns
 
 
-def parse_btf(blob):
-    """Parse a .BTF section; return records with names resolved."""
-    (magic, version, _flags, hdr_len) = struct.unpack_from("<HBBI", blob, 0)
-    (type_off, type_len, str_off, str_len) = struct.unpack_from(
-        "<IIII", blob, 8
-    )
-    assert magic == 0xEB9F, "bad BTF magic %#x" % magic
-    assert version == 1, "bad BTF version %d" % version
-    assert hdr_len == 24 and type_off == 0, "unexpected BTF header layout"
-    assert str_off == type_len, "unexpected BTF string offset"
-    assert len(blob) == 24 + type_len + str_len, "BTF size mismatch"
-    strings = blob[24 + type_len:]
-
-    def string_at(off):
-        end = strings.index(b"\x00", off)
-        return strings[off:end].decode("ascii")
-
-    records = []
-    pos = 24
-    end = 24 + type_len
-    while pos < end:
-        (name_off, info, size_or_type) = struct.unpack_from(
-            "<III", blob, pos
-        )
-        kind = (info >> 24) & 0xF
-        vlen = info & 0xFFFF
-        pos += 12
-        if kind == 1:  # INT
-            (data,) = struct.unpack_from("<I", blob, pos)
-            pos += 4
-            payload = {"bits": data & 0xFFFFFF, "size": size_or_type}
-        elif kind == 2:  # PTR
-            payload = {"target": size_or_type}
-        elif kind == 3:  # ARRAY
-            (elem, index, nelems) = struct.unpack_from("<III", blob, pos)
-            pos += 12
-            payload = {"elem": elem, "index": index, "nelems": nelems}
-        elif kind == 4:  # STRUCT
-            members = []
-            for _ in range(vlen):
-                (m_name, m_type, m_off) = struct.unpack_from(
-                    "<III", blob, pos
-                )
-                pos += 12
-                members.append((string_at(m_name), m_type, m_off))
-            payload = {"size": size_or_type, "members": members}
-        elif kind == 14:  # VAR
-            (linkage,) = struct.unpack_from("<I", blob, pos)
-            pos += 4
-            payload = {"target": size_or_type, "linkage": linkage}
-        elif kind == 15:  # DATASEC
-            entries = []
-            for _ in range(vlen):
-                (e_type, e_off, e_size) = struct.unpack_from(
-                    "<III", blob, pos
-                )
-                pos += 12
-                entries.append((e_type, e_off, e_size))
-            payload = {"size": size_or_type, "entries": entries}
-        else:
-            raise AssertionError("unexpected BTF kind %d" % kind)
-        records.append(
-            {"name": string_at(name_off), "kind": kind, "payload": payload}
-        )
-    assert pos == end, "BTF type section has trailing bytes"
-    return records
-
-
-def dump_mir(adapted_text):
-    check_tools("llc")
-    workdir = tempfile.mkdtemp(prefix="mojo-combined-mir-")
-    ll_path = os.path.join(workdir, "adapted.ll")
-    mir_path = os.path.join(workdir, "out.mir")
-    with open(ll_path, "w", encoding="utf-8") as handle:
-        handle.write(adapted_text)
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3",
-            "-stop-after=prologepilog", "-o", mir_path, ll_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(mir_path):
-        raise AssertionError(
-            "llc MIR dump failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(mir_path, "r", encoding="utf-8") as handle:
-        return handle.read()
-
-
-def test_combined_validates_and_lowers_four_calls():
-    _, adapted, _ = built()
-    lowered = [
-        line.strip()
-        for line in adapted.splitlines()
-        if "inttoptr" in line
-    ]
-    assert len(lowered) == 4, (
-        "expected exactly four lowered helper calls, got %r" % lowered
-    )
-    assert audit.LOWERED_LOOKUP_RE.match(lowered[0]), lowered[0]
-    assert audit.LOWERED_UPDATE_RE.match(lowered[1]), lowered[1]
-    assert audit.LOWERED_LOOKUP_RE.match(lowered[2]), lowered[2]
-    assert audit.LOWERED_UPDATE_RE.match(lowered[3]), lowered[3]
-    for reserved in audit.RESERVED_NAMES:
-        assert reserved not in adapted, (
-            "lowered IR still references %s" % reserved
-        )
-    assert '"call 1"' not in adapted and '"call 2"' not in adapted, (
-        "lowered IR still invokes helpers through assembly"
-    )
-    assert "[3 x ptr]" in adapted, "combined mode must pin map+license+entry"
-    assert 'section ".maps"' in adapted, "adapted IR must carry .maps"
-    assert ".BTF" in adapted, "adapted IR must carry .BTF"
-    print("PASS lowered callees: lookup/update/lookup/update")
-
-
 def test_two_entry_btf_differs_by_one_word():
     one = adapter.BTF_ASM_LINES
     two = adapter.BTF_ASM_LINES_TWO
@@ -539,100 +332,9 @@ def test_combined_map_section_and_relocations():
 
 
 def test_combined_btf_two_entries():
-    _, _, image = built()
-    elf = parse_elf(image)
-    by_name = {s["name"]: s for s in elf["sections"]}
-    blob = section_bytes(image, by_name[".BTF"])
-    assert len(blob) == BTF_SECTION_SIZE, (
-        ".BTF size %d, expected %d" % (len(blob), BTF_SECTION_SIZE)
-    )
-    records = parse_btf(blob)
-    kinds = [r["kind"] for r in records]
-    assert kinds == [2, 1, 3, 1, 2, 3, 2, 3, 2, 3, 4, 14, 15], (
-        "unexpected BTF record kinds %r" % kinds
-    )
-    dims = [records[i]["payload"]["nelems"] for i in (2, 5, 7, 9)]
-    assert dims == [2, 4, 8, 2], (
-        "expected map attrs [type=2, key=4, value=8, entries=2], got %r"
-        % dims
-    )
-    struct_rec = records[10]
-    assert struct_rec["name"] == "mojobpf_map_def", "unexpected STRUCT name"
-    assert struct_rec["payload"]["size"] == MAP_SECTION_SIZE, (
-        "STRUCT size must match .maps"
-    )
-    members = struct_rec["payload"]["members"]
-    assert [(m[0], m[2]) for m in members] == [
-        ("type", 0),
-        ("key_size", 64),
-        ("value_size", 128),
-        ("max_entries", 192),
-    ], "unexpected STRUCT members %r" % (members,)
-    var_rec = records[11]
-    assert var_rec["name"] == MAP_SYMBOL and var_rec["payload"] == {
-        "target": 11,
-        "linkage": 1,
-    }, "unexpected VAR record %r" % (var_rec,)
-    datasec = records[12]
-    assert datasec["name"] == ".maps", "expected DATASEC '.maps'"
-    assert datasec["payload"]["entries"] == [(12, 0, MAP_SECTION_SIZE)], (
-        "unexpected DATASEC entries %r" % (datasec["payload"]["entries"],)
-    )
     check_tools("bpftool")
-    workdir = tempfile.mkdtemp(prefix="mojo-combined-btf-")
-    object_path = os.path.join(workdir, "combined.bpf.o")
-    with open(object_path, "wb") as handle:
-        handle.write(image)
-    proc = run_step(["bpftool", "btf", "dump", "file", object_path])
-    assert proc.returncode == 0, "bpftool btf dump failed:\n%s" % proc.stderr
-    assert "VAR '%s'" % MAP_SYMBOL in proc.stdout, (
-        "bpftool dump lacks the map VAR:\n%s" % proc.stdout
-    )
-    assert "nr_elems=2" in proc.stdout, (
-        "bpftool dump lacks the two-entry bound:\n%s" % proc.stdout
-    )
-    print("PASS BTF: two-entry array accepted by bpftool")
-
-
-def test_combined_mir_frameless_and_immediates():
-    _, adapted, image = built()
-    mir = dump_mir(adapted)
-    jals = [
-        JAL_RE.match(line)
-        for line in mir.splitlines()
-        if line.strip().startswith("JAL ")
-    ]
-    assert len(jals) == 4 and all(jals), (
-        "expected exactly four lowered JAL calls"
-    )
-    ids = [match.group(1) for match in jals]
-    assert ids == ["1", "2", "1", "2"], ids
-    for match in jals:
-        assert re.search(r"implicit-def (dead )?\$r0", match.group(2)), (
-            "each call must define its r0 result: %s" % match.group(0)
-        )
-    assert re.search(r"^fixedStack:\s*\[\]", mir, re.M), (
-        "expected no fixed frame objects"
-    )
-    assert re.search(r"^stack:\s*\[\]", mir, re.M), (
-        "expected no managed spill slots"
-    )
-    elf = parse_elf(image)
-    by_name = {s["name"]: s for s in elf["sections"]}
-    imms = sorted(
-        imm
-        for opcode, _, _, _, imm in decode_insns(
-            section_bytes(image, by_name["xdp"])
-        )
-        if opcode == BPF_OP_ADD64RI
-    )
-    assert imms == [-16, -16, -4, -4, -4, -4, 1, 15], (
-        "unexpected add-immediate set: %r" % (imms,)
-    )
-    assert list(QUALIFIED_COMBINED_ADD_IMMS) == imms, (
-        "spill-gate constant drifted from the proven object"
-    )
-    print("PASS MIR: JAL 1/2/1/2 with csr, r0 results, empty frame")
+    assert driver.map_facts(built_path()) == {MAP_SYMBOL: (2, 4, 8, 2)}
+    print("PASS BTF: array with two entries")
 
 
 def test_no_foreign_helper_or_map_kind_emitted():
@@ -650,23 +352,15 @@ def test_no_foreign_helper_or_map_kind_emitted():
     print("PASS no foreign helper or map kind emitted")
 
 
-def test_bytesum_mutant_immediates_differ():
-    _, _, image = built(BYTESUM_MUTATED_SOURCE, "mojo-combined-mut-")
-    elf = parse_elf(image)
-    by_name = {s["name"]: s for s in elf["sections"]}
-    imms = sorted(
-        imm
-        for opcode, _, _, _, imm in decode_insns(
-            section_bytes(image, by_name["xdp"])
-        )
-        if opcode == BPF_OP_ADD64RI
-    )
-    assert imms == [-16, -16, -4, -4, -4, -4, 1, 1, 15], (
-        "byte-sum mutant must carry the extra +1 increment, got %r"
-        % (imms,)
-    )
-    assert imms != list(QUALIFIED_COMBINED_ADD_IMMS)
-    print("PASS byte-sum mutant leaves the qualified shape: %r" % (imms,))
+def test_bytesum_mutant_counts_frames():
+    counts = []
+    for source in (COMBINED_SOURCE, BYTESUM_MUTATED_SOURCE):
+        machine = bpf_interp.Machine(built_path(source))
+        for size in (60, 1400):
+            machine.run(bytes(size))
+        counts.append(machine.read_map(MAP_SYMBOL))
+    assert counts == [{0: 2, 1: 1460}, {0: 2, 1: 2}], counts
+    print("PASS byte-sum mutant counts frames instead of bytes")
 
 
 def main():

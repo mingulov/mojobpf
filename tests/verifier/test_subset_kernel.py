@@ -2,9 +2,7 @@
 """In-kernel proof for the verifier-sensitive language subset.
 
 Builds the subset fixtures (``tests/compile/subset/subset_*.mojo``)
-through the genuine pipeline (``mojo build --emit llvm`` with the
-packaged SDK on the import path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux
+with ``mojobpf build``, then boots one disposable Linux
 guest and executes the kernel test-run entry
 (``tests/harness/bpf_test_run.py``, contract revision 2, used as-is)
 against crafted frames. An independent reimplementation of each
@@ -61,7 +59,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,17 +66,13 @@ REPO_ROOT = os.path.dirname(
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import lane_lock  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 SUBSET_DIR = os.path.join(REPO_ROOT, "tests", "compile", "subset")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 
 XDP_DROP = 1
@@ -295,69 +288,9 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
-@guest_proc.consumes_source
 def build_object(source, workdir, name):
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo",
-            "build",
-            "--emit",
-            "llvm",
-            *FRONTEND_TARGET_FLAGS,
-            "-I",
-            SDK_INCLUDE,
-            "-o",
-            raw_path,
-            source,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path, "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
+    maps = [("array", 1)] if name == "subset_oob_store" else []
+    return driver.build(source, workdir, name, driver.manifest(source, *maps))
 
 
 GUEST_SCRIPT = """#!/bin/bash
@@ -417,15 +350,12 @@ def guest_run():
     for tool in ("mojo", "llc", "vng"):
         if shutil.which(tool) is None:
             raise EnvironmentFailure("%s not found on PATH" % tool)
-    for path in (ADAPTER, HARNESS):
-        if not os.path.isfile(path):
-            raise EnvironmentFailure("missing repo file: %s" % path)
+    if not os.path.isfile(HARNESS):
+        raise EnvironmentFailure("missing repo file: %s" % HARNESS)
     for shape in list(SHAPES) + [neg[0] for neg in NEGATIVES]:
         source = os.path.join(SUBSET_DIR, shape + ".mojo")
         if not os.path.isfile(source):
             raise EnvironmentFailure("missing fixture: %s" % source)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
     # Lease after tool checks, before staging and builds: an
     # unleased run refuses here with NOT_RUN before any guest
     # work, never as an admission failure, and a broken

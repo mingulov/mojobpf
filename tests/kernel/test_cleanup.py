@@ -5,8 +5,7 @@ This suite owns three behaviors of the load-and-unload workflow:
 
 * Reproducible builds: the same pinned inputs built in two clean
   absolute paths produce byte-identical objects, both through the
-  direct frontend/adapter/backend pipeline and through a manifest
-  ``mojobpf build``. Stage paths must not leak into object bytes.
+  shared build helper and through a project's own manifest. Stage paths must not leak into object bytes.
 * Restricted environments: a load without privilege, a BTF-carrying
   object without kernel BTF, a program type the guest kernel lacks,
   and a guest command that exceeds its budget each produce their own
@@ -59,12 +58,12 @@ REPO_ROOT = os.path.dirname(
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import lane_lock  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 EXAMPLE_DIR = os.path.join(REPO_ROOT, "examples", "xdp_pass")
 CLASSIFIER_SOURCE = os.path.join(EXAMPLE_DIR, "xdp_pass.mojo")
 MAP_SOURCE = os.path.join(REPO_ROOT, "tests", "compile", "map_roundtrip.mojo")
@@ -74,13 +73,7 @@ OOB_SOURCE = os.path.join(
 CONSUMER_DIR = os.path.join(
     REPO_ROOT, "tests", "packaging", "external_consumer"
 )
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
-SDK_INCLUDE = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "sdk"
-)
 
 # Guest release under test. The VM matrix selects the lane through
 # MOJOBPF_VNG_RELEASE; standalone runs keep the default release.
@@ -90,14 +83,14 @@ VNG_TIMEOUT = 900
 XDP_DROP = 1
 XDP_PASS = 2
 
-# Pinned genuine-pipeline object hashes (the feasibility baseline):
+# Pinned hashes of the built objects:
 # reproducibility must reproduce these exact bytes, not merely agree
 # with itself.
 EXPECTED_CLASSIFIER_OBJECT = (
     "17570ee79a16b64ccc4f723d00d26ae316a286cffdd3382ba3a6e6b4be95097c"
 )
 EXPECTED_MAP_OBJECT = (
-    "18f7490634c6462360aafcb1ece85406b2374b4b74a2ca4501f90b5781e8a540"
+    "741a97051533b2ab303593c3ea1422c72a5a89addc5228d2b71b8b6a5fda3652"
 )
 EXPECTED_OOB_LOG_LINE = (
     "invalid access to map value, value_size=8 off=8 size=8"
@@ -144,66 +137,21 @@ def check_tools():
         CLASSIFIER_SOURCE,
         MAP_SOURCE,
         OOB_SOURCE,
-        ADAPTER,
         HARNESS,
         os.path.join(CONSUMER_DIR, "mojobpf.toml"),
         os.path.join(CONSUMER_DIR, "canary.mojo"),
     ):
         if not os.path.isfile(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
 
 
-@guest_proc.consumes_source
-def build_object(source, workdir, name, include_sdk):
-    """Build one object through the genuine pipeline."""
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    frontend = ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS]
-    if include_sdk:
-        frontend += ["-I", SDK_INCLUDE]
-    frontend += ["-o", raw_path, source]
-    proc = run_step(frontend)
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path, "--output", adapted_path]
+def build_object(source, workdir, name):
+    """Build one object as a user does."""
+    return driver.build(
+        source, workdir, name,
+        driver.beside(source) if source == CLASSIFIER_SOURCE
+        else driver.manifest(source, ("array", 1)),
     )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return {
-        "raw": raw_path,
-        "adapted": adapted_path,
-        "object": object_path,
-    }
 
 
 _FIXTURE = {}
@@ -218,15 +166,15 @@ def fixture():
     _OWNED_STAGES.add(stage)
     built = {}
     built["classifier"] = build_object(
-        CLASSIFIER_SOURCE, stage, "classifier", include_sdk=False
+        CLASSIFIER_SOURCE, stage, "classifier"
     )
     built["map"] = build_object(
-        MAP_SOURCE, stage, "map", include_sdk=True
+        MAP_SOURCE, stage, "map"
     )
     built["oob"] = build_object(
-        OOB_SOURCE, stage, "oob", include_sdk=True
+        OOB_SOURCE, stage, "oob"
     )
-    with guest_proc.open_consumed(built["classifier"]["object"], "rb") as handle:
+    with guest_proc.open_consumed(built["classifier"], "rb") as handle:
         head = handle.read(300)
     trunc_path = os.path.join(stage, "truncated.bpf.o")
     with open(trunc_path, "wb") as handle:
@@ -244,7 +192,7 @@ def fixture():
     # rewrite a handed-off file afterwards: any write event
     # voids the handoff's mutation monitor, even when the
     # rewritten bytes are identical.
-    with guest_proc.open_consumed(built["classifier"]["object"], "rb") as handle:
+    with guest_proc.open_consumed(built["classifier"], "rb") as handle:
         repeat_data = handle.read()
     with open(os.path.join(stage, "repeat.bpf.o"), "wb") as handle:
         handle.write(repeat_data)
@@ -650,19 +598,18 @@ def test_reproducible_two_paths():
         os.path.abspath(dir_a)
     ) + 20, "the two paths must differ in length too"
     try:
-        for key, source, include_sdk, expected in (
+        for key, source, expected in (
             (
                 "classifier",
                 CLASSIFIER_SOURCE,
-                False,
                 EXPECTED_CLASSIFIER_OBJECT,
             ),
-            ("map", MAP_SOURCE, True, EXPECTED_MAP_OBJECT),
+            ("map", MAP_SOURCE, EXPECTED_MAP_OBJECT),
         ):
-            built_a = build_object(source, dir_a, key, include_sdk)
-            built_b = build_object(source, dir_b, key, include_sdk)
-            hash_a = sha256_file(built_a["object"])
-            hash_b = sha256_file(built_b["object"])
+            built_a = build_object(source, dir_a, key)
+            built_b = build_object(source, dir_b, key)
+            hash_a = sha256_file(built_a)
+            hash_b = sha256_file(built_b)
             assert hash_a == hash_b, (
                 "%s: %s (%s) != %s (%s)"
                 % (key, hash_a, dir_a, hash_b, dir_b)
@@ -673,10 +620,10 @@ def test_reproducible_two_paths():
             )
             # The shared fixture object must equal the same bytes:
             # one pipeline, one answer, however many directories.
-            assert sha256_file(fix["built"][key]["object"]) == expected, (
+            assert sha256_file(fix["built"][key]) == expected, (
                 "%s: fixture object drifted from the pin" % key
             )
-            with guest_proc.open_consumed(built_a["object"], "rb") as handle:
+            with guest_proc.open_consumed(built_a, "rb") as handle:
                 image = handle.read()
             for path in (
                 os.path.abspath(dir_a),
@@ -686,12 +633,7 @@ def test_reproducible_two_paths():
                     "%s: stage path leaks into object bytes: %s" % (key, path)
                 )
             print(
-                "PASS two-path %s identical: %s (ir %s/%s)" % (
-                    key,
-                    hash_a[:16],
-                    sha256_file(built_a["raw"])[:12],
-                    sha256_file(built_a["adapted"])[:12],
-                )
+                "PASS two-path %s identical: %s" % (key, hash_a[:16])
             )
     finally:
         shutil.rmtree(dir_a, ignore_errors=True)
@@ -805,9 +747,9 @@ def _stable_resources(text):
 def test_verify_load_unload_pass():
     """Positive control: the wrapper loads and unloads, then proves it."""
     fix = fixture()
-    expected = sha256_file(fix["built"]["classifier"]["object"])
+    expected = sha256_file(fix["built"]["classifier"])
     exit_code, record = verify_cli(
-        ["--object", fix["built"]["classifier"]["object"]]
+        ["--object", fix["built"]["classifier"]]
     )
     guest_proc.check_harness_exit(
         "pass", exit=record["_exit"],
@@ -818,7 +760,7 @@ def test_verify_load_unload_pass():
     assert record["status"] == "pass", record["status"]
     assert record["stage"] == "done", record["stage"]
     assert record["classification"] is None, record["classification"]
-    assert record["object"]["sha256"] == expected, "hash must match inputs"
+    assert record["sha256"] == expected, "hash must match inputs"
     kernel = assert_guest_lane(record, "pass control")
     assert record["guest"]["btf"] == "present", record["guest"]
     assert record["guest"]["prog_type_supported"] is True, record["guest"]
@@ -893,7 +835,7 @@ def test_verify_verifier_classification():
     """A Mojo oob store classifies as verifier (exit 5, MBPF502)."""
     fix = fixture()
     exit_code, record = verify_cli(
-        ["--object", fix["built"]["oob"]["object"]]
+        ["--object", fix["built"]["oob"]]
     )
     # The verify CLI exits 5 for every load failure (loader and
     # verifier alike), while the guest-harness contract maps
@@ -927,7 +869,7 @@ def test_unprivileged_load_unavailable():
     exit_code, record = verify_cli(
         [
             "--object",
-            fix["built"]["classifier"]["object"],
+            fix["built"]["classifier"],
             "--as-user",
             "nobody",
         ]
@@ -965,7 +907,7 @@ def test_missing_btf_unavailable():
     exit_code, record = verify_cli(
         [
             "--object",
-            fix["built"]["map"]["object"],
+            fix["built"]["map"],
             "--kernel-btf",
             "/nonexistent-btf-for-test",
         ]
@@ -990,7 +932,7 @@ def test_missing_btf_unavailable():
     exit_code, record = verify_cli(
         [
             "--object",
-            fix["built"]["classifier"]["object"],
+            fix["built"]["classifier"],
             "--kernel-btf",
             "/nonexistent-btf-for-test",
         ]
@@ -1011,7 +953,7 @@ def test_missing_btf_unavailable():
     exit_code, record = verify_cli(
         [
             "--object",
-            fix["built"]["map"]["object"],
+            fix["built"]["map"],
             "--kernel-btf",
             "/nonexistent-btf-for-test",
             "--require-btf",
@@ -1034,7 +976,7 @@ def test_unsupported_prog_type_unavailable():
     exit_code, record = verify_cli(
         [
             "--object",
-            fix["built"]["classifier"]["object"],
+            fix["built"]["classifier"],
             "--prog-type",
             UNSUPPORTED_PROG_TYPE,
         ]
@@ -1063,7 +1005,7 @@ def test_unsupported_prog_type_unavailable():
     exit_code, control = verify_cli(
         [
             "--object",
-            fix["built"]["classifier"]["object"],
+            fix["built"]["classifier"],
             "--prog-type",
             "xdp",
         ]
@@ -1085,7 +1027,7 @@ def test_harness_timeout():
     before = owned_runner_pids(snapshot)
     wide_before = runner_pids(snapshot)
     exit_code, record = verify_cli(
-        ["--object", fix["built"]["classifier"]["object"], "--timeout", "5"],
+        ["--object", fix["built"]["classifier"], "--timeout", "5"],
         timeout=300,
     )
     guest_proc.check_harness_exit(
@@ -1437,7 +1379,7 @@ def test_interrupt_sigterm_reaps():
     baseline = owned_runner_pids(snapshot)
     wide_before = runner_pids(snapshot)
     fds_before = fd_count()
-    proc = _spawn_wrapper(fix["built"]["classifier"]["object"], [])
+    proc = _spawn_wrapper(fix["built"]["classifier"], [])
     try:
         runner = _wait_for_runner(baseline)
         proc.send_signal(signal.SIGTERM)
@@ -1469,7 +1411,7 @@ def test_killed_child_no_hang():
     snapshot = live_processes()
     baseline = owned_runner_pids(snapshot)
     wide_before = runner_pids(snapshot)
-    proc = _spawn_wrapper(fix["built"]["classifier"]["object"], [])
+    proc = _spawn_wrapper(fix["built"]["classifier"], [])
     try:
         runner = _wait_for_runner(baseline)
         cmdline = _cmdline_of(runner)

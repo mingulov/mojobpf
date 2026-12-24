@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Tracepoint attach, lifetime, interruption, and cleanup proofs.
 
-Builds the qualified counter, event emitter, and XDP objects
-through the genuine pipeline on the host, compiles the raw-syscall
-workload and the tracepoint attach holder with the host C
-compiler, stages everything into one disposable virtme-ng guest,
-and proves the tracing failure paths:
+Builds the qualified counter, event emitter, and XDP objects with
+``mojobpf build`` on the host, compiles the raw-syscall workload and the
+tracepoint attach holder with the host C compiler, stages everything
+into one disposable virtme-ng guest, and proves the tracing failure
+paths:
 
 * attach failure: a bad pin path, a missing event, a
   type-mismatched program, and a duplicate attachment each yield
@@ -75,6 +75,7 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 COUNTER_SOURCE = os.path.join(
@@ -92,13 +93,8 @@ WORKLOAD_SOURCE = os.path.join(
 HOLDER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "tracepoint_attach.c"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 from mojobpf.verify import (  # noqa: E402
     _FORBIDDEN_GUEST_TOKENS,
@@ -109,10 +105,10 @@ from mojobpf.verify import (  # noqa: E402
 
 # The guest must test exactly the qualified bytes.
 COUNTER_OBJECT_HASH = (
-    "b687af78c3056e2299929cd635044875f8369f9ca6e27f626c4f55c4def8b67a"
+    "9742927fffe8e5445b6f4c6429b34233c63632bbc0bd8aae6e015212827c9aae"
 )
 EMITTER_OBJECT_HASH = (
-    "dbddc75dabe4198107eca403a37bfa04934932c6cfe011ca5f46ca6df67b8770"
+    "61ff0825a6e284e7bb88d35e1cef80adb5be580bf8bc15a8db6fb65ce94c7cbf"
 )
 XDP_OBJECT_HASH = (
     "17570ee79a16b64ccc4f723d00d26ae316a286cffdd3382ba3a6e6b4be95097c"
@@ -220,51 +216,16 @@ def sha256_file(path):
         return hashlib.sha256(handle.read()).hexdigest()
 
 
-@guest_proc.consumes_source
-def build_object(source, workdir, tag, want_hash, use_sdk):
+def build_object(source, workdir, tag, want_hash):
     """Build one Mojo source; assert the qualified object bytes."""
-    raw_path = os.path.join(workdir, "%s.ll" % tag)
-    adapted_path = os.path.join(workdir, "%s.bpf.ll" % tag)
-    object_path = os.path.join(workdir, "%s.bpf.o" % tag)
-    frontend = ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS]
-    if use_sdk:
-        frontend += ["-I", SDK_INCLUDE]
-    frontend += ["-o", raw_path, source]
-    proc = run_step(frontend)
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "frontend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise ProofFailure(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-500:], proc.stderr[-500:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "backend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    observed = sha256_file(object_path)
+    path = driver.build(source, workdir, tag, driver.beside(source))
+    observed = sha256_file(path)
     if observed != want_hash:
         raise ProofFailure(
             "staged %s bytes %s do not match the qualified %s"
             % (tag, observed, want_hash)
         )
-    return object_path
+    return path
 
 
 @guest_proc.consumes_source
@@ -297,12 +258,12 @@ def fixture():
             raise EnvironmentFailure("missing repo file: %s" % path)
     workdir = guest_proc.owned_stage(prefix="mojo-lifecycle-")
     counter = build_object(
-        COUNTER_SOURCE, workdir, "counter", COUNTER_OBJECT_HASH, True
+        COUNTER_SOURCE, workdir, "counter", COUNTER_OBJECT_HASH
     )
     emitter = build_object(
-        EMITTER_SOURCE, workdir, "emitter", EMITTER_OBJECT_HASH, True
+        EMITTER_SOURCE, workdir, "emitter", EMITTER_OBJECT_HASH
     )
-    xdp = build_object(XDP_SOURCE, workdir, "xdp", XDP_OBJECT_HASH, False)
+    xdp = build_object(XDP_SOURCE, workdir, "xdp", XDP_OBJECT_HASH)
     workload = build_harness(
         WORKLOAD_SOURCE, os.path.join(workdir, "syscall_workload"),
         ("-pthread",),

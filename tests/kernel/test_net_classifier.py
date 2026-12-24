@@ -1,35 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Kernel proof for the Mojo-built TC and socket classifiers.
 
-Builds the TC example program, its inverted-bit mutant, the
-socket example program, its mutant, the TC store fixture, and
-the TC load-into-map fixture through the genuine pipeline
-(``mojo build --emit llvm`` with the packaged SDK on the
-import path -> the IR adapter ->
-``llc -mtriple=bpfel -mcpu=v3``), stages all objects plus both
-example frame corpora into one disposable Linux guest (6.12
-lane default; MOJOBPF_VNG_RELEASE selects another lane), and
-executes the legs. The TC legs run every corpus frame through
-``bpftool prog run`` and compare each observed return value
-against the corpus manifest verdict (0 for the 0x2A frame and
-the short frame, 2 for the 0x2B frame); the rebuilt mutant
-must observe the flipped verdicts, and the stale base object
-its old ones. The TC store leg diffs packet-out byte 13, and
-the TC loadmap leg reads map key 1 back after each run. The
+Builds the TC example program, its inverted-bit mutant, the socket
+example program, its mutant, the TC store fixture, and the TC
+load-into-map fixture with ``mojobpf build``, stages all objects plus
+both example frame corpora into one disposable Linux guest (6.12 lane
+default; MOJOBPF_VNG_RELEASE selects another lane), and executes the
+legs. The TC legs run every corpus frame through ``bpftool prog run``
+and compare each observed return value against the corpus manifest
+verdict (0 for the 0x2A frame and the short frame, 2 for the 0x2B
+frame); the rebuilt mutant must observe the flipped verdicts, and the
+stale base object its old ones. The TC store leg diffs packet-out byte
+13, and the TC loadmap leg reads map key 1 back after each run. The
 socket program reads packets through the skb-load helper (the
-socket-filter verifier rejects direct context reads); socket
-test-run presents the L3 view, so socket execution mechanics
-come from test-run while socket verdicts come from real
-packet-socket attachment over a veth pair (arrival means pass,
-timeout means drop).
+socket-filter verifier rejects direct context reads); socket test-run
+presents the L3 view, so socket execution mechanics come from test-run
+while socket verdicts come from real packet-socket attachment over a
+veth pair (arrival means pass, timeout means drop).
 
-Requires a working Mojo compiler, LLVM ``llc``, and ``vng``
-(virtme-ng) with a cached guest image on PATH. Missing tools fail
-loudly as environment failures, never as passes. The IR adapter
-leg selects its route through ``MOJOBPF_GUEST_ROUTE`` (``lane-a``
-by default, ``parsed`` for the qualified C++ lowering, which
-additionally needs ``mojobpf-lower`` via ``MOJOBPF_LOWER`` or
-PATH); both routes must observe identical verdicts.
+Requires a working Mojo compiler, LLVM ``llc``, and ``vng`` (virtme-ng)
+with a cached guest image on PATH. Missing tools fail loudly as
+environment failures, never as passes.
 
 Runnable directly (``python3 tests/kernel/test_net_classifier.py``)
 or under any ``test_``-style runner. Standard library only. The
@@ -53,11 +44,11 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 TC_DIR = os.path.join(REPO_ROOT, "examples", "tc_classifier")
 TC_SOURCE = os.path.join(TC_DIR, "tc.mojo")
 TC_MUTATED = os.path.join(TC_DIR, "tc_mutated.mojo")
@@ -74,10 +65,6 @@ LOADMAP_SOURCE = os.path.join(
 )
 ATTACH_HELPER = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "net_attach.py"
-)
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
 )
 
 # Net lane under test (6.12 default). The VM matrix selects the
@@ -131,13 +118,6 @@ def _refused_frames(frames, prefix):
         if net_frame_refused(entry["length"])
     )
 
-# IR adapter route under test (Lane-A default). The equivalence
-# matrix selects the parsed route through MOJOBPF_GUEST_ROUTE;
-# both routes must observe identical verdicts.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
-GUEST_NET_PROFILE = "linux-bpfel-v3-net"
-GUEST_LICENSE = "Apache-2.0 WITH LLVM-exception"
 
 
 class EnvironmentFailure(Exception):
@@ -152,144 +132,14 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
+def build_object(source, workdir, name, *maps):
+    return driver.build(
+        source, workdir, name,
+        driver.manifest(
+            source, *maps, kind="tc", profile="linux-bpfel-v3-net"
+        ) if source in (STORE_SOURCE, LOADMAP_SOURCE)
+        else driver.beside(source),
     )
-
-
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
-        )
-    return found
-
-
-def _parsed_spec(workdir, name, source):
-    """Write the lowering spec the C++ tool consumes for source."""
-    basename = os.path.basename(source)
-    if basename in ("socket.mojo", "socket_mutated.mojo"):
-        entry, program_type, section = (
-            "socket_entry", "socket", "socket")
-        spec_map = None
-    elif basename == "tc_loadmap.mojo":
-        entry, program_type, section = (
-            "tc_entry", "tc", "classifier")
-        spec_map = {
-            "symbol": "mojobpf_map0",
-            "type": 2,
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": 2,
-            "flags": 0,
-        }
-    elif basename in ("tc.mojo", "tc_mutated.mojo", "tc_store.mojo"):
-        entry, program_type, section = (
-            "tc_entry", "tc", "classifier")
-        spec_map = None
-    else:
-        raise EnvironmentFailure(
-            "parsed guest route has no spec for %s" % source
-        )
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": GUEST_NET_PROFILE,
-        "entry": entry,
-        "program_type": program_type,
-        "section": section,
-        "kernel_license": GUEST_LICENSE,
-        "map": spec_map,
-    }
-    path = os.path.join(workdir, "%s.spec.json" % name)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
-    return path
-
-
-@guest_proc.consumes_source
-def build_object(source, workdir, name, route=None):
-    route = GUEST_ROUTE if route is None else route
-    if route not in ("lane-a", "parsed"):
-        raise EnvironmentFailure(
-            "unknown guest route %r: lane-a or parsed" % (route,)
-        )
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = run_step(
-        [
-            "mojo",
-            "build",
-            "--emit",
-            "llvm",
-            *FRONTEND_TARGET_FLAGS,
-            "-I",
-            SDK_INCLUDE,
-            "-o",
-            raw_path,
-            source,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    if route == "lane-a":
-        proc = run_step(
-            [sys.executable, ADAPTER, "--input", raw_path,
-             "--output", adapted_path]
-        )
-    else:
-        spec_path = _parsed_spec(workdir, name, source)
-        report_path = os.path.join(workdir, name + ".report.json")
-        proc = run_step(
-            [_resolve_lower(), "--mode", "lower", "--input", raw_path,
-             "--spec", spec_path, "--report", report_path,
-             "--output", adapted_path, "--emit", "llvm"]
-        )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
 
 
 def load_manifest(path):
@@ -446,12 +296,10 @@ def guest_run():
         if shutil.which(tool) is None:
             raise EnvironmentFailure("%s not found on PATH" % tool)
     for path in (
-        TC_SOURCE, TC_MUTATED, TC_MANIFEST, ADAPTER,
+        TC_SOURCE, TC_MUTATED, TC_MANIFEST,
     ):
         if not os.path.isfile(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
     tc_frames = load_manifest(TC_MANIFEST)
     sock_frames = load_manifest(SOCK_MANIFEST)
     for corpus_dir, frames in (
@@ -488,7 +336,9 @@ def guest_run():
         "socket.bpf.o": build_object(SOCK_SOURCE, stage, "socket"),
         "socket_mut.bpf.o": build_object(SOCK_MUTATED, stage, "socket_mut"),
         "store.bpf.o": build_object(STORE_SOURCE, stage, "store"),
-        "loadmap.bpf.o": build_object(LOADMAP_SOURCE, stage, "loadmap"),
+        "loadmap.bpf.o": build_object(
+            LOADMAP_SOURCE, stage, "loadmap", ("array", 2)
+        ),
     }
     for name, src in staged.items():
         with guest_proc.open_consumed(src, "rb") as handle:

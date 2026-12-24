@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Artifact-contract checks for built objects.
 
-Builds the canonical programs through the genuine pipeline and
-inspects them with ``mojobpf.inspect`` (clean reports, observed
-helper IDs, verified license declarations), and exercises every
-inspection finding against synthetic byte-level fixtures (corrupt
-input, unknown external symbols, license payload defects, profile
-violations). Further tests prove stable evidence bytes across two
-real builds in different directories, and qualify real published
-sidecars against their live objects (object/input/run-plan
-binding, tamper rejection, multi-artifact aggregation).
+Builds the canonical programs with ``mojobpf build`` and inspects them
+with ``mojobpf.inspect`` (clean reports, observed helper IDs, verified
+license declarations), and exercises every inspection finding against
+synthetic byte-level fixtures (corrupt input, unknown external
+symbols, license payload defects, profile violations). Further tests
+prove stable evidence bytes across two real builds in different
+directories, and qualify real published sidecars against their live
+objects (object/input/run-plan binding, tamper rejection,
+multi-artifact aggregation).
 
 Synthetic-fixture tests need only Python. Real-build tests require
 ``mojo`` and ``llc`` on PATH plus ``MODULAR_HOME`` (for example the
 project pixi environment); missing tools are reported as an
 environment failure, never a pass.
 
-Runnable directly (``python3 tests/elf/test_artifact_contract.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_artifact_contract.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import hashlib
@@ -25,7 +25,6 @@ import json
 import os
 import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 
@@ -38,11 +37,7 @@ sys.path.insert(
 
 from mojobpf import evidence as evidence_module  # noqa: E402
 from mojobpf import inspect as inspect_module  # noqa: E402
-from mojobpf.build import (  # noqa: E402
-    FRONTEND_TARGET_FLAGS,
-    BuildRequest,
-    build_project,
-)
+from mojobpf.build import BuildRequest, build_project  # noqa: E402
 from mojobpf.manifest import (  # noqa: E402
     lookup_profile,
     parse_manifest,
@@ -53,6 +48,8 @@ from mojobpf.toolchain import ToolchainConfig, probe_toolchain  # noqa: E402
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 CLASSIFIER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "xdp_pass", "xdp_pass.mojo"
 )
@@ -806,71 +803,16 @@ def _require_tools():
     return os.path.dirname(found)
 
 
-def _run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
 def _build_uncached(source, with_sdk):
-    workdir = tempfile.mkdtemp(prefix="mojobpf-contract-")
-    try:
-        raw_path = os.path.join(workdir, "prog.ll")
-        adapted_path = os.path.join(workdir, "prog.bpf.ll")
-        object_path = os.path.join(workdir, "prog.bpf.o")
-        frontend = ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS]
-        if with_sdk:
-            frontend += ["-I", SDK_DIR]
-        frontend += ["-o", raw_path, source]
-        proc = _run_step(frontend)
-        if proc.returncode != 0 or not os.path.isfile(raw_path):
-            raise AssertionError(
-                "frontend failed (exit %d):\n%s\n%s"
-                % (proc.returncode, proc.stdout, proc.stderr)
-            )
-        if "error:" in proc.stderr.lower():
-            raise AssertionError(
-                "frontend reported diagnostics:\n%s" % proc.stderr
-            )
-        proc = _run_step(
-            [
-                sys.executable,
-                ADAPTER,
-                "--input",
-                raw_path,
-                "--output",
-                adapted_path,
-            ]
+    if source == CLASSIFIER_SOURCE:
+        text = driver.beside(source)
+    elif source == HASH_SOURCE:
+        text = driver.manifest(
+            source, ("hash", 1), profile="linux-bpfel-v3-hash"
         )
-        if proc.returncode != 0 or not os.path.isfile(adapted_path):
-            raise AssertionError(
-                "adapter failed (exit %d):\n%s\n%s"
-                % (proc.returncode, proc.stdout, proc.stderr)
-            )
-        proc = _run_step(
-            [
-                "llc",
-                "-mtriple=bpfel",
-                "-mcpu=v3",
-                "-filetype=obj",
-                adapted_path,
-                "-o",
-                object_path,
-            ]
-        )
-        if proc.returncode != 0 or not os.path.isfile(object_path):
-            raise AssertionError(
-                "backend failed (exit %d):\n%s\n%s"
-                % (proc.returncode, proc.stdout, proc.stderr)
-            )
-        with open(object_path, "rb") as handle:
-            return handle.read()
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    else:
+        text = driver.manifest(source, ("array", 1))
+    return driver.build_parts(source, text)[2]
 
 
 _CACHED = {}

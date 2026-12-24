@@ -1,49 +1,46 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Structural checks for the Mojo-built XDP object.
 
-Builds ``examples/xdp_pass/xdp_pass.mojo`` through the genuine pipeline
-(``mojo build --emit llvm`` -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts the resulting object is a
-minimal single-entrypoint BPF relocatable: EM_BPF machine type, exactly one
-executable section holding exactly one function (``xdp_entry``), the exact
-license bytes, no call instructions, no code relocations, and no undefined
-symbols. The test also asserts the raw frontend IR declares the expected
-``i32 @xdp_entry(ptr)`` entry signature.
+Builds ``examples/xdp_pass/xdp_pass.mojo`` with ``mojobpf build`` and
+asserts the resulting object is a minimal single-entrypoint BPF
+relocatable: EM_BPF machine type, exactly one executable section
+holding exactly one function (``xdp_entry``), the exact license bytes,
+no call instructions, no code relocations, and no undefined symbols.
+The test also asserts the raw frontend IR declares the expected ``i32
+@xdp_entry(ptr)`` entry signature.
 
-Requires a working Mojo compiler and LLVM ``llc`` on PATH (for example the
-project pixi environment plus system LLVM). A missing tool is reported
-as an environment failure; a failing frontend, adapter, or backend step
-is a proof failure. Neither ever passes.
+Requires a working Mojo compiler and LLVM ``llc`` on PATH (for example
+the project pixi environment plus system LLVM). A missing tool is
+reported as an environment failure; a failing build is a proof
+failure. Neither ever passes.
 
 The closing tests cross-check the two production ELF readers
-(``mojobpf.inspect`` and ``mojobpf.verify``) against the
-independent local parse below: one genuine capture must yield one
-agreed section set and license payload on all three, and every
-corrupt capture must be rejected by both production readers, so
-there is no second oracle with its own edge-case opinions. Those
-two tests import the production package as their subject; every
-other test here stays standard-library-only.
+(``mojobpf.inspect`` and ``mojobpf.verify``) against the independent
+local parse below: one genuine capture must yield one agreed section
+set and license payload on all three, and every corrupt capture must
+be rejected by both production readers, so there is no second oracle
+with its own edge-case opinions. Those two tests import the production
+package as their subject; every other test here stays
+standard-library-only.
 
-Runnable directly (``python3 tests/elf/test_minimal_object.py``) or under
-any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_minimal_object.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import os
 import re
 import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 EXAMPLE_SOURCE = os.path.join(
     REPO_ROOT, "examples", "xdp_pass", "xdp_pass.mojo"
-)
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
 )
 
 EM_BPF = 247
@@ -63,81 +60,11 @@ class EnvironmentFailure(Exception):
     """The toolchain needed by this test is missing or broken."""
 
 
-def run_step(argv, timeout=600):
-    proc = subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-    return proc
-
-
 def build_object():
-    """Run the genuine three-step build; return (raw_ir, object_bytes)."""
-    src = os.path.join(REPO_ROOT, "src")
-    if src not in sys.path:
-        sys.path.insert(0, src)
-    from mojobpf.build import FRONTEND_TARGET_FLAGS
-
-    for tool in ("mojo", "llc"):
-        if shutil.which(tool) is None:
-            raise EnvironmentFailure("%s not found on PATH" % tool)
-    for path in (EXAMPLE_SOURCE, ADAPTER):
-        if not os.path.isfile(path):
-            raise EnvironmentFailure("missing repo file: %s" % path)
-    workdir = tempfile.mkdtemp(prefix="mojo-xdp-elf-")
-    raw_path = os.path.join(workdir, "xdp_pass.ll")
-    adapted_path = os.path.join(workdir, "xdp_pass.bpf.ll")
-    object_path = os.path.join(workdir, "xdp_pass.bpf.o")
-    proc = run_step(
-        ["mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS, "-o", raw_path, EXAMPLE_SOURCE]
+    """Build the example; return (raw_ir, object_bytes)."""
+    raw_ir, _, image, _ = driver.build_parts(
+        EXAMPLE_SOURCE, driver.beside(EXAMPLE_SOURCE)
     )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend reported diagnostics:\n%s" % proc.stderr
-        )
-    proc = run_step(
-        [
-            sys.executable,
-            ADAPTER,
-            "--input",
-            raw_path,
-            "--output",
-            adapted_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed (exit %d):\n%s\n%s"
-            % (proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
     return raw_ir, image
 
 

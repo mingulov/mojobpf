@@ -2,17 +2,16 @@
 """Fixed-record ring-buffer output proof in a disposable guest.
 
 Builds ``examples/tracepoint_events/emitter.mojo`` (plus the small-ring
-emitter and the TGID and version mutants) through the genuine pipeline
-on the host, builds the independent C control producer with the pinned
+emitter and the TGID and version mutants) with ``mojobpf build`` on the
+host, builds the independent C control producer with the pinned
 ``clang --target=bpf -O2 -g``, compiles the raw-syscall workload, the
-tracepoint attach holder, and the ring-buffer drain tool with the host
-C compiler, stages everything into one disposable virtme-ng guest, and
+tracepoint attach holder, and the ring-buffer drain tool with the host C
+compiler, stages everything into one disposable virtme-ng guest, and
 proves exact fixed-record event delivery on the
-``syscalls:sys_enter_getpid`` event. Guest files never leave the
-virtme overlay, so every drain is published over the transcript
-as one hex line per frame plus a sha256 line, and the host
-rebuilds the exact drained bytes (digest-verified) before the
-independent decoder observes them:
+``syscalls:sys_enter_getpid`` event. Guest files never leave the virtme
+overlay, so every drain is published over the transcript as one hex line
+per frame plus a sha256 line, and the host rebuilds the exact drained
+bytes (digest-verified) before the independent decoder observes them:
 
 * control: the filterless C producer emits its fixed pattern on every
   getpid while the drain follows concurrently; every drained record
@@ -115,20 +114,16 @@ HOLDER_SOURCE = os.path.join(
 DRAIN_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "ringbuf_drain.c"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import lane_lock  # noqa: E402
 import tool_admission  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 from mojobpf.events import (  # noqa: E402
     EventCheckError,
@@ -141,35 +136,16 @@ from mojobpf.events import (  # noqa: E402
 
 # The guest must test exactly the qualified bytes.
 EMITTER_OBJECT_HASH = (
-    "dbddc75dabe4198107eca403a37bfa04934932c6cfe011ca5f46ca6df67b8770"
-)
-SMALL_OBJECT_HASH = (
-    "09be1aaef6eff3d30d8957c9edf11e8487b441c469243bf019b9a3125575920b"
-)
-# Parsed-route qualified bytes (route-equivalence runs pin
-# these instead; each pin equals its driver-path object).
-EMITTER_OBJECT_HASH_PARSED = (
     "61ff0825a6e284e7bb88d35e1cef80adb5be580bf8bc15a8db6fb65ce94c7cbf"
 )
-SMALL_OBJECT_HASH_PARSED = (
+SMALL_OBJECT_HASH = (
     "8f61138c79080273908ee0edfcb1d259183b9b66fe1097cd7f70f20d935055d7"
 )
-# Guest object route. The matrix default keeps Lane-A (the
-# committed kernel-behavior pins); MOJOBPF_GUEST_ROUTE=parsed
-# builds the emitter and the small emitter through the parsed
-# lowering for route-equivalence runs while the mutants stay
-# Lane-A as behavior controls. Anything else fails loudly: a
-# new route must earn its own builder.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
-# Lowering model contract, pinned with
-# adapter_service.py LOWER_MODEL_ID; a skew fails
-# loudly at spec parse, never as a silent mismatch.
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 TGID_MUTANT_HASH = (
-    "e5ecb288b6a3404d0bb26c429540a7b726a0affc3681eeba6a90e47b2830e6ec"
+    "f3f9a6b2e3a023fecf77a72ae811942d0328ede60c7e46656de6f9c98796f4aa"
 )
 V2_MUTANT_HASH = (
-    "0f7d4112cb4b6e47fa076ef069de71f824b73a00d5a5b6de0bd1897686354449"
+    "907007bfc43b6e7a2487c6addd850dcac1cbad819e9e2cd7a7268744c7531141"
 )
 # The control object embeds its build paths in DWARF, so the suite
 # builds it with a fixed working directory and source spelling to
@@ -257,131 +233,18 @@ def clang_version():
     return first[0].strip()
 
 
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
-        )
-    return found
-
-
-def _parsed_spec(workdir, tag, entries):
-    """Write the single-map lowering spec the C++ tool consumes."""
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": "linux-bpfel-v3",
-        "entry": "trace_entry",
-        "program_type": "tracepoint",
-        "section": "tracepoint/syscalls/sys_enter_getpid",
-        "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "map": {
-            "symbol": "mojobpf_map0",
-            "type": 2,
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": entries,
-            "flags": 0,
-        },
-    }
-    path = os.path.join(workdir, "%s.spec.json" % tag)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
-    return path
-
-
-@guest_proc.consumes_source
-def build_object(source, workdir, tag, lanea_hash, parsed_hash=None,
-                 route=None, entries=4):
+def build_object(source, workdir, tag, want_hash, manifest="mojobpf.toml"):
     """Build one Mojo source; assert the qualified object bytes."""
-    raw_path = os.path.join(workdir, "%s.ll" % tag)
-    adapted_path = os.path.join(workdir, "%s.bpf.ll" % tag)
-    object_path = os.path.join(workdir, "%s.bpf.o" % tag)
-    route = GUEST_ROUTE if route is None else route
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
+    path = driver.build(
+        source, workdir, tag, driver.beside(source, manifest)
     )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "frontend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    if route == "lane-a":
-        want_hash = lanea_hash
-        proc = run_step(
-            [
-                sys.executable, ADAPTER,
-                "--input", raw_path, "--output", adapted_path,
-            ]
-        )
-    elif route == "parsed":
-        if parsed_hash is None:
-            raise ProofFailure(
-                "no parsed pin for %s: only qualified shapes "
-                "route parsed" % (source,)
-            )
-        want_hash = parsed_hash
-        spec_path = _parsed_spec(workdir, tag, entries)
-        report_path = os.path.join(workdir, "%s.report.json" % tag)
-        proc = run_step(
-            [
-                _resolve_lower(),
-                "--mode",
-                "lower",
-                "--permissive-proof",
-                "--input",
-                raw_path,
-                "--spec",
-                spec_path,
-                "--report",
-                report_path,
-                "--output",
-                adapted_path,
-                "--emit",
-                "llvm",
-            ]
-        )
-    else:
-        raise EnvironmentFailure(
-            "unknown guest route %r (want lane-a or parsed)"
-            % (route,)
-        )
-    if proc.returncode != 0:
-        raise ProofFailure(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-500:], proc.stderr[-500:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "backend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    observed = sha256_file(object_path)
+    observed = sha256_file(path)
     if observed != want_hash:
         raise ProofFailure(
             "staged %s bytes %s do not match the qualified %s"
             % (tag, observed, want_hash)
         )
-    return object_path
+    return path
 
 
 def build_control(workdir, want_hash):
@@ -870,34 +733,18 @@ def _execute_once():
     # toolchain still fails as itself.
     guest_proc.require_target_lease("events")
     workdir = guest_proc.owned_stage(prefix="mojo-events-")
-    if GUEST_ROUTE == "parsed":
-        emitter_hash, small_hash = (
-            EMITTER_OBJECT_HASH_PARSED, SMALL_OBJECT_HASH_PARSED,
-        )
-    elif GUEST_ROUTE == "lane-a":
-        emitter_hash, small_hash = (
-            EMITTER_OBJECT_HASH, SMALL_OBJECT_HASH,
-        )
-    else:
-        raise EnvironmentFailure(
-            "unknown guest route %r (want lane-a or parsed)"
-            % (GUEST_ROUTE,)
-        )
     base_obj = build_object(
         EMITTER_SOURCE, workdir, "emitter", EMITTER_OBJECT_HASH,
-        EMITTER_OBJECT_HASH_PARSED,
     )
     small_obj = build_object(
         SMALL_SOURCE, workdir, "small", SMALL_OBJECT_HASH,
-        SMALL_OBJECT_HASH_PARSED,
+        manifest="mojobpf-small.toml",
     )
     tgid_obj = build_object(
         TGID_MUTANT_SOURCE, workdir, "tgid", TGID_MUTANT_HASH,
-        route="lane-a",
     )
     v2_obj = build_object(
         V2_MUTANT_SOURCE, workdir, "v2", V2_MUTANT_HASH,
-        route="lane-a",
     )
     control_obj = build_control(workdir, CONTROL_OBJECT_HASH)
     workload = build_harness(
@@ -925,8 +772,8 @@ def _execute_once():
     staged_script = os.path.join(stage, "guest_events.sh")
     script = (
         GUEST_SCRIPT.replace("__STAGE__", stage)
-        .replace("__EMITTER_HASH__", emitter_hash)
-        .replace("__SMALL_HASH__", small_hash)
+        .replace("__EMITTER_HASH__", EMITTER_OBJECT_HASH)
+        .replace("__SMALL_HASH__", SMALL_OBJECT_HASH)
         .replace("__TGID_HASH__", TGID_MUTANT_HASH)
         .replace("__V2_HASH__", V2_MUTANT_HASH)
         .replace("__CONTROL_HASH__", CONTROL_OBJECT_HASH)
@@ -1492,24 +1339,15 @@ def print_board(output):
         "guest: %s kernel %s ncpu %d"
         % (release, guest_kernel(output), guest_ncpu(output))
     )
-    if GUEST_ROUTE == "parsed":
-        emitter_hash, small_hash = (
-            EMITTER_OBJECT_HASH_PARSED, SMALL_OBJECT_HASH_PARSED,
-        )
-    else:
-        emitter_hash, small_hash = (
-            EMITTER_OBJECT_HASH, SMALL_OBJECT_HASH,
-        )
     print(
         "staged objects: emitter=%s small=%s tgid=%s v2=%s "
-        "control=%s route=%s"
+        "control=%s"
         % (
-            emitter_hash[:16],
-            small_hash[:16],
+            EMITTER_OBJECT_HASH[:16],
+            SMALL_OBJECT_HASH[:16],
             TGID_MUTANT_HASH[:16],
             V2_MUTANT_HASH[:16],
             CONTROL_OBJECT_HASH[:16],
-            GUEST_ROUTE,
         )
     )
     print(

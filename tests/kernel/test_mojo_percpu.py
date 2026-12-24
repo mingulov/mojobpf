@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """In-kernel proof for the Mojo-authored per-CPU programs.
 
-Builds the per-CPU read-modify-write shapes (1 to 4 pairs), the
-per-CPU delete probes (1 to 4 deletions), and the per-CPU combined
-workload through the genuine pipeline (``mojo build --emit llvm``
-with the packaged SDK on the import path ->
-``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``),
-then boots one disposable Linux guest and proves Mojo-driven
-per-CPU events with exact totals:
+Builds the per-CPU read-modify-write shapes (1 to 4 pairs), the per-CPU
+delete probes (1 to 4 deletions), and the per-CPU combined workload with
+``mojobpf build``, then boots one disposable Linux guest and proves
+Mojo-driven per-CPU events with exact totals:
 
 * read-modify-write lifecycle per entry: every entry starts at 41
   on every CPU, one test-run moves exactly one CPU to 42, and the
@@ -37,15 +34,9 @@ Requires a working Mojo compiler, LLVM ``llc``, ``bpftool``, and
 Missing tools fail loudly as environment failures, never as
 passes.
 
-Runnable directly (``python3 tests/kernel/test_mojo_percpu.py``)
-or under any ``test_``-style runner. The guest boot plus the case
-runs take several minutes under software emulation; all cases
-share a single boot. MOJOBPF_GUEST_ROUTE=parsed (with
-``mojobpf-lower`` via MOJOBPF_LOWER or PATH) builds the
-single-map objects through the parsed lowering for
-route-equivalence runs; the default lane-a keeps the committed
-pins. The combined object follows the guest route (mode
-combined flips per kind; percpu combined has full equivalence).
+Runnable directly (``python3 tests/kernel/test_mojo_percpu.py``) or
+under any ``test_``-style runner. The guest boot plus the case runs take
+several minutes under software emulation; all cases share a single boot.
 """
 
 import hashlib
@@ -64,15 +55,11 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 XDP_PASS = 2
 XDP_DROP = 1
@@ -80,17 +67,6 @@ XDP_DROP = 1
 # MOJOBPF_VNG_RELEASE; standalone runs keep the default release.
 VNG_RELEASE = os.environ.get("MOJOBPF_VNG_RELEASE", "v6.12")
 VNG_TIMEOUT = 1500
-# Guest object route. The matrix default keeps Lane-A (the
-# committed kernel-behavior pins); MOJOBPF_GUEST_ROUTE=parsed
-# builds through the parsed lowering with the permissive proof
-# (the same flags the build service uses) for
-# route-equivalence runs. Anything else fails loudly: a new
-# route must earn its own builder.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
-# Lowering model contract, pinned with
-# adapter_service.py LOWER_MODEL_ID; a skew fails
-# loudly at spec parse, never as a silent mismatch.
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 
 MAP_NAME = "mojobpf_map0"
 INIT_VALUE = 41
@@ -347,133 +323,11 @@ main(sys.argv)
 HELPER_NAME = "pcpu_probe.py"
 
 
-def run_step(argv, timeout=600):
-    return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
+def build_object(source, workdir, name, entries=1):
+    return driver.build(
+        source, workdir, name,
+        driver.manifest(source, ("percpu_array", entries)),
     )
-
-
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
-        )
-    return found
-
-
-def _parsed_spec(workdir, name, entries):
-    """Write the single-map lowering spec the C++ tool consumes."""
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": "linux-bpfel-v3",
-        "entry": "xdp_entry",
-        "program_type": "xdp",
-        "section": "xdp",
-        "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "map": {
-            "symbol": "mojobpf_map0",
-            "type": 6,
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": entries,
-            "flags": 0,
-        },
-    }
-    path = os.path.join(workdir, name + ".spec.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
-    return path
-
-
-@guest_proc.consumes_source
-def build_object(source, workdir, name, entries=1, route=None):
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    route = GUEST_ROUTE if route is None else route
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS, "-I", SDK_INCLUDE,
-            "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    if route == "lane-a":
-        proc = run_step(
-            [sys.executable, ADAPTER, "--input", raw_path,
-             "--output", adapted_path]
-        )
-    elif route == "parsed":
-        spec_path = _parsed_spec(workdir, name, entries)
-        report_path = os.path.join(workdir, name + ".report.json")
-        proc = run_step(
-            [
-                _resolve_lower(),
-                "--mode",
-                "lower",
-                "--permissive-proof",
-                "--input",
-                raw_path,
-                "--spec",
-                spec_path,
-                "--report",
-                report_path,
-                "--output",
-                adapted_path,
-                "--emit",
-                "llvm",
-            ]
-        )
-    else:
-        raise EnvironmentFailure(
-            "unknown MOJOBPF_GUEST_ROUTE %r (want lane-a or parsed)"
-            % (route,)
-        )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    return object_path
 
 
 GUEST_SCRIPT = """#!/bin/bash
@@ -743,13 +597,11 @@ def guest_run():
     sources = (
         list(RMW_SOURCES.values())
         + list(DELETE_SOURCES.values())
-        + [COMBINED_SOURCE, ADAPTER]
+        + [COMBINED_SOURCE]
     )
     for path in sources:
         if not os.path.isfile(path):
             raise EnvironmentFailure("missing repo file: %s" % path)
-    if not os.path.isdir(SDK_INCLUDE):
-        raise EnvironmentFailure("missing SDK directory: %s" % SDK_INCLUDE)
     # Lease before staging: an unleased run refuses here,
     # before any build work, never as an admission failure.
     guest_proc.require_target_lease("guest_run")
@@ -763,8 +615,6 @@ def guest_run():
         staged["pcpu_del%d.bpf.o" % entries] = build_object(
             source, stage, "del%d" % entries, entries=entries,
         )
-    # The combined object follows the guest route: two dense
-    # keys, so the parsed spec needs entries=2.
     staged["pcpu_comb.bpf.o"] = build_object(
         COMBINED_SOURCE, stage, "comb", entries=2,
     )

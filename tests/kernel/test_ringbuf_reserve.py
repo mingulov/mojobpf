@@ -2,18 +2,16 @@
 """Explicit ring-reservation ownership proof in a disposable guest.
 
 Builds ``tests/compile/reserve_submit.mojo`` (plus the small-ring
-submitter and the discard emitter) through the genuine pipeline
-on the host, builds the independent C reservation fixtures with
-the pinned ``clang --target=bpf -O2 -g``, compiles the
-raw-syscall workload, the tracepoint attach holder, and the
-ring-buffer drain tool with the host C compiler, stages
-everything into one disposable virtme-ng guest, and proves
-exactly-once reservation ownership on the
-``syscalls:sys_enter_getpid`` event. Guest files never leave the
-virtme overlay, so every drain is published over the transcript
-as one hex line per frame plus a sha256 line, and the host
-rebuilds the exact drained bytes (digest-verified) before the
-independent decoder observes them:
+submitter and the discard emitter) with ``mojobpf build`` on the host,
+builds the independent C reservation fixtures with the pinned
+``clang --target=bpf -O2 -g``, compiles the raw-syscall workload, the
+tracepoint attach holder, and the ring-buffer drain tool with the host C
+compiler, stages everything into one disposable virtme-ng guest, and
+proves exactly-once reservation ownership on the
+``syscalls:sys_enter_getpid`` event. Guest files never leave the virtme
+overlay, so every drain is published over the transcript as one hex line
+per frame plus a sha256 line, and the host rebuilds the exact drained
+bytes (digest-verified) before the independent decoder observes them:
 
 * submit: with the filter set to the monitored TID, exactly
   N=3000 monitored getpids yield attempted=successful=3000,
@@ -86,6 +84,7 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 SUBMIT_SOURCE = os.path.join(
@@ -121,14 +120,9 @@ HOLDER_SOURCE = os.path.join(
 DRAIN_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "ringbuf_drain.c"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 from mojobpf.events import (  # noqa: E402
     EventCheckError,
@@ -140,34 +134,14 @@ from mojobpf.events import (  # noqa: E402
 
 # The guest must test exactly the qualified bytes.
 SUBMIT_OBJECT_HASH = (
-    "d82c1a48ae3388b9ced69062977e1e772dc8523699775e902559bfba89314780"
-)
-SMALL_OBJECT_HASH = (
-    "5c024e7d8dbd178e778b21911a849eab1625f79be0ade2dae28c715eac08d700"
-)
-DISCARD_OBJECT_HASH = (
-    "ae9750d2089524e2d37651d70d13c9c454375854780296c6f40be1c711f185cd"
-)
-SUBMIT_OBJECT_HASH_PARSED = (
     "11dfce965cb35ff88530ee19e36fcb5b574908b00c65cc3c1952b4a6007df50b"
 )
-SMALL_OBJECT_HASH_PARSED = (
+SMALL_OBJECT_HASH = (
     "26b26a385e9f65dacd305412f5bb0a8c785830ccf854b5b9c19d72dca46cb9fb"
 )
-DISCARD_OBJECT_HASH_PARSED = (
+DISCARD_OBJECT_HASH = (
     "cd2777f7d4cdc17bf23b9e86fb0a754928ebf7b041b94d304cd1f3593e3982fd"
 )
-# Guest object route. The matrix default keeps Lane-A (the
-# committed kernel-behavior pins); MOJOBPF_GUEST_ROUTE=parsed
-# builds the three Mojo emitters through the parsed lowering
-# for route-equivalence runs while the C fixtures (route
-# independent kernel negatives) stay fixed. Anything else
-# fails loudly: a new route must earn its own builder.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
-# Lowering model contract, pinned with
-# adapter_service.py LOWER_MODEL_ID; a skew fails
-# loudly at spec parse, never as a silent mismatch.
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 # The C fixtures embed their build paths in DWARF, so the suite
 # builds them with a fixed working directory and source spelling
 # to keep these bytes reproducible.
@@ -263,131 +237,22 @@ def clang_version():
     return first[0].strip()
 
 
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
-        )
-    return found
-
-
-def _parsed_spec(workdir, tag):
-    """Write the single-map lowering spec the C++ tool consumes."""
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": "linux-bpfel-v3-reserve",
-        "entry": "trace_entry",
-        "program_type": "tracepoint",
-        "section": "tracepoint/syscalls/sys_enter_getpid",
-        "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "map": {
-            "symbol": "mojobpf_map0",
-            "type": 2,
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": 4,
-            "flags": 0,
-        },
-    }
-    path = os.path.join(workdir, "%s.spec.json" % tag)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
-    return path
-
-
-@guest_proc.consumes_source
-def build_object(source, workdir, tag, lanea_hash, parsed_hash=None,
-                 route=None):
+def build_object(source, workdir, tag, want_hash, ring_size=131072):
     """Build one Mojo source; assert the qualified object bytes."""
-    raw_path = os.path.join(workdir, "%s.ll" % tag)
-    adapted_path = os.path.join(workdir, "%s.bpf.ll" % tag)
-    object_path = os.path.join(workdir, "%s.bpf.o" % tag)
-    route = GUEST_ROUTE if route is None else route
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
+    path = driver.build(
+        source, workdir, tag,
+        driver.manifest(
+            source, ("array", 4), ("ringbuf", ring_size),
+            kind="tracepoint", profile="linux-bpfel-v3-reserve",
+        ),
     )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "frontend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    if route == "lane-a":
-        want_hash = lanea_hash
-        proc = run_step(
-            [
-                sys.executable, ADAPTER,
-                "--input", raw_path, "--output", adapted_path,
-            ]
-        )
-    elif route == "parsed":
-        if parsed_hash is None:
-            raise ProofFailure(
-                "no parsed pin for %s: only qualified shapes "
-                "route parsed" % (source,)
-            )
-        want_hash = parsed_hash
-        spec_path = _parsed_spec(workdir, tag)
-        report_path = os.path.join(workdir, "%s.report.json" % tag)
-        proc = run_step(
-            [
-                _resolve_lower(),
-                "--mode",
-                "lower",
-                "--permissive-proof",
-                "--input",
-                raw_path,
-                "--spec",
-                spec_path,
-                "--report",
-                report_path,
-                "--output",
-                adapted_path,
-                "--emit",
-                "llvm",
-            ]
-        )
-    else:
-        raise EnvironmentFailure(
-            "unknown guest route %r (want lane-a or parsed)"
-            % (route,)
-        )
-    if proc.returncode != 0:
-        raise ProofFailure(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-500:], proc.stderr[-500:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "backend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    observed = sha256_file(object_path)
+    observed = sha256_file(path)
     if observed != want_hash:
         raise ProofFailure(
             "staged %s bytes %s do not match the qualified %s"
             % (tag, observed, want_hash)
         )
-    return object_path
+    return path
 
 
 def build_c(source_rel, workdir, tag, want_hash):
@@ -798,15 +663,13 @@ def _execute_once():
     workdir = guest_proc.owned_stage(prefix="mojo-reserve-")
     submit_obj = build_object(
         SUBMIT_SOURCE, workdir, "submit", SUBMIT_OBJECT_HASH,
-        SUBMIT_OBJECT_HASH_PARSED,
     )
     small_obj = build_object(
         SMALL_SOURCE, workdir, "small", SMALL_OBJECT_HASH,
-        SMALL_OBJECT_HASH_PARSED,
+        ring_size=4096,
     )
     discard_obj = build_object(
         DISCARD_SOURCE, workdir, "discard", DISCARD_OBJECT_HASH,
-        DISCARD_OBJECT_HASH_PARSED,
     )
     ok_obj = build_c(
         OK_SOURCE_REL, workdir, "ok", OK_OBJECT_HASH
@@ -850,17 +713,11 @@ def _execute_once():
     )
     stage = guest_proc.owned_stage(prefix="mojo-reserve-", dir="/tmp")
     staged_script = os.path.join(stage, "guest_reserve.sh")
-    submit_hash = SUBMIT_OBJECT_HASH_PARSED \
-        if GUEST_ROUTE == "parsed" else SUBMIT_OBJECT_HASH
-    small_hash = SMALL_OBJECT_HASH_PARSED \
-        if GUEST_ROUTE == "parsed" else SMALL_OBJECT_HASH
-    discard_hash = DISCARD_OBJECT_HASH_PARSED \
-        if GUEST_ROUTE == "parsed" else DISCARD_OBJECT_HASH
     script = (
         GUEST_SCRIPT.replace("__STAGE__", stage)
-        .replace("__SUBMIT_HASH__", submit_hash)
-        .replace("__SMALL_HASH__", small_hash)
-        .replace("__DISCARD_HASH__", discard_hash)
+        .replace("__SUBMIT_HASH__", SUBMIT_OBJECT_HASH)
+        .replace("__SMALL_HASH__", SMALL_OBJECT_HASH)
+        .replace("__DISCARD_HASH__", DISCARD_OBJECT_HASH)
         .replace("__OK_HASH__", OK_OBJECT_HASH)
         .replace("__DOUBLE_SUBMIT_HASH__", DOUBLE_SUBMIT_OBJECT_HASH)
         .replace("__SUBMIT_DISCARD_HASH__", SUBMIT_DISCARD_OBJECT_HASH)

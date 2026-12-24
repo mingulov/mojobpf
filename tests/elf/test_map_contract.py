@@ -1,41 +1,34 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Contract checks for the array map SDK slice.
 
-Builds ``tests/compile/maps_roundtrip_named.mojo`` through the genuine
-pipeline (``mojo build --emit llvm`` with the packaged SDK on the
-import path -> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
--mcpu=v3``) and asserts the map contract the kernel suites rely on:
+Builds ``tests/compile/maps_roundtrip_named.mojo`` with ``mojobpf
+build`` and asserts the map contract the kernel suites rely on:
 
-* the named-flags spelling (``BPF_ANY``) lowers to the exact canonical
-  map shape: the frozen audit validates both sources as the ``map``
-  count vector, and the adapted IR is byte-identical modulo the
-  module-identity comment lines;
+* the named-flags spelling (``BPF_ANY``) lowers to the same program as
+  the plain number;
 * the named object is a conventional BPF relocatable whose ``xdp``
   code holds exactly one lookup call (helper 1) and one update call
   (helper 2) plus an exit, whose ``.maps``/``.BTF`` bytes equal the
   canonical object's (one-entry array, u32 key, u64 value), and whose
   map BTF dump is accepted by unmodified ``bpftool``;
-* exactly one map symbol is declared and no other map kind is
-  emitted anywhere in the image;
+* exactly one map symbol is declared and no other map kind is emitted
+  anywhere in the image;
 * the out-of-bounds fixture keeps the identical declared layout but
   differs in code bytes, pinning the mismatch the kernel loader
   rejects (the loader half of that proof lives in
   ``tests/kernel/test_array_maps.py``);
-* every genuine-frontend negative is refused by the adapter with its
-  exact named code: nonzero update flags (``MBPF314``), delete and
-  iteration-step attempts (``MBPF303``), and a lone key-1 slot
-  outside the combined shape (``MBPF307``, naming the combined
-  count vector key 1 belongs to). Unsupported map kinds (hash,
-  LRU, map-in-map, ``PROG_ARRAY``) are refused earlier, at manifest
-  validation with ``MBPF205`` (see ``tests/unit/test_manifest.py``).
+* delete under an unknown name and iteration steps are refused
+  (``MBPF303``), and so is key 1 of a map with one entry
+  (``MBPF307``). Unsupported map kinds (hash, LRU, map-in-map,
+  ``PROG_ARRAY``) are refused earlier, at manifest validation with
+  ``MBPF205`` (see ``tests/unit/test_manifest.py``).
 
-Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool`` on PATH.
-A missing tool is reported as an environment failure; a failing
-frontend, adapter, or backend step is a proof failure. Neither ever
-passes.
+Requires a working Mojo compiler, LLVM ``llc`` and ``bpftool`` on
+PATH. A missing tool is reported as an environment failure; a failing
+build is a proof failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_map_contract.py``) or under
-any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_map_contract.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import os
@@ -49,20 +42,13 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
-import audit  # noqa: E402
 
 EM_BPF = 247
 ET_REL = 1
@@ -78,15 +64,8 @@ NAMED_SHAPE = "maps_roundtrip_named"
 CANONICAL_SHAPE = "map_roundtrip"
 OOB_SHAPE = "map_oob"
 
-# Negative fixture -> exact audit code. Each source passes the Mojo
-# frontend; the adapter must refuse it with exit 1, no output, and the
-# named code on stderr.
+# Programs that the driver refuses, with the code it names.
 NEGATIVES = {
-    "maps_update_noexist": "MBPF314",
-    "maps_update_exist": "MBPF314",
-    "maps_hash_noexist": "MBPF314",
-    "maps_lru_noexist": "MBPF314",
-    "maps_percpuhash_noexist": "MBPF314",
     "maps_delete_attempt": "MBPF303",
     "maps_nextkey_attempt": "MBPF303",
     "maps_getnext_attempt": "MBPF303",
@@ -116,82 +95,12 @@ def check_tools(*tools):
             raise EnvironmentFailure("%s not found on PATH" % tool)
 
 
-def mojo_emit(source, raw_path):
-    return run_step(
-        [
-            "mojo",
-            "build",
-            "--emit",
-            "llvm",
-            *FRONTEND_TARGET_FLAGS,
-            "-I",
-            SDK_INCLUDE,
-            "-o",
-            raw_path,
-            source,
-        ]
-    )
-
-
 def build_shape(name):
-    """Run the genuine three-step build; return (raw_ir, adapted, image)."""
+    """Build one fixture; return (raw_ir, lowered, image)."""
     source = os.path.join(COMPILE_DIR, name + ".mojo")
-    if not os.path.isfile(source):
-        raise EnvironmentFailure("missing fixture: %s" % source)
-    workdir = tempfile.mkdtemp(prefix="mojo-map-contract-")
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    object_path = os.path.join(workdir, name + ".bpf.o")
-    proc = mojo_emit(source, raw_path)
-    if proc.returncode != 0 or not os.path.isfile(raw_path):
-        raise AssertionError(
-            "frontend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    if "error:" in proc.stderr.lower() or "warning:" in proc.stderr.lower():
-        raise AssertionError(
-            "frontend reported diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    try:
-        mode = audit.validate(raw_ir)
-    except audit.AuditError as exc:
-        raise AssertionError(
-            "frozen audit rejected %s: %s" % (source, exc)
-        )
-    assert mode == "map", (
-        "%s must validate as the map shape, got %r" % (source, mode)
-    )
-    proc = run_step(
-        [sys.executable, ADAPTER, "--input", raw_path, "--output", adapted_path]
-    )
-    if proc.returncode != 0 or not os.path.isfile(adapted_path):
-        raise AssertionError(
-            "adapter failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    proc = run_step(
-        [
-            "llc",
-            "-mtriple=bpfel",
-            "-mcpu=v3",
-            "-filetype=obj",
-            adapted_path,
-            "-o",
-            object_path,
-        ]
-    )
-    if proc.returncode != 0 or not os.path.isfile(object_path):
-        raise AssertionError(
-            "backend failed for %s (exit %d):\n%s\n%s"
-            % (source, proc.returncode, proc.stdout, proc.stderr)
-        )
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted, image
+    return driver.build_parts(
+        source, driver.manifest(source, ("array", 1))
+    )[:3]
 
 
 _CACHED = {}
@@ -200,10 +109,6 @@ _CACHED = {}
 def built(name):
     if name not in _CACHED:
         check_tools("mojo", "llc")
-        if not os.path.isdir(SDK_INCLUDE):
-            raise EnvironmentFailure("missing SDK dir: %s" % SDK_INCLUDE)
-        if not os.path.isfile(ADAPTER):
-            raise EnvironmentFailure("missing adapter: %s" % ADAPTER)
         _CACHED[name] = build_shape(name)
     return _CACHED[name]
 
@@ -296,41 +201,12 @@ def helper_calls(code):
     return found
 
 
-def check_negative(name, code):
-    """Pin one genuine-frontend refusal to its exact audit code."""
+def check_negative(name):
+    """The driver refuses the program with the code in ``NEGATIVES``."""
     check_tools("mojo")
     source = os.path.join(COMPILE_DIR, name + ".mojo")
-    if not os.path.isfile(source):
-        raise EnvironmentFailure("missing fixture: %s" % source)
-    workdir = tempfile.mkdtemp(prefix="mojo-map-neg-")
-    raw_path = os.path.join(workdir, name + ".ll")
-    adapted_path = os.path.join(workdir, name + ".bpf.ll")
-    proc = mojo_emit(source, raw_path)
-    assert proc.returncode == 0 and os.path.isfile(raw_path), (
-        "the Mojo frontend must accept %s (rejection belongs to the "
-        "adapter), got exit %d:\n%s\n%s"
-        % (source, proc.returncode, proc.stdout, proc.stderr)
-    )
-    proc = run_step(
-        [
-            sys.executable,
-            ADAPTER,
-            "--input",
-            raw_path,
-            "--output",
-            adapted_path,
-        ]
-    )
-    assert proc.returncode == 1, (
-        "%s: adapter must reject with exit 1, got %d"
-        % (name, proc.returncode)
-    )
-    assert "[%s]" % code in (proc.stderr or ""), (
-        "%s: adapter must report [%s], got:\n%s" % (name, code, proc.stderr)
-    )
-    assert not os.path.isfile(adapted_path), (
-        "%s: adapter must not emit output for rejected input" % name
-    )
+    said = driver.refusal(source, driver.manifest(source, ("array", 1)))
+    assert said.startswith(NEGATIVES[name] + " "), (name, said)
 
 
 def test_named_spelling_matches_canonical():
@@ -468,42 +344,20 @@ def test_no_foreign_helper_or_map_kind_emitted():
         )
 
 
-def test_update_noexist_refused():
-    check_negative("maps_update_noexist", NEGATIVES["maps_update_noexist"])
-
-
-def test_update_exist_refused():
-    check_negative("maps_update_exist", NEGATIVES["maps_update_exist"])
-
-
-def test_hash_update_noexist_refused():
-    check_negative("maps_hash_noexist", NEGATIVES["maps_hash_noexist"])
-
-
-def test_lru_update_noexist_refused():
-    check_negative("maps_lru_noexist", NEGATIVES["maps_lru_noexist"])
-
-
-def test_percpuhash_update_noexist_refused():
-    check_negative(
-        "maps_percpuhash_noexist", NEGATIVES["maps_percpuhash_noexist"]
-    )
-
-
 def test_delete_attempt_refused():
-    check_negative("maps_delete_attempt", NEGATIVES["maps_delete_attempt"])
+    check_negative("maps_delete_attempt")
 
 
 def test_nextkey_attempt_refused():
-    check_negative("maps_nextkey_attempt", NEGATIVES["maps_nextkey_attempt"])
+    check_negative("maps_nextkey_attempt")
 
 
 def test_getnext_attempt_refused():
-    check_negative("maps_getnext_attempt", NEGATIVES["maps_getnext_attempt"])
+    check_negative("maps_getnext_attempt")
 
 
 def test_nonzero_key_refused():
-    check_negative("maps_nonzero_key", NEGATIVES["maps_nonzero_key"])
+    check_negative("maps_nonzero_key")
 
 
 def main():

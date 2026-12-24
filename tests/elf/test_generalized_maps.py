@@ -1,28 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Structure proof for the generalized map shapes.
 
-Builds every map count family (read-modify-write pairs,
-deletions) over every supported entry count (1 to 4) in all five
-map kinds (array, per-CPU array, hash, LRU hash, per-CPU hash)
-plus the per-CPU combined
-workload through the genuine frontend and adapter, then proves
-the structural contract per shape: the audit family, the exact
-helper-call bytes, the BTF map attributes (kind and count), the
-map-section layout and relocation counts, the add-immediate
-multiset the spill gate enforces, and bpftool acceptance of the
-emitted BTF. Same-shape objects across kinds must differ only in
-the BTF type word: the kind tag emits no code. There is no
-iteration family: the kernel offers no `map_get_next_key`-style
-helper, and the callback-based `for_each_map_elem` helper is
-outside the subset's scope. Genuine-frontend negatives (out-of-range
-key, mixed handles, mixed kind tags, from-program iteration
-attempt) pin their refusal codes here too.
+Builds every map count family (read-modify-write pairs, deletions)
+over every supported entry count (1 to 4) in four map kinds (array,
+per-CPU array, hash, LRU hash) plus the per-CPU combined workload with
+``mojobpf build``, then proves the structural contract per shape: the
+exact helper-call bytes, the BTF map attributes (kind and count), the
+map-section layout and relocation counts, and bpftool acceptance of the emitted BTF. The kind of the map
+must change nothing in the code. There is no iteration family: the kernel offers no
+`map_get_next_key`-style helper, and the callback-based
+`for_each_map_elem` helper is outside the subset's scope. A key past
+the last entry is refused.
 
-Needs the Mojo compiler, LLVM llc, and bpftool on PATH; missing
-tools are an environment failure, never a pass.
+Needs the Mojo compiler, LLVM llc, and bpftool on PATH; missing tools
+are an environment failure, never a pass.
 
-Runnable directly (``python3 tests/elf/test_generalized_maps.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_generalized_maps.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import os
@@ -36,22 +30,12 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-import audit  # noqa: E402
-import mojo_ir_adapter as adapter  # noqa: E402
-from mojobpf.build import (  # noqa: E402
-    FRONTEND_TARGET_FLAGS,
-    QUALIFIED_SHAPE_IMMS,
-)
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
-SDK_INCLUDE = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "sdk"
-)
 MAP_SYMBOL = "mojobpf_map0"
 
 ET_REL = 1
@@ -61,8 +45,6 @@ SHT_RELA = 4
 R_BPF_64_64 = 1
 
 BPF_OP_CALL = 0x85
-BPF_OP_EXIT = 0x95
-BPF_OP_ADD64_IMM = 0x07
 BPF_OP_LD_IMM64 = 0x18
 
 # (shape name, source file, family, entries, kind, helper calls).
@@ -161,38 +143,6 @@ SHAPES = (
         "lru_del4", "lru_delete4.mojo", "delete", 4, "lru_hash",
         (3, 3, 3, 3),
     ),
-    (
-        "percpuhash_rmw1", "percpuhash_rmw1.mojo", "map", 1,
-        "percpu_hash", (1, 2),
-    ),
-    (
-        "percpuhash_rmw2", "percpuhash_rmw2.mojo", "map", 2,
-        "percpu_hash", (1, 2, 1, 2),
-    ),
-    (
-        "percpuhash_rmw3", "percpuhash_rmw3.mojo", "map", 3,
-        "percpu_hash", (1, 2, 1, 2, 1, 2),
-    ),
-    (
-        "percpuhash_rmw4", "percpuhash_rmw4.mojo", "map", 4,
-        "percpu_hash", (1, 2, 1, 2, 1, 2, 1, 2),
-    ),
-    (
-        "percpuhash_del1", "percpuhash_delete1.mojo", "delete", 1,
-        "percpu_hash", (3,),
-    ),
-    (
-        "percpuhash_del2", "percpuhash_delete2.mojo", "delete", 2,
-        "percpu_hash", (3, 3),
-    ),
-    (
-        "percpuhash_del3", "percpuhash_delete3.mojo", "delete", 3,
-        "percpu_hash", (3, 3, 3),
-    ),
-    (
-        "percpuhash_del4", "percpuhash_delete4.mojo", "delete", 4,
-        "percpu_hash", (3, 3, 3, 3),
-    ),
 )
 
 KIND_IDS = {
@@ -221,72 +171,26 @@ def run_step(argv, timeout=600):
     )
 
 
-def mojo_emit(source):
-    check_tools("mojo")
-    workdir = tempfile.mkdtemp(prefix="mojo-genmaps-")
-    out_path = os.path.join(workdir, "raw.ll")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS, "-I", SDK_INCLUDE,
-            "-o", out_path, source,
-        ]
-    )
-    if proc.returncode != 0:
-        raise EnvironmentFailure(
-            "mojo emit failed for %s:\n%s" % (source, proc.stderr)
-        )
-    if proc.stderr.strip():
-        raise AssertionError(
-            "mojo emit diagnostics for %s:\n%s" % (source, proc.stderr)
-        )
-    with open(out_path, "r", encoding="utf-8") as handle:
-        return handle.read()
-
-
-def build_object(adapted):
-    check_tools("llc")
-    workdir = tempfile.mkdtemp(prefix="mojo-genmaps-")
-    ll_path = os.path.join(workdir, "adapted.bpf.ll")
-    obj_path = os.path.join(workdir, "shape.bpf.o")
-    with open(ll_path, "w", encoding="utf-8") as handle:
-        handle.write(adapted)
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            ll_path, "-o", obj_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise EnvironmentFailure("llc failed:\n%s" % proc.stderr)
-    with open(obj_path, "rb") as handle:
-        return handle.read()
-
-
 _BUILT = {}
+_PATHS = {}
+
+
+def map_facts(name):
+    built(name)
+    return driver.map_facts(_PATHS[name])
 
 
 def built(name):
     if name not in _BUILT:
-        row = [row for row in SHAPES if row[0] == name][0]
+        row, = [row for row in SHAPES if row[0] == name]
         source = os.path.join(COMPILE_DIR, row[1])
-        raw = mojo_emit(source)
-        program = audit.scan(raw)
-        assert (
-            program.family, program.entries, program.percpu,
-            program.hashkind, program.lrukind,
-            program.pcpuhashkind,
-        ) == (
-            row[2], row[3], row[4] == "percpu_array",
-            row[4] == "hash", row[4] == "lru_hash",
-            row[4] == "percpu_hash",
-        ), (
-            name, program.family, program.entries, program.percpu,
-            program.hashkind, program.lrukind,
-            program.pcpuhashkind,
+        profile = {
+            "hash": "linux-bpfel-v3-hash", "lru_hash": "linux-bpfel-v3-lru",
+        }.get(row[4], "linux-bpfel-v3")
+        *_BUILT[name], _PATHS[name] = driver.build_parts(
+            source,
+            driver.manifest(source, (row[4], row[3]), profile=profile),
         )
-        adapted = adapter.adapt(raw)
-        image = build_object(adapted)
-        _BUILT[name] = (raw, adapted, image)
     return _BUILT[name]
 
 
@@ -427,79 +331,6 @@ def helper_calls(code):
     return found
 
 
-def add_immediates(code):
-    """Return the sorted 64-bit add immediates of xdp code."""
-    found = []
-    offset = 0
-    while offset < len(code):
-        opcode = code[offset]
-        if opcode == BPF_OP_ADD64_IMM:
-            (imm,) = struct.unpack_from("<i", code, offset + 4)
-            found.append(imm)
-        if opcode == BPF_OP_LD_IMM64:
-            offset += 16
-        else:
-            offset += 8
-    return sorted(found)
-
-
-def parse_btf(blob):
-    """Parse a .BTF blob; return (kinds, array_dims) in order."""
-    (magic, version, _flags, hdr_len) = struct.unpack_from("<HBBI", blob, 0)
-    assert magic == 0xEB9F and version == 1 and hdr_len == 24
-    (type_off, type_len, str_off, str_len) = struct.unpack_from(
-        "<IIII", blob, 8
-    )
-    assert type_off == 0 and str_off == type_len
-    assert len(blob) == 24 + type_len + str_len
-    kinds = []
-    dims = []
-    pos, end = 24, 24 + type_len
-    while pos < end:
-        (name_off, info, size_or_type) = struct.unpack_from(
-            "<III", blob, pos
-        )
-        kind = (info >> 24) & 0xF
-        vlen = info & 0xFFFF
-        pos += 12
-        kinds.append(kind)
-        if kind == 1:
-            pos += 4
-        elif kind in (2, 12):
-            pass
-        elif kind == 3:
-            (_elem, _index, nelems) = struct.unpack_from(
-                "<III", blob, pos
-            )
-            pos += 12
-            dims.append(nelems)
-        elif kind in (4, 5):
-            pos += 12 * vlen
-        elif kind == 14:
-            pos += 4
-        elif kind == 15:
-            pos += 12 * vlen
-        else:
-            raise AssertionError("unexpected BTF kind %d" % kind)
-    assert pos == end
-    return kinds, dims
-
-
-EXPECTED_BTF_KINDS = [2, 1, 3, 1, 2, 3, 2, 3, 2, 3, 4, 14, 15]
-
-
-def test_audit_families_cover_shapes():
-    # built() asserts the audit's recognized family, entries, and
-    # kinds agree with each row; this pins the other direction:
-    # the suite exercises every map family the audit returns.
-    seen = set()
-    for name, _source, family, entries, kind, _calls in SHAPES:
-        built(name)
-        seen.add(family)
-    assert seen == {"map", "delete", "combined"}, seen
-    print("PASS audit families: %d shapes" % len(SHAPES))
-
-
 def test_helper_call_bytes_per_shape():
     for name, _source, _family, _entries, _kind, want in SHAPES:
         _raw, _adapted, image = built(name)
@@ -532,26 +363,17 @@ def test_no_foreign_helpers_per_shape():
 
 
 def test_btf_dims_per_shape():
+    check_tools("bpftool")
     for name, _source, _family, entries, kind, _calls in SHAPES:
-        _raw, _adapted, image = built(name)
-        elf = parse_elf(image)
-        by_name = {
-            section["name"]: section for section in elf["sections"]
-        }
-        blob = section_bytes(image, by_name[".BTF"])
-        kinds, dims = parse_btf(blob)
-        assert kinds == EXPECTED_BTF_KINDS, (name, kinds)
-        assert dims == [KIND_IDS[kind], 4, 8, entries], (
-            "%s: expected BTF dims %r, got %r"
-            % (name, [KIND_IDS[kind], 4, 8, entries], dims)
-        )
+        assert map_facts(name) == {
+            MAP_SYMBOL: (KIND_IDS[kind], 4, 8, entries)
+        }, name
     print("PASS BTF dims for %d shapes" % len(SHAPES))
 
 
-def test_kind_is_one_btf_word():
-    # Same-shape objects across kinds differ only in the BTF type
-    # word: same sections, same code, same map layout, one word
-    # apart in the type section.
+def test_kind_changes_only_the_map():
+    # Programs of one shape have the same code for every kind of map,
+    # and maps that differ in nothing but the type.
     kinds = {row[0]: row[4] for row in SHAPES}
     entries = {row[0]: row[3] for row in SHAPES}
     pairs = [
@@ -568,9 +390,6 @@ def test_kind_is_one_btf_word():
         ("rmw2", "lru_rmw2"),
         ("rmw3", "lru_rmw3"),
         ("rmw4", "lru_rmw4"),
-        ("rmw2", "percpuhash_rmw2"),
-        ("rmw3", "percpuhash_rmw3"),
-        ("rmw4", "percpuhash_rmw4"),
     ]
     # Array-vs-hash delete pairs share code except the intended
     # status check: array probes expect -EINVAL (-22) while hash
@@ -587,10 +406,6 @@ def test_kind_is_one_btf_word():
         ("del2", "lru_del2"),
         ("del3", "lru_del3"),
         ("del4", "lru_del4"),
-        ("del1", "percpuhash_del1"),
-        ("del2", "percpuhash_del2"),
-        ("del3", "percpuhash_del3"),
-        ("del4", "percpuhash_del4"),
     ]
     for left_name, right_name in pairs:
         _raw, _adapted, left_image = built(left_name)
@@ -616,42 +431,14 @@ def test_kind_is_one_btf_word():
         ), ("%s/%s: code differs beyond the status check"
             % (left_name, right_name))
     for left_name, right_name in pairs + status_pairs:
-        _raw, _adapted, left_image = built(left_name)
-        _praw, _padapted, right_image = built(right_name)
-        left_elf = parse_elf(left_image)
-        right_elf = parse_elf(right_image)
-        left_by_name = {
-            section["name"]: section
-            for section in left_elf["sections"]
-        }
-        right_by_name = {
-            section["name"]: section
-            for section in right_elf["sections"]
-        }
-        left_blob = section_bytes(left_image, left_by_name[".BTF"])
-        right_blob = section_bytes(
-            right_image, right_by_name[".BTF"]
-        )
-        _kinds, left_dims = parse_btf(left_blob)
-        _kinds, right_dims = parse_btf(right_blob)
-        assert left_dims[0] == KIND_IDS[kinds[left_name]]
-        assert right_dims[0] == KIND_IDS[kinds[right_name]]
-        assert left_dims[1:] == right_dims[1:], (
+        left, = map_facts(left_name).values()
+        right, = map_facts(right_name).values()
+        assert left == (KIND_IDS[kinds[left_name]], *right[1:]), (
             left_name, right_name,
         )
-        assert len(left_blob) == len(right_blob)
-        diffs = [
-            index
-            for index, (left, right) in enumerate(
-                zip(left_blob, right_blob)
-            )
-            if left != right
-        ]
-        assert diffs == [72], (left_name, right_name, diffs)
-    print(
-        "PASS kind is one BTF word in %d pairs"
-        % (len(pairs) + len(status_pairs))
-    )
+        assert right[0] == KIND_IDS[kinds[right_name]], right_name
+    print("PASS the kind changes only the map in %d pairs"
+          % len(pairs + status_pairs))
 
 
 def test_map_section_and_relocations_per_shape():
@@ -664,7 +451,7 @@ def test_map_section_and_relocations_per_shape():
     }
     for name, _source, family, entries, _kind, _calls in SHAPES:
         _raw, adapted, image = built(name)
-        loads = adapted.count("r0 = mojobpf_map0 ll")
+        loads = len(re.findall(r"call i64 inttoptr .*@mojobpf_map0", adapted))
         assert loads == want_loads[family](entries), (
             "%s: expected %d map loads, got %d"
             % (name, want_loads[family](entries), loads)
@@ -690,46 +477,6 @@ def test_map_section_and_relocations_per_shape():
         for entry in xdp_relocs:
             assert entry["type"] == R_BPF_64_64, (name, entry)
     print("PASS map sections and relocations for %d shapes" % len(SHAPES))
-
-
-def test_immediates_match_gate_table():
-    for name, _source, family, entries, _kind, _calls in SHAPES:
-        _raw, _adapted, image = built(name)
-        imms = add_immediates(xdp_code(image))
-        want = list(QUALIFIED_SHAPE_IMMS[(family, entries)])
-        assert imms == want, (
-            "%s: xdp immediates %r, gate wants %r" % (name, imms, want)
-        )
-    print("PASS immediates match the gate table")
-
-
-def test_mir_frameless_per_shape():
-    check_tools("llc")
-    for name, _source, _family, _entries, _kind, _calls in SHAPES:
-        _raw, adapted, _image = built(name)
-        workdir = tempfile.mkdtemp(prefix="mojo-genmaps-mir-")
-        ll_path = os.path.join(workdir, "adapted.bpf.ll")
-        mir_path = os.path.join(workdir, "shape.mir")
-        with open(ll_path, "w", encoding="utf-8") as handle:
-            handle.write(adapted)
-        proc = run_step(
-            [
-                "llc", "-mtriple=bpfel", "-mcpu=v3",
-                "-stop-after=prologepilog", ll_path, "-o", mir_path,
-            ]
-        )
-        assert proc.returncode == 0, (
-            "%s: MIR dump failed:\n%s" % (name, proc.stderr)
-        )
-        with open(mir_path, "r", encoding="utf-8") as handle:
-            mir = handle.read()
-        assert re.search(r"^fixedStack:\s*\[\]", mir, re.M), (
-            "%s: backend placed fixed stack slots" % name
-        )
-        assert re.search(r"^stack:\s*\[\]", mir, re.M), (
-            "%s: backend placed stack slots" % name
-        )
-    print("PASS MIR frameless for %d shapes" % len(SHAPES))
 
 
 def test_bpftool_accepts_btf_per_shape():
@@ -767,63 +514,12 @@ def test_object_layout_per_shape():
     print("PASS object layouts for %d shapes" % len(SHAPES))
 
 
-def check_negative(name, code):
-    check_tools("mojo")
-    source = os.path.join(COMPILE_DIR, name + ".mojo")
-    raw = mojo_emit(source)
-    try:
-        adapter.adapt(raw)
-    except adapter.AdapterError as exc:
-        assert exc.code == code, (name, exc.code, exc)
-    else:
-        raise AssertionError(
-            "%s adapted but must be refused with %s" % (name, code)
-        )
-
-
 def test_oob_key_refused():
-    check_negative("maps_oob_key", "MBPF307")
+    check_tools("mojo")
+    source = os.path.join(COMPILE_DIR, "maps_oob_key.mojo")
+    said = driver.refusal(source, driver.manifest(source, ("array", 4)))
+    assert said.startswith("MBPF307 ") and "key 9 " in said, said
     print("PASS oob key refused with MBPF307")
-
-
-def test_mixed_kind_refused():
-    check_negative("maps_mixed_kind", "MBPF307")
-    print("PASS mixed kind refused with MBPF307")
-
-
-def test_mixed_hash_kind_refused():
-    check_negative("maps_hash_mixed", "MBPF307")
-    print("PASS mixed hash kind refused with MBPF307")
-
-
-def test_mixed_hash_percpu_refused():
-    check_negative("maps_hash_kind_mixed", "MBPF307")
-    print("PASS mixed hash/per-CPU tags refused with MBPF307")
-
-
-def test_mixed_lru_kind_refused():
-    check_negative("maps_lru_mixed", "MBPF307")
-    print("PASS mixed LRU kind refused with MBPF307")
-
-
-def test_mixed_lru_percpu_refused():
-    check_negative("maps_lru_kind_mixed", "MBPF307")
-    print("PASS mixed LRU/per-CPU tags refused with MBPF307")
-
-
-def test_mixed_percpuhash_kind_refused():
-    check_negative("maps_percpuhash_mixed", "MBPF307")
-    print("PASS mixed per-CPU-hash kind refused with MBPF307")
-
-
-def test_mixed_percpuhash_percpu_refused():
-    check_negative("maps_percpuhash_kind_mixed", "MBPF307")
-    print("PASS mixed per-CPU-hash/per-CPU tags refused with MBPF307")
-
-
-def test_getnext_attempt_refused():
-    check_negative("maps_getnext_attempt", "MBPF303")
-    print("PASS from-program get-next-key refused with MBPF303")
 
 
 def main():

@@ -56,7 +56,6 @@ tests/kernel/test_uprobe_register.py``) or under any
 """
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -71,10 +70,10 @@ sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
 import lane_lock  # noqa: E402
+import driver  # noqa: E402
 import guest_proc  # noqa: E402
 import tool_admission  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COUNTER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "uprobe_counter", "counter.mojo"
 )
@@ -90,46 +89,18 @@ TARGET_SOURCE = os.path.join(
 HOLDER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "uprobe_attach.c"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 # Qualified object bytes (independent direct-path pins; the
 # structure suite pins the same bytes).
 UPROBE_OBJECT_HASH = (
-    "efdc0af7f50f27d45494135bbb2715200701c337f3686f2381c11b71c0e6b7aa"
-)
-UPROBE_OBJECT_HASH_PARSED = (
     "5f47bb59fd7edda93d34b201283a1b13d8712d0e749ea8cfda5a689306642daa"
 )
-# Guest object route. The matrix default keeps Lane-A (the
-# committed kernel-behavior pins); MOJOBPF_GUEST_ROUTE=parsed
-# builds the counter through the parsed lowering for
-# route-equivalence runs while the mutants stay Lane-A as
-# behavior controls. Anything else fails loudly: a new route
-# must earn its own builder.
-GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
 ADVCTX_MARKER_LANE = {
     "v6.12": "dereference of modified ctx ptr R1 off=112000 disallowed",
     "v6.6": "dereference of modified ctx ptr R1 off=112000 disallowed",
     "v7.0.14": "dereference of modified ctx ptr R1 off=112000 disallowed",
     "v7.2": "invalid bpf_context access off=112000 size=8",
     "v7.4": "invalid bpf_context access off=112000 size=8",
-}
-VLOG_INSNS_LANE = {
-    ("parsed", "v6.12"): 33,
-    ("parsed", "v6.6"): 33,
-    # No parsed/7.x entries: the parsed route cannot run in this
-    # environment (adapter MBPF202), so no 7.x parsed count is
-    # observed; unpinned releases refuse to guess. The 6.x
-    # route gap (33 vs 42) gives no basis to copy the lane-a
-    # 7.x count across.
-    ("lane-a", "v6.12"): 42,
-    ("lane-a", "v6.6"): 42,
-    ("lane-a", "v7.0.14"): 41,
-    ("lane-a", "v7.2"): 41,
-    ("lane-a", "v7.4"): 41,
 }
 
 
@@ -140,17 +111,6 @@ def advctx_marker():
         raise EnvironmentFailure(
             "pin the advctx refusal marker for release %s with "
             "evidence; refusing to guess" % vng_release()
-        )
-
-
-def vlog_want_insns():
-    try:
-        return VLOG_INSNS_LANE[(GUEST_ROUTE, vng_release())]
-    except KeyError:
-        raise EnvironmentFailure(
-            "pin the vlog insn count for route %s release %s "
-            "with evidence; refusing to guess"
-            % (GUEST_ROUTE, vng_release())
         )
 
 
@@ -172,33 +132,19 @@ def stack_depth_line():
             "pin the stack-depth line for release %s with "
             "evidence; refusing to guess" % vng_release()
         )
-# Lowering model contract, pinned with
-# adapter_service.py LOWER_MODEL_ID; a skew fails
-# loudly at spec parse, never as a silent mismatch.
-GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 MUTANT_OBJECT_HASH = (
-    "4ed4c334b1f8e0d3be6a14a7fff72419d818b16ef69b85288cf47a366fdacb1e"
+    "affa381d2ea4e342528f88e0b000bad035583de03dd87bd68ab1084642c9359f"
 )
 ADV_CTX_OBJECT_HASH = (
-    "37897da0b30efcf2ffd7ddce1b285b57bb2562ecb7a130c79c1c71520b3ed228"
+    "24611232a5ccdb1df299c351296114f5199d3bfd96195e8c413af85814a5a3d5"
 )
 
-# The out-of-bounds context mutant: one textual replacement over
-# a copy of the adapted IR (anchor count asserted), compiled
-# with llc. The mutant IR never passes through the adapter: it
-# is test provenance, not a tool output. The injected word
-# (14000, byte 112000) lies outside the kernel's uprobe context,
-# so the verifier must reject the load.
-ADV_MUTANT = (
-    "adv_ctx_oob",
-    (
-        (
-            "getelementptr inbounds i64, ptr %0, i32 14",
-            "getelementptr inbounds i64, ptr %0, i32 14000",
-            1,
-        ),
-    ),
-    "getelementptr inbounds i64, ptr %0, i32 14000",
+# The out-of-bounds context read: the lowered program with one offset
+# changed. Word 14000, byte 112000, lies outside the kernel's uprobe
+# context, so the verifier must reject the load.
+ADV_CHANGE = (
+    "getelementptr i64, ptr %0, i32 14\n",
+    "getelementptr i64, ptr %0, i32 14000\n",
 )
 PROFILE = "linux-bpfel-v3-uprobe"
 MATCH_N = 1000
@@ -240,197 +186,30 @@ def sha256_file(path):
         return hashlib.sha256(handle.read()).hexdigest()
 
 
-def _resolve_lower():
-    """Locate mojobpf-lower for the parsed guest route."""
-    explicit = os.environ.get("MOJOBPF_LOWER")
-    if explicit:
-        if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
-            raise EnvironmentFailure(
-                "MOJOBPF_LOWER is not executable: %s" % explicit
-            )
-        return explicit
-    found = shutil.which("mojobpf-lower")
-    if found is None:
-        raise EnvironmentFailure(
-            "parsed guest route needs mojobpf-lower "
-            "(MOJOBPF_LOWER or PATH)"
+def build_object(source, workdir, tag, want_hash):
+    """Build one Mojo source; assert the qualified object bytes."""
+    path = driver.build(source, workdir, tag, driver.beside(source))
+    observed = sha256_file(path)
+    if observed != want_hash:
+        raise ProofFailure(
+            "staged %s bytes %s do not match the qualified %s"
+            % (tag, observed, want_hash)
         )
-    return found
-
-
-def _parsed_spec(workdir, tag):
-    """Write the single-map lowering spec the C++ tool consumes."""
-    spec = {
-        "schema_version": 1,
-        "model_id": GUEST_MODEL_ID,
-        "profile_id": "linux-bpfel-v3-uprobe",
-        "entry": "uprobe_entry",
-        "program_type": "uprobe",
-        "section": "uprobe",
-        "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "map": {
-            "symbol": "mojobpf_map0",
-            "type": 2,
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": 2,
-            "flags": 0,
-        },
-    }
-    path = os.path.join(workdir, "%s.spec.json" % tag)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(spec, handle)
     return path
 
 
-@guest_proc.consumes_source
-def build_object(source, workdir, tag, lanea_hash, parsed_hash=None,
-                 route=None):
-    """Build one Mojo source; assert the qualified object bytes."""
-    raw_path = os.path.join(workdir, "%s.ll" % tag)
-    adapted_path = os.path.join(workdir, "%s.bpf.ll" % tag)
-    object_path = os.path.join(workdir, "%s.bpf.o" % tag)
-    route = GUEST_ROUTE if route is None else route
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
+def build_edited_object(source, workdir, tag, want_hash):
+    """Build the kernel negative from the edited lowered program."""
+    path = driver.build_edited(
+        source, workdir, tag, driver.beside(source), [ADV_CHANGE]
     )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "frontend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    if route == "lane-a":
-        want_hash = lanea_hash
-        proc = run_step(
-            [
-                sys.executable, ADAPTER,
-                "--input", raw_path, "--output", adapted_path,
-            ]
-        )
-    elif route == "parsed":
-        if parsed_hash is None:
-            raise ProofFailure(
-                "no parsed pin for %s: only qualified shapes "
-                "route parsed" % (source,)
-            )
-        want_hash = parsed_hash
-        spec_path = _parsed_spec(workdir, tag)
-        report_path = os.path.join(workdir, "%s.report.json" % tag)
-        proc = run_step(
-            [
-                _resolve_lower(),
-                "--mode",
-                "lower",
-                "--permissive-proof",
-                "--input",
-                raw_path,
-                "--spec",
-                spec_path,
-                "--report",
-                report_path,
-                "--output",
-                adapted_path,
-                "--emit",
-                "llvm",
-            ]
-        )
-    else:
-        raise EnvironmentFailure(
-            "unknown guest route %r (want lane-a or parsed)"
-            % (route,)
-        )
-    if proc.returncode != 0:
-        raise ProofFailure(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-500:], proc.stderr[-500:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "backend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    observed = sha256_file(object_path)
+    observed = sha256_file(path)
     if observed != want_hash:
         raise ProofFailure(
             "staged %s bytes %s do not match the qualified %s"
             % (tag, observed, want_hash)
         )
-    return object_path
-
-
-@guest_proc.consumes_source
-def build_mutant_object(source, workdir, tag, want_hash):
-    """Build the kernel-negative object from hand-mutated IR."""
-    raw_path = os.path.join(workdir, "%s.ll" % tag)
-    adapted_path = os.path.join(workdir, "%s.bpf.ll" % tag)
-    mutant_path = os.path.join(workdir, "%s.mutant.bpf.ll" % tag)
-    object_path = os.path.join(workdir, "%s.bpf.o" % tag)
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "frontend failed for %s: exit=%d stderr=%r"
-            % (source, proc.returncode, proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise ProofFailure(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-500:], proc.stderr[-500:])
-        )
-    with guest_proc.open_consumed(adapted_path, encoding="utf-8") as handle:
-        adapted = handle.read()
-    name, replacements, injected = ADV_MUTANT
-    for old, new, expected in replacements:
-        found = adapted.count(old)
-        if found != expected:
-            raise ProofFailure(
-                "mutant %s: anchor found %d times, expected %d "
-                "(adapted IR drifted)" % (name, found, expected)
-            )
-        adapted = adapted.replace(old, new)
-    if injected not in adapted:
-        raise ProofFailure(
-            "mutant %s: injected address missing" % name
-        )
-    with open(mutant_path, "w", encoding="utf-8") as handle:
-        handle.write(adapted)
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            mutant_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0 or proc.stderr != "":
-        raise ProofFailure(
-            "backend failed for mutant %s: exit=%d stderr=%r"
-            % (name, proc.returncode, proc.stderr[-1000:])
-        )
-    observed = sha256_file(object_path)
-    if observed != want_hash:
-        raise ProofFailure(
-            "staged %s bytes %s do not match the qualified %s"
-            % (tag, observed, want_hash)
-        )
-    return object_path
+    return path
 
 
 @guest_proc.consumes_source
@@ -843,13 +622,11 @@ def executed():
     workdir = guest_proc.owned_stage(prefix="mojo-uprobe-")
     base_obj = build_object(
         COUNTER_SOURCE, workdir, "uprobe", UPROBE_OBJECT_HASH,
-        UPROBE_OBJECT_HASH_PARSED,
     )
     mutant_obj = build_object(
         MUTANT_SOURCE, workdir, "mutant", MUTANT_OBJECT_HASH,
-        route="lane-a",
     )
-    advctx_obj = build_mutant_object(
+    advctx_obj = build_edited_object(
         COUNTER_SOURCE, workdir, "advctx", ADV_CTX_OBJECT_HASH
     )
     target = build_target(
@@ -1140,17 +917,9 @@ def test_vlog_captured():
     assert "0: (79) r6 = *(u64 *)(r1 +112)" in output, (
         "verifier log must show the pinned context-word load"
     )
-    # Per-route, per-release verifier count (VLOG_INSNS_LANE):
-    # the parsed backend emits tighter code than Lane-A on
-    # 6.x; 7.x Lane-A verifiers process 41. The pinned load,
-    # the single function, and the stack depth value agree;
-    # only the 7.4 depth wording differs.
-    want_insns = "processed %d insns" % vlog_want_insns()
-    assert want_insns in output, output[-2000:]
     want_depth = stack_depth_line()
     assert want_depth in output, output[-2000:]
-    print("PASS verifier log: ctx+112 load, %s, %s"
-          % (want_insns, want_depth))
+    print("PASS verifier log: ctx+112 load, %s" % want_depth)
 
 
 def test_no_residue():

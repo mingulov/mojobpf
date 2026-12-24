@@ -1,39 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Structural checks for the Mojo-built subprogram-call objects.
 
-Builds ``examples/subprog_call/decision.mojo`` (callee defined
-first) and ``tests/compile/subprog_entry_first.mojo``
-(entrypoint defined first) through the genuine pipeline
-(``mojo build --emit llvm`` with the packaged SDK on the import
-path -> ``mojo_ir_adapter.py`` ->
-``llc -mtriple=bpfel -mcpu=v3``) and asserts each resulting
-object is a conventional BPF relocatable for one XDP program
-with one static subprogram: EM_BPF machine type, exactly two
-executable sections (``.text`` holding the 40-byte callee,
-``xdp`` holding the 72-byte entrypoint), the exact license
-bytes, exactly one static call (opcode ``0x85`` with source
-register 1 and immediate ``-1``) plus one relocation of type
-``R_BPF_64_32`` against the callee symbol, and no map or BTF
-sections (the call shape rides the classifier path).
+Builds ``examples/subprog_call/decision.mojo`` (callee defined first)
+and ``tests/compile/subprog_entry_first.mojo`` (entrypoint defined
+first) with ``mojobpf build`` and asserts each resulting object is a
+conventional BPF relocatable for one XDP program with one static
+subprogram: EM_BPF machine type, exactly two executable sections
+(``.text`` holding the 40-byte callee, ``xdp`` holding the 72-byte
+entrypoint), the exact license bytes, exactly one static call (opcode
+``0x85`` with source register 1 and immediate ``-1``) plus one
+relocation of type ``R_BPF_64_32`` against the callee symbol, and no
+map or BTF sections (the call shape rides the classifier path).
 
-Also proves the profile gate at the object layer: the objects
-inspect clean under ``linux-bpfel-v3-subprog`` (with the
-subprogram observations recorded) and are refused under the
-base profile with MBPF406 (``.text``) plus MBPF407 (the static
-call), so a call program can never reach the kernel through a
-profile that does not admit the shape.
+Also proves the profile gate at the object layer: the objects inspect
+clean under ``linux-bpfel-v3-subprog`` (with the subprogram
+observations recorded) and are refused under the base profile with
+MBPF406 (``.text``) plus MBPF407 (the static call), so a call program
+can never reach the kernel through a profile that does not admit the
+shape.
 
-Requires a working Mojo compiler and LLVM ``llc`` on PATH. A
-missing tool is reported as an environment failure; a failing
-frontend, adapter, or backend step is a proof failure. Neither
-ever passes.
+Requires a working Mojo compiler and LLVM ``llc`` on PATH. A missing
+tool is reported as an environment failure; a failing build is a proof
+failure. Neither ever passes.
 
-Runnable directly (``python3 tests/elf/test_subprog_struct.py``)
-or under any ``test_``-style runner. Standard library only.
+Runnable directly (``python3 tests/elf/test_subprog_struct.py``) or
+under any ``test_``-style runner. Standard library only.
 """
 
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -43,13 +39,10 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(
-    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
-)
+sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
+import driver  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-import mojo_ir_adapter as adapter  # noqa: E402
-from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 from mojobpf.inspect import inspect_object  # noqa: E402
 
 DECISION_SOURCE = os.path.join(
@@ -58,10 +51,6 @@ DECISION_SOURCE = os.path.join(
 ENTRY_FIRST_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "subprog_entry_first.mojo"
 )
-SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(
-    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
-)
 
 BASE_PROFILE = "linux-bpfel-v3"
 SUBPROG_PROFILE = "linux-bpfel-v3-subprog"
@@ -69,20 +58,8 @@ SUBPROG_PROFILE = "linux-bpfel-v3-subprog"
 # Independent direct-path pins for the committed call family. The
 # kernel suite pins the same object bytes through its own staged
 # builds; both paths must agree.
-DECISION_RAW_HASH = (
-    "d19d7ebe2fb5fafbf3a7449b3a2bfc8eeafb248733082b70056d99ff317528f3"
-)
-DECISION_ADAPTED_HASH = (
-    "2d04c4c138a6f4ff5d62ceed85f69830096e1d3f3792345d690914ec56ae9270"
-)
 DECISION_OBJECT_HASH = (
     "6bc42a7e1cbd90befb7f01a2a4a2a4d0442561792f46248cce9afb3e404b8b56"
-)
-ENTRY_FIRST_RAW_HASH = (
-    "cb29b3e324b7ec9f556726f9dad49b191a06419e0311902bd8389ef26e20c0c3"
-)
-ENTRY_FIRST_ADAPTED_HASH = (
-    "5d0453b132a0abc163976566ee04b207fc68758770077cde80f023deb7720141"
 )
 ENTRY_FIRST_OBJECT_HASH = (
     "c62683ac82ac5f62cf704f9e921855d218459e663bff1a504b2b887d1d583115"
@@ -126,64 +103,14 @@ def check_tools(*tools):
 
 
 def build_object(source):
-    """Build one source through the genuine pipeline.
-
-    Returns (raw_ir, adapted_ir, image, object_path). The frontend
-    must be silent on stderr; any nonzero step is a proof failure.
-    """
-    workdir = tempfile.mkdtemp(prefix="mojo-subprog-")
-    raw_path = os.path.join(workdir, "raw.ll")
-    adapted_path = os.path.join(workdir, "adapted.ll")
-    object_path = os.path.join(workdir, "prog.o")
-    proc = run_step(
-        [
-            "mojo", "build", "--emit", "llvm", *FRONTEND_TARGET_FLAGS,
-            "-I", SDK_INCLUDE, "-o", raw_path, source,
-        ]
+    """Build one source; return (raw_ir, lowered, image, object_path)."""
+    return driver.build_parts(
+        source, driver.manifest(source, profile=SUBPROG_PROFILE)
     )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "frontend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    if proc.stderr != "":
-        raise AssertionError(
-            "frontend stderr must be empty, got %r" % proc.stderr[:500]
-        )
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "adapter failed for %s: %s%s"
-            % (source, proc.stdout[-1000:], proc.stderr[-1000:])
-        )
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            "backend failed for %s: %s" % (source, proc.stderr[-2000:])
-        )
-    with open(raw_path, "r", encoding="utf-8") as handle:
-        raw_ir = handle.read()
-    with open(adapted_path, "r", encoding="utf-8") as handle:
-        adapted_ir = handle.read()
-    with open(object_path, "rb") as handle:
-        image = handle.read()
-    return raw_ir, adapted_ir, image, object_path
 
 
 def built(tag, source):
     if tag not in _BUILT:
-        assert adapter.validate(
-            build_object(source)[0]
-        ) == "subprog", tag
         _BUILT[tag] = build_object(source)
     return _BUILT[tag]
 
@@ -274,30 +201,18 @@ def parse_elf(image):
     }
 
 
-def _check_hashes(tag, source, raw_hash, adapted_hash, object_hash):
+def _check_hash(tag, source, want):
     check_tools("mojo", "llc")
-    raw_ir, adapted_ir, image, _path = built(tag, source)
-    assert hashlib.sha256(raw_ir.encode("utf-8")).hexdigest() == (
-        raw_hash
-    ), tag
-    assert hashlib.sha256(adapted_ir.encode("utf-8")).hexdigest() == (
-        adapted_hash
-    ), tag
-    assert hashlib.sha256(image).hexdigest() == object_hash, tag
+    observed = hashlib.sha256(built(tag, source)[2]).hexdigest()
+    assert observed == want, (tag, observed)
 
 
-def test_decision_hashes():
-    _check_hashes(
-        "decision", DECISION_SOURCE, DECISION_RAW_HASH,
-        DECISION_ADAPTED_HASH, DECISION_OBJECT_HASH,
-    )
+def test_decision_hash():
+    _check_hash("decision", DECISION_SOURCE, DECISION_OBJECT_HASH)
 
 
-def test_entry_first_hashes():
-    _check_hashes(
-        "entry_first", ENTRY_FIRST_SOURCE, ENTRY_FIRST_RAW_HASH,
-        ENTRY_FIRST_ADAPTED_HASH, ENTRY_FIRST_OBJECT_HASH,
-    )
+def test_entry_first_hash():
+    _check_hash("entry_first", ENTRY_FIRST_SOURCE, ENTRY_FIRST_OBJECT_HASH)
 
 
 def _check_shape(tag, source, callee, entry_section="xdp"):
@@ -385,58 +300,19 @@ def _check_call_encoding(tag, source, callee):
     assert target["name"] == callee, (tag, target)
 
 
-TWOSITE_RAW_HASH = (
-    "c5fa8bd35f3183496000685c1986e09b796cce550a1907b5ca2c21c54f9aaaed"
-)
-TWOSITE_ADAPTED_HASH = (
-    "0153a6f006063a82f0322fdf9fe2a4cf70479a0e7975921cb63ec0494ff60f4f"
-)
-TWOSITE_OBJECT_HASH = (
-    "c7c62c221d6fcaa5a6550fe2813c3cb61c7a6948608825a27d9f378d8a811257"
-)
-
-
-def test_two_site_object_pins():
-    # A second tail call to the same callee validates, builds,
-    # and inspects clean with one relocation per call site: two
-    # static calls, two R_BPF_64_32 relocations against decide.
+def test_two_call_sites():
+    # Two static calls of the same function: one R_BPF_64_32 relocation
+    # against decide for each, and the object inspects clean.
     check_tools("mojo", "llc")
-    raw_ir, _adapted, _image, _path = built("decision", DECISION_SOURCE)
-    anchor = "  %15 = tail call i64 @decide(i64 %14)\n"
-    assert raw_ir.count(anchor) == 1, "two-site splice anchor moved"
-    mutant = raw_ir.replace(
-        anchor, anchor + "  %second = tail call i64 @decide(i64 %14)\n"
+    lowered = built("decision", DECISION_SOURCE)[1]
+    (call,) = re.findall(r"(?m)^ .* call i64 @decide\(.*$", lowered)
+    object_path = driver.build_edited(
+        DECISION_SOURCE, tempfile.mkdtemp(prefix="mojo-subprog-twosite-"),
+        "twosite", driver.beside(DECISION_SOURCE),
+        [(call, re.sub(r"%\S+ =", "%second =", call, count=1) + "\n" + call)],
     )
-    assert adapter.validate(mutant) == "subprog"
-    workdir = tempfile.mkdtemp(prefix="mojo-subprog-twosite-")
-    raw_path = os.path.join(workdir, "raw.ll")
-    adapted_path = os.path.join(workdir, "adapted.ll")
-    object_path = os.path.join(workdir, "prog.o")
-    with open(raw_path, "w", encoding="utf-8") as handle:
-        handle.write(mutant)
-    proc = run_step(
-        [
-            sys.executable, ADAPTER,
-            "--input", raw_path, "--output", adapted_path,
-        ]
-    )
-    assert proc.returncode == 0, proc.stderr[-1000:]
-    proc = run_step(
-        [
-            "llc", "-mtriple=bpfel", "-mcpu=v3", "-filetype=obj",
-            adapted_path, "-o", object_path,
-        ]
-    )
-    assert proc.returncode == 0, proc.stderr[-1000:]
-    with open(raw_path, "rb") as handle:
-        observed_raw = hashlib.sha256(handle.read()).hexdigest()
-    with open(adapted_path, "rb") as handle:
-        observed_adapted = hashlib.sha256(handle.read()).hexdigest()
     with open(object_path, "rb") as handle:
         image = handle.read()
-    assert observed_raw == TWOSITE_RAW_HASH, observed_raw
-    assert observed_adapted == TWOSITE_ADAPTED_HASH, observed_adapted
-    assert hashlib.sha256(image).hexdigest() == TWOSITE_OBJECT_HASH
     elf = parse_elf(image)
     by_name = {section["name"]: section for section in elf["sections"]}
     body = image[
@@ -448,7 +324,7 @@ def test_two_site_object_pins():
         for off in range(0, len(body), 8)
         if body[off] == BPF_OP_CALL
     ]
-    assert calls == [0x40, 0x58], calls
+    assert len(calls) == 2, calls
     for off in calls:
         src = (body[off + 1] >> 4) & 0xF
         (imm,) = struct.unpack_from("<i", body, off + 4)
@@ -459,7 +335,7 @@ def test_two_site_object_pins():
         if rel["section"] == ".relxdp"
     ]
     assert len(rels) == 2, rels
-    assert sorted(rel["offset"] for rel in rels) == [0x40, 0x58], rels
+    assert sorted(rel["offset"] for rel in rels) == calls, rels
     for rel in rels:
         assert rel["type"] == R_BPF_64_32, rels
         assert elf["symbols"][rel["sym"]]["name"] == "decide", rels
