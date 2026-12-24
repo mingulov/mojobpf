@@ -170,9 +170,16 @@ compare the paths and versions with `mojobpf doctor` and
 [Lockfile for your machine](#lockfile-for-your-machine) below.
 Resolve missing or broken tools (`MBPF103`) first. A missing guest
 runner is fine. The strict check gates Mojo, `llc` and `bpftool`, and
-that `mojobpf-lower` is there. It also lists `mojobpf-lower` and `opt`
-with version and hash. No lock pins those two, so check that both read
-`LLVM version 22.1.8`. Each build records them in its evidence.
+that `mojobpf-lower` is there. No lock pins `mojobpf-lower` and `opt`,
+so check these two yourself. Both must report LLVM 22.1.8:
+
+```bash
+"$MOJOBPF_LOWER" --version
+"${MOJOBPF_OPT:-$(llvm-config --bindir)/opt}" --version
+```
+
+From 1.1.0, `mojobpf doctor` lists both with version and hash, and each
+build records them in its evidence.
 
 Then build and inspect the object:
 
@@ -191,8 +198,10 @@ This checks compilation and object structure.
 
 ### Check it against a kernel
 
-With virtme-ng, QEMU and a kernel image that you can read, load the
-object in a disposable virtual machine:
+This works from 1.1.0, not with the 1.0.2 wheel that this page installs:
+1.0.2 accepts only the exact tools that a lock file pins. With virtme-ng,
+QEMU and a kernel image that you can read, load the object in a
+disposable virtual machine:
 
 ```bash
 mojobpf verify --kernel --object out/xdp_counter.bpf.o
@@ -335,7 +344,7 @@ start together:
 | `unit` | the unit lane, with tool supervision |
 | `compiler 1/3` to `3/3` | the compiler lane, split by `--shard` |
 | `package` | the package lane |
-| `quickstart` | the first-user build in clean Ubuntu and Fedora containers, then every command of the [quickstart](quickstart.md) on Ubuntu |
+| `quickstart` | the first-user build in clean Ubuntu and Fedora containers, then the command blocks of the [quickstart](quickstart.md) on Ubuntu |
 | `kernel` | the kernel suites in KVM guests, from `kernel.yml` |
 | `ci` | nothing; it fails unless every other job succeeded |
 

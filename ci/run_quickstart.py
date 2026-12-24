@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "quickstart.md"
 
 _FENCE = re.compile(r"^```(\w*)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+_ANY_FENCE = re.compile(r"```|~~~")
 _FILE_NAME = re.compile(r"`([\w.-]+)`[^`]*:\s*\Z")
 _END = "END_OF_QUICKSTART_FILE"
 
@@ -37,6 +38,14 @@ def steps(text):
     ``kind`` is ``bash`` or the name of the file.
     """
     found = []
+    # What is left without the blocks that this function understands.
+    rest = _FENCE.sub(lambda match: "\n" * match[0].count("\n"), text)
+    stray = _ANY_FENCE.search(rest)
+    if stray is not None:
+        raise ValueError(
+            "line %d: a code block must begin and end with ``` at the "
+            "start of the line" % (rest.count("\n", 0, stray.start()) + 1)
+        )
     for match in _FENCE.finditer(text):
         language, body = match.groups()
         line = text.count("\n", 0, match.start()) + 1

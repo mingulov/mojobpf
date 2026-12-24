@@ -239,6 +239,11 @@ sudo apt-get install -y virtme-ng qemu-system-x86
 sudo chmod a+r "/boot/vmlinuz-$(uname -r)"
 ```
 
+Debian 12 and Ubuntu 22.04 have no virtme-ng package. There, leave it out
+of the `apt-get` command and install it from PyPI: run
+`python3 -m venv ~/vng`, then `~/vng/bin/pip install virtme-ng`, then
+`export PATH="$HOME/vng/bin:$PATH"`.
+
 On Fedora, `sudo dnf install virtme-ng qemu-system-x86-core` is enough.
 A kernel update brings a new image, so repeat the `chmod` after one.
 
@@ -272,8 +277,10 @@ The line `ran on` names the tools, the accelerator and the kernel.
   The first run can take minutes; on a slow connection, add
   `--timeout 1800`. `MOJOBPF_VNG_RELEASE=v6.12` selects the kernel for
   every run.
-* `--kernels-lock LOCK` accepts only the runner and the kernels that a
-  lock file pins. The project's own tests use `ci/kernels.lock.json`.
+* `--kernels-lock LOCK` accepts only the vng and QEMU that a lock file
+  pins, and only a release that it lists. It prints the kernel that the
+  lock expects and the one that booted, but does not compare them. The
+  project's own tests use `ci/kernels.lock.json`.
 
 ## 8. Run it: packet counting
 
