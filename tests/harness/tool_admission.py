@@ -17,6 +17,7 @@ import shlex
 import shutil
 
 import guest_proc
+import lane_lock
 
 
 BPFTOOL_PINS_ENV = "MOJOBPF_BPFTOOL_PINS"
@@ -51,6 +52,11 @@ def local_run():
     records it.
     """
     return os.environ.get(LOCAL_RUN_ENV) == "1"
+
+
+def kernels_lock():
+    """Return the lock whose pins ``mojobpf verify`` enforces, or None."""
+    return None if local_run() else lane_lock.lock_path(REPO_ROOT)
 
 
 class ToolAdmissionError(Exception):

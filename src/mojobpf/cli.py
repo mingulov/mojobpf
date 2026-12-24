@@ -16,7 +16,7 @@ no host load, run, or attach commands)::
         [--json] [--report-only]
     mojobpf verify --kernel [--object prog.bpf.o | prog.bpf.o]
         [--release RELEASE] [--accelerator tcg|kvm] [--vng PATH]
-        [--kernels-lock lock.json] [--keep-evidence]
+        [--kernels-lock LOCK] [--keep-evidence]
         [--pin-path PATH] [--prog-type xdp] [--map-type TYPE]...
         [--trace-event CAT:NAME] [--require-btf auto|yes|no]
         [--kernel-btf PATH] [--as-user USER] [--timeout SECS]
@@ -51,6 +51,8 @@ otherwise it only reports. ``verify --kernel`` boots one
 disposable guest through the ``vng`` runner, loads the object there,
 unloads it again, and classifies loader versus verifier failures; it
 never loads on the host, never test-runs, and never attaches a hook.
+It uses the ``vng``, QEMU and kernel of this machine; ``--release``
+names another kernel and ``--kernels-lock`` enforces pinned tools.
 ``test`` runs one project test suite from the checked-out
 ``tests/`` tree (a developer command, not a qualification gate).
 
@@ -81,7 +83,8 @@ staging unless ``--keep-evidence`` was given).
 ``verify --kernel`` setup failures are usage failures (exit 2),
 not environment failures: a bad flag value, a missing or unreadable
 object, an unavailable runner (missing or refused ``vng`` chain),
-a missing or unreadable kernels lock, an unlisted release/lane, or
+a kernel image or KVM device this user cannot open, a missing or
+unreadable kernels lock, an unlisted release/lane, or
 a refused spawn all exit 2 with the cause on stderr. Any failure
 after the runner spawns exits 3: a runner that exits before
 producing any guest transcript (no guest kernel observed),
@@ -724,7 +727,6 @@ def _command_verify(args) -> int:
             timeout=args.timeout,
             kernels_lock=args.kernels_lock,
             keep_evidence=args.keep_evidence,
-            local_run=args.local_run,
         )
     except VerifyError as exc:
         sys.stderr.write("mojobpf verify: %s\n" % exc)
@@ -1107,6 +1109,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify = sub.add_parser(
         "verify",
         help="load/unload an object in a disposable guest (never attach)",
+        description="load and unload an object in a disposable virtual "
+        "machine, with your own vng and QEMU and this machine's kernel. "
+        "Nothing is loaded on the host, run or attached.",
     )
     verify.add_argument(
         "--kernel",
@@ -1128,14 +1133,16 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--release",
         default=None,
-        help="guest kernel release "
-        "(default: $MOJOBPF_VNG_RELEASE or v6.12)",
+        help="upstream kernel for vng to fetch, such as v6.12, or an "
+        "installed release (default: $MOJOBPF_VNG_RELEASE or this "
+        "machine's own kernel; v6.12 with --kernels-lock)",
     )
     verify.add_argument(
         "--accelerator",
-        default="tcg",
+        default=None,
         choices=("tcg", "kvm"),
-        help="guest acceleration (default: tcg)",
+        help="guest acceleration (default: kvm when you can open "
+        "/dev/kvm, else tcg; tcg with --kernels-lock)",
     )
     verify.add_argument(
         "--vng",
@@ -1145,8 +1152,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--kernels-lock",
         default=None,
-        help="kernels lockfile pinning the runner and lanes "
-        "(default: the checkout's ci/kernels.lock.json)",
+        metavar="LOCK",
+        help="enforce the runner and kernel lanes that this lockfile "
+        "pins (default: use your own vng and QEMU, unpinned)",
     )
     verify.add_argument(
         "--keep-evidence",
@@ -1158,10 +1166,8 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--local-run",
         action="store_true",
-        help="observe the local vng/virtme-run/QEMU chain "
-        "without enforcing the kernels-lock pins; the result "
-        "records admission_mode local-run-unverified and never "
-        "qualifies for release",
+        # Once chose what is now the default. Kept for old scripts.
+        help=argparse.SUPPRESS,
     )
     verify.add_argument(
         "--pin-path",
