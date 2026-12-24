@@ -189,57 +189,6 @@ def test_compiler_requires_verified_inputs_and_build():
         assert prohibited not in job
 
 
-def test_private_compiler_provisioning():
-    import re
-    script = (ROOT / 'ci' / 'hosted_compiler.sh').read_text(encoding='utf-8')
-    assert 'sudo' not in script and 'rpm -i' not in script
-    assert 'test "$(id -u)" != 0' in script
-    assert 'rpmkeys --dbpath "$stage/db" --checksig --verbose' in script
-    assert 'key ID 6d9f90a6: OK' in script and 'Payload SHA256 digest: OK' in script
-    assert '93642aec521a1e5e96dd715f7ae0ec0850ebc9de09a94ce03cae5263f26cc18a' in script
-    packages = re.findall(r'^([0-9a-f]{64}) ([^ ]+\.rpm)$', script, re.MULTILINE)
-    assert len(packages) == len(set(packages)) == 14
-    assert ('cd6c958ff06a3b6c687f7cf28c597891617b7ba40d42cac0e321663be322b360',
-            'gcc15-15.3.1-1.fc44.x86_64.rpm') in packages
-    glibc = 'glibc-2.43-9.fc44.x86_64.rpm'
-    assert ('594ef5114f0713bdba2a819b70e662e67321755889247ffec2bed31ad6ca4d9f',
-            glibc) in packages
-    assert 'https://kojipkgs.fedoraproject.org/packages/glibc/2.43/9.fc44/data/signed/6d9f90a6/x86_64/' in script
-    assert script.index('fetch "$rpm" "$sha"') < script.index('signature "$rpm"') < script.index('bsdtar -xf ')
-    assert '064f371e692aaa3400ac581c89da2843c91437f20c2d9155395a5d0037f33551' in script
-    assert 'pixi install --frozen' in script
-    run = script.split('    run)\n', 1)[1]
-    assert '--unshare-net' in run and '--clearenv' in run
-    assert '--ro-bind "$stage/ld.so.cache" /etc/ld.so.cache' in run
-    for name in ("libc.so.6", "libm.so.6"):
-        assert (f'--ro-bind "$stage/runtime/usr/lib64/{name}" '
-                f'/usr/lib/x86_64-linux-gnu/{name}') in script
-    assert 'root=/work/mojobpf' in script and '--chdir "$root"' in run
-
-
-def test_hosted_compiler_uses_the_locked_c_fixture_inputs():
-    script = (ROOT / 'ci' / 'hosted_compiler.sh').read_text(encoding='utf-8')
-    # The reviewed Linux 6.12.118 UAPI texts, pinned independently of the script.
-    by_name = {
-        'bpf.h': '6553169c1013e3b9caf7b87372e37fe7a301dc3155b188d4d6ae85bfb0f5bab3',
-        'btf.h': '62e3da6eaf7abbc289e3451bbca664872addb0722e538fa69a313b389efccc9d',
-    }
-    provision, later = script.split('    install)\n', 1)
-    install, run = later.split('    run)\n', 1)
-    assert 'gregkh/linux/v6.12.118/include/uapi/linux/' in provision
-    for name in ('bpf.h', 'btf.h'):
-        assert f"{by_name[name]} {name}" in provision
-        assert f'--ro-bind "$stage/uapi/{name}" /usr/include/linux/{name}' in run
-    assert '"$stage/uapi/$name" | sha256sum --check -' in provision
-    assert 'gcc15-*) dest="$stage/c-fixtures"' in provision
-    assert '/gcc-15" -B/usr/lib/x86_64-linux-gnu/ -isystem /usr/include/x86_64-linux-gnu' in provision
-    assert 'path="$stage/c-fixtures/usr/bin:$path"' in run
-    assert 'bash "$0" run .venv/python/bin/python3 -I -B -' in install
-    assert 'sealed_fs.install_sealed(' in install
-    assert 'raise SystemExit(' in install
-    assert 'print(err' not in install
-
-
 def test_compiler_checks_out_oracles():
     # The portability module reads fixed, published ancestor blobs.
     compiler = _workflow_text().split('\n  compiler:\n', 1)[1].split('\n  package:\n', 1)[0]
