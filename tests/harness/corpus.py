@@ -68,6 +68,7 @@ PROGRAMS = {
         {2, 3}, {"digits": range(16), "sums": (2, 3)}
     ),
     "checked_in_function": Program({1, 2, 3}),
+    "chosen_byte": Program({1, 2, 3}),
     "closed_flows": Program({1, 2, 3, 4, 5, 6}),
     "connections": Program({1, 2, 3, 4, 5, 6}),
     "counted_long_loop": Program(
