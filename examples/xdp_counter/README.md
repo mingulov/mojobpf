@@ -32,13 +32,12 @@ See [build troubleshooting](../../docs/install.md#portable-source-build) if need
 ## 2. Open the object with libbpf-mojo
 
 For this optional step, install the
-[native bridge dependencies](https://github.com/mingulov/libbpf-mojo/blob/7431c8279f09b4bf30b898683c30e38d5c8c26b1/docs/build.md#passive-inspection)
+[native bridge dependencies](https://github.com/mingulov/libbpf-mojo/blob/v0.3.0/docs/build.md#passive-inspection)
 for your distribution. Stay in the `mojobpf` directory from step 1.
 The first run builds a small C bridge to libbpf.
 
 ```sh
-git clone https://github.com/mingulov/libbpf-mojo.git ../libbpf-mojo
-git -C ../libbpf-mojo checkout --detach 7431c8279f09b4bf30b898683c30e38d5c8c26b1
+git clone --depth 1 --branch v0.3.0 https://github.com/mingulov/libbpf-mojo.git ../libbpf-mojo
 ../libbpf-mojo/tools/inspect out/xdp_counter.bpf.o xdp_entry
 ```
 
