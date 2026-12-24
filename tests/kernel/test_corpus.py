@@ -183,20 +183,7 @@ def guest_plan():
     }
 
 
-GUEST_SCRIPT = """#!/bin/bash
-set -u
-export PYTHONDONTWRITEBYTECODE=1
-cd "{stage}"
-for i in 1 2 3 4 5 6; do echo "padding-$i: virtme-exec-drops-leading-bytes-0123456789abcdef"; done
-{prologue}
-echo "=== begin guest_corpus ==="
-echo "guest-kernel: $(uname -r)"
-"$BPFTOOL" version | head -2
-sha256sum {staged}
-/usr/bin/python3 corpus_guest.py "$BPFTOOL" plan.json 2>&1
-/usr/bin/python3 projects_guest.py "$BPFTOOL" 2>&1
-echo "=== end guest_corpus ==="
-"""
+COMMANDS = '/usr/bin/python3 corpus_guest.py "$BPFTOOL" plan.json 2>&1'
 
 
 def _run_guest(argv, stage, timeout):
@@ -219,30 +206,17 @@ def guest_run():
     started = time.monotonic()
     build_all(stage)
     built = time.monotonic()
-    try:
-        pins = tool_admission.stage_tool_pins(
-            {"PATH": os.environ.get("PATH", "")}
-        )
-    except tool_admission.ToolMissingError as exc:
-        raise EnvironmentFailure(str(exc))
     projects.stage_tools(stage)
     with open(os.path.join(stage, "plan.json"), "w") as handle:
         json.dump(guest_plan(), handle)
-    with open(os.path.join(stage, SCRIPT), "w") as handle:
-        handle.write(GUEST_SCRIPT.format(
-            stage=stage, staged=" ".join(STAGED),
-            prologue=tool_admission.render_prologue(pins) + "\n"
-            + tool_admission.render_guest_mount(),
-        ))
-    os.chmod(stage, 0o755)
+    projects.write_script(
+        stage, SCRIPT, STAGED, {"PATH": os.environ.get("PATH", "")}, COMMANDS
+    )
     guest_proc.stage_consumed_for_guest(
         guest_proc.active_recorder(), stage, STAGED
     )
-    code, output = _run_guest(
-        ["vng", "--run", VNG_RELEASE, *guest_proc.vng_accelerator_argv(),
-         "--exec", "bash %s" % os.path.join(stage, SCRIPT)],
-        stage, VNG_TIMEOUT,
-    )
+    output = projects.boot(stage, SCRIPT, VNG_RELEASE, lambda argv:
+                           _run_guest(argv, stage, VNG_TIMEOUT))
     print("built in %d s, guest ran for %d s" % (
         built - started, time.monotonic() - built
     ))
@@ -254,10 +228,10 @@ def guest_run():
         item["tag"] for item in guest_plan()["objects"]
         if item["tag"] not in seen
     ]
-    if missing or "=== end guest_corpus ===" not in output:
+    if missing:
         raise guest_proc.GuestMissing(
-            "guest exit %d, no result for %s (stage %s):\n%s"
-            % (code, ", ".join(missing), stage, output[-4000:])
+            "no result for %s (stage %s):\n%s"
+            % (", ".join(missing), stage, output[-4000:])
         )
     return {"stage": stage, "output": output, "seen": seen}
 
@@ -359,8 +333,13 @@ def test_unsafe_programs_are_refused():
 
 def test_user_projects_give_exact_results():
     seen = projects.observations(executed()["output"])
+    failures = []
     for name in projects.NAMES:
-        projects.check(name, seen[name], VNG_RELEASE)
+        try:
+            projects.check(name, seen[name], VNG_RELEASE)
+        except AssertionError as exc:
+            failures.append(str(exc))
+    assert not failures, "\n".join(failures)
 
 
 def test_guest_provenance():

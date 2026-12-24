@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -25,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import corpus_guest  # noqa: E402
 
 ROOT = "/sys/fs/bpf/mojobpf-projects"
+SECONDS = 120
 FRAME = bytes(60)
 
 
@@ -64,9 +66,20 @@ def verdicts(program):
 
 
 @contextlib.contextmanager
+def child(command, **options):
+    """Run a helper; after an error it must not keep us waiting."""
+    with subprocess.Popen(command, **options) as process:
+        try:
+            yield process
+        except BaseException:
+            process.kill()
+            raise
+
+
+@contextlib.contextmanager
 def attached(*command):
     """Hold an attachment open with one of the C helpers."""
-    with subprocess.Popen(
+    with child(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as holder:
         line = holder.stdout.readline()
@@ -85,12 +98,12 @@ def reserve(table, work, calls):
     os.mkfifo(go)
     os.mkfifo(done)
     with attached("./tracepoint_attach", ROOT + "/programs/trace_entry",
-                  "syscalls", "sys_enter_getpid"):
-        worker = subprocess.Popen([
-            "./syscall_workload", "--monitored", str(calls),
-            "--excluded", str(calls), "--phase", "full", "--tid-file", tids,
-            "--go-fifo", go, "--done-fifo", done,
-        ])
+                  "syscalls", "sys_enter_getpid"), child([
+                      "./syscall_workload", "--monitored", str(calls),
+                      "--excluded", str(calls), "--phase", "full",
+                      "--tid-file", tids, "--go-fifo", go,
+                      "--done-fifo", done,
+                  ]) as worker:
         roles = {}
         while len(roles) < 4:
             if worker.poll() is not None:
@@ -130,13 +143,13 @@ def probe(table, work, offset, calls, value):
                   stage + "/consumer_target", hex(offset), "project"):
         table.store(u32(0), u64(97))
         table.store(u32(1), u64(0))
-        target = subprocess.Popen(
+        with child(
             ["./consumer_target", str(calls), str(value), fifo]
-        )
-        with open(fifo, "rb") as handle:
-            data = handle.read()
-        if target.wait() != 0:
-            raise ValueError("the probed program failed")
+        ) as target:
+            with open(fifo, "rb") as handle:
+                data = handle.read()
+            if target.wait() != 0:
+                raise ValueError("the probed program failed")
         passed = struct.unpack("<%dQ" % (len(data) // 8), data)
         return {"calls": len(passed), "arguments": sorted(set(passed)),
                 "counted": cell(table, 1)}
@@ -183,15 +196,22 @@ def run(bpftool, name, plan):
         return count(program, table, (0, 1) if name == "hash" else (0,))
 
 
+def too_slow(_signal, _frame):
+    raise TimeoutError("no result after %d s" % SECONDS)
+
+
 def main(argv):
     with open("projects.json", encoding="utf-8") as handle:
         plan = json.load(handle)
     corpus_guest.mount_tracing()
+    signal.signal(signal.SIGALRM, too_slow)
     for name in plan["projects"]:
+        signal.alarm(SECONDS)
         try:
             seen = run(argv[1], name, plan)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except Exception as error:  # The other projects still run.
             seen = {"error": "%s: %s" % (type(error).__name__, error)}
+        signal.alarm(0)
         print("PROJECT " + json.dumps({"name": name, **seen}), flush=True)
     print("project pins left: %s" % os.path.exists(ROOT), flush=True)
 
