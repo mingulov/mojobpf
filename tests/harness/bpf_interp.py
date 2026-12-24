@@ -13,6 +13,9 @@ writes outside the packet, context, stack and map values, and every use
 of something the program never set: a stack byte, by a load or by a
 helper, and a register, r0 at the exit included. Per-CPU maps behave as
 on one CPU.
+
+``Machine.run_together`` executes several packets at once, as several
+CPUs would, switching between them at random instructions.
 """
 
 import struct
@@ -48,6 +51,18 @@ class Fault(AssertionError):
 
 def _signed(value, bits):
     return value - (1 << bits) if value >> (bits - 1) & 1 else value
+
+
+class Execution:
+    """The memory of one run: packet, context and a stack per function."""
+
+    def __init__(self, packet, context):
+        self.packet = bytearray(packet)
+        self.context = bytearray(
+            struct.pack("<6I", PACKET, PACKET + len(packet), PACKET, 1, 0, 0)
+            if context is None else context
+        )
+        self.frames = []
 
 
 class Machine:
@@ -91,9 +106,9 @@ class Machine:
 
     def _region(self, address, size):
         for base, memory in (
-            (PACKET, self.packet),
-            (CONTEXT, self.context),
-            *((base, memory) for base, memory, _ in self.frames),
+            (PACKET, self.now.packet),
+            (CONTEXT, self.now.context),
+            *((base, memory) for base, memory, _ in self.now.frames),
         ):
             if base <= address and address + size <= base + len(memory):
                 return memory, address - base
@@ -105,26 +120,27 @@ class Machine:
 
     def _read(self, address, size):
         memory, at = self._region(address, size)
-        for _, stack, written in self.frames:
+        for _, stack, written in self.now.frames:
             if memory is stack and not all(written[at:at + size]):
                 raise Fault("read of stack bytes that were never written")
         return bytes(memory[at:at + size])
 
     def _write(self, address, data):
         memory, at = self._region(address, len(data))
-        if memory is self.context:
+        if memory is self.now.context:
             raise Fault("write to the context")
         memory[at:at + len(data)] = data
-        for _, stack, written in self.frames:
+        for _, stack, written in self.now.frames:
             if memory is stack:
                 written[at:at + len(data)] = b"\1" * len(data)
 
     def _enter(self):
         """Give the function that starts now its stack; return its end."""
-        if len(self.frames) == FRAMES:
+        frames = self.now.frames
+        if len(frames) == FRAMES:
             raise Fault("more than %d nested calls" % FRAMES)
-        end = STACK + 2 * STACK_SIZE * len(self.frames)
-        self.frames.append((
+        end = STACK + 2 * STACK_SIZE * len(frames)
+        frames.append((
             end - STACK_SIZE,
             bytearray(struct.pack("<Q", OLD_STACK) * (STACK_SIZE // 8)),
             bytearray(STACK_SIZE),
@@ -174,16 +190,41 @@ class Machine:
 
     def run(self, packet=b"", context=None):
         """Execute once and return the low 32 bits of r0."""
-        self.packet = bytearray(packet)
-        self.context = bytearray(
-            struct.pack("<6I", PACKET, PACKET + len(packet), PACKET, 1, 0, 0)
-            if context is None else context
-        )
-        self.frames, callers = [], []
+        self.now = Execution(packet, context)
+        execution = self._execute()
+        while True:
+            try:
+                next(execution)
+            except StopIteration as done:
+                return done.value
+
+    def run_together(self, packets, rng):
+        """Execute once per packet, all at the same time.
+
+        ``rng`` picks which execution takes the next instruction. The
+        return values come back in the order of the packets.
+        """
+        executions = [Execution(packet, None) for packet in packets]
+        running = {i: self._execute() for i in range(len(packets))}
+        results = [None] * len(packets)
+        while running:
+            index = rng.choice(sorted(running))
+            self.now = executions[index]
+            try:
+                next(running[index])
+            except StopIteration as done:
+                results[index] = done.value
+                del running[index]
+        return results
+
+    def _execute(self):
+        """Run in ``self.now``, pausing before each instruction."""
+        callers = []
         r = [None] * 11
         r[1], r[10] = CONTEXT, self._enter()
         at, steps = 0, 0
         while True:
+            yield
             steps += 1
             if steps > STEP_LIMIT:
                 raise Fault("no exit after %d instructions" % STEP_LIMIT)
@@ -194,7 +235,7 @@ class Machine:
                 if callers:
                     # A void function may leave r0 unset; using it faults.
                     at, saved = callers.pop()
-                    self.frames.pop()
+                    self.now.frames.pop()
                     r = [r[0]] + [None] * 5 + saved
                     continue
                 self.steps += steps
@@ -275,6 +316,18 @@ class Machine:
     def _memory(self, op, r, dst, src, offset, immediate):
         size = {0x00: 4, 0x08: 2, 0x10: 1, 0x18: 8}[op & 0x18]
         family, mode = op & 7, op >> 5
+        if family == 3 and mode == 6 and size >= 4 and immediate in (0, 1):
+            # An atomic add; with 1 the register receives the old value.
+            address, amount = self._set(r, dst) + offset, self._set(r, src)
+            memory, _ = self._region(address, size)
+            if address % size or memory is self.now.packet:
+                raise Fault("atomic access to %#x" % address)
+            old = int.from_bytes(self._read(address, size), "little")
+            total = old + amount & (1 << 8 * size) - 1
+            self._write(address, total.to_bytes(size, "little"))
+            if immediate:
+                r[src] = old
+            return
         if mode != 3:
             raise Fault("memory mode %d is not modelled" % mode)
         if family == 1:
