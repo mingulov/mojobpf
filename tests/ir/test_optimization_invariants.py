@@ -393,17 +393,18 @@ def test_backend_failure_surfaced_explicitly():
     assert result.success is False, "excessive frame must fail the build"
     assert result.artifacts == (), "failing build reported artifacts"
     codes = [(item.code, item.stage) for item in result.diagnostics]
-    assert ("MBPF106", "build.backend") in codes, (
-        "backend failure must surface as MBPF106 at build.backend, "
+    assert ("MBPF310", "build.backend") in codes, (
+        "backend failure must surface as MBPF310 at build.backend, "
         "got %r" % (codes,)
     )
-    backend = result.commands[-1]
-    assert backend.stage == "build.backend"
+    backend = [
+        item for item in result.commands if item.stage == "build.backend"
+    ][-1]
     assert backend.status == "failed", backend.status
     assert BACKEND_STACK_ERROR in (backend.log_excerpt or ""), (
         "backend record must retain the stack-limit error"
     )
-    print("PASS excessive frame -> MBPF106 at build.backend")
+    print("PASS excessive frame -> MBPF310 at build.backend")
 
 
 def main():

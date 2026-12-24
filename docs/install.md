@@ -257,8 +257,8 @@ Without a lowering binary, builds stop at once with the exact
 missing item — never a hang or a silent fallback:
 
 ```text
-MBPF219 (adapter.transform/error): parsed route needs mojobpf-lower:
-not on PATH and MOJOBPF_LOWER is unset;
+MBPF219 (adapter.transform/error): the build needs mojobpf-lower: not
+on PATH and MOJOBPF_LOWER is unset;
 location: <build staging>/xdp_entry.raw.ll;
 remedy: build the lowering (compiler/CMakeLists.txt) and set MOJOBPF_LOWER
 ```

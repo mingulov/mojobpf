@@ -164,7 +164,7 @@ def build_object(source, profile, core, value_type, max_entries):
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
+        assert any("ir-adapter" in t for t in evidence["transforms"]), (
             evidence["transforms"]
         )
         objects = sorted(

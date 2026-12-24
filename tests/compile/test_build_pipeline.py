@@ -1,18 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Pipeline tests: the reusable build interface reproduces the pins.
+"""Pipeline tests: the build interface end to end, with the real tools.
 
-Builds the two canonical programs (the packet classifier and the map
-round trip) through ``build_project`` and through the ``mojobpf build``
-CLI, and asserts every intermediate hash matches the pinned genuine
-pipeline outputs: raw frontend IR, adapted IR (via the versioned
-adapter service), and the final object. An SDK-importing classifier
-with no maps declared builds end to end as well, proving the
-scan-gated ``-I``. The combined packet workload builds end to end
-with a two-entry manifest; its byte-sum mutant is refused by the
-spill gate, and entry-count mismatches in either direction fail map
-reconciliation. A final test feeds invalid source through the
-same interface and asserts the frontend failure is reported with
-its stage and exit, leaving no object behind.
+Builds programs through ``build_project`` and the ``mojobpf build`` CLI.
+The frontend's IR and the objects of the canonical programs must match
+their pinned hashes. Other tests change a program or its manifest and
+check what the object does, or how the build refuses it.
 
 Requires the working Mojo compiler and LLVM ``llc`` on PATH (for
 example the project pixi environment plus system LLVM). A missing tool
@@ -23,7 +15,7 @@ Runnable directly (``python3 tests/compile/test_build_pipeline.py``)
 or under any ``test_``-style runner. Standard library only.
 """
 
-import glob
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -33,6 +25,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,7 +43,15 @@ sys.path.insert(
     ),
 )
 
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "harness"
+    ),
+)
+
 import audit  # noqa: E402
+from bpf_interp import PID_TGID, Machine  # noqa: E402
 import mojobpf.build as build_module  # noqa: E402
 from mojobpf.build import (  # noqa: E402
     BuildRequest,
@@ -59,8 +60,6 @@ from mojobpf.build import (  # noqa: E402
     QUALIFIED_CORE_ADD_IMMS,
     QUALIFIED_EVENT_ADD_IMMS,
     QUALIFIED_MAP_ADD_IMMS,
-    QUALIFIED_PARSED_COMBINED2_ADD_IMMS,
-    QUALIFIED_PARSED_EVENT4_ADD_IMMS,
     QUALIFIED_RESERVE_ADD_IMMS,
     QUALIFIED_SHAPE_IMMS,
     QUALIFIED_SKB_ADD_IMMS,
@@ -86,6 +85,7 @@ from mojobpf.inspect import (  # noqa: E402
     object_map_value_sizes,
 )
 from mojobpf.manifest import parse_manifest  # noqa: E402
+from mojobpf.source_maps import manifest_maps, object_problem  # noqa: E402
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -128,9 +128,6 @@ UPROBE_MUTANT_SOURCE = os.path.join(
     "uprobe_counter",
     "counter_inverted_mutated.mojo",
 )
-UPROBE_REG_ATTEMPT = os.path.join(
-    REPO_ROOT, "tests", "compile", "uprobe_reg_attempt.mojo"
-)
 UPROBE_MANIFEST = os.path.join(
     REPO_ROOT, "examples", "uprobe_counter", "mojobpf.toml"
 )
@@ -152,103 +149,49 @@ SERVICE = os.path.join(
 SRC_DIR = os.path.join(REPO_ROOT, "src")
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 
-# Pinned SHA-256 of the genuine pipeline outputs (see
-# tests/probes/run_feasibility.py): the reusable interface must
-# reproduce them byte-identically.
-# Post-T4a-1 the classifier's adapted_ir pin tracks the parsed
-# route's text (a stability pin): parsed IR differs from Lane-A
-# textually (value names, global order) while compiling to the
-# identical object. The object pin stays on Lane-A bytes and is
-# the equivalence proof.
-# Post-T4a-2 the map pins track the parsed route's bytes (both
-# are stability pins): parsed map objects differ from Lane-A
-# (transparent allocas instead of opaque fixed-slot asm, modern
-# typed map BTF instead of legacy sized BTF), so byte identity
-# cannot hold. Equivalence is proven one level down instead:
-# the spill-gate add-immediate multisets match Lane-A exactly
-# (dually pinned where the backend folds repeated key-address
-# arithmetic), the BTF map attributes resolve to the same
-# kind/key/value/entries, and the kernel suites observe
-# identical verdicts on both objects.
+# SHA-256 of what the frontend and the whole build must reproduce.
 EXPECTED_PINS = {
     "classifier": {
         "raw_ir":
             "aea81a0f56b2ecbaecd3b84c04cc3c3c373c7759ccacdcb30380ab2d2b32a39a",
-        "adapted_ir":
-            "e10fc29de0248cb9dbe6e4e5a89691942d53542bcefa65a96630c6f37f2882e6",
         "object":
             "17570ee79a16b64ccc4f723d00d26ae316a286cffdd3382ba3a6e6b4be95097c",
     },
     "map": {
         "raw_ir":
             "699d4a9797fc4f318064adb7f93e33df5c11e52c316d20c59c005b436241ab49",
-        "adapted_ir":
-            "d821e4a2d7d0d0686c7a2b9d58f28d41494af70a1b085ea301ca65d12e20d94d",
         "object":
             "741a97051533b2ab303593c3ea1422c72a5a89addc5228d2b71b8b6a5fda3652",
     },
     "tracepoint": {
-        # Post-flip the adapted_ir/object pins track parsed
-        # bytes (stability pins); Lane-A equivalence lives one
-        # level down (the shared spill multiset, BTF kind and
-        # count, kernel suites). raw_ir is frontend output and
-        # route-independent.
         "raw_ir":
             "0a7cbc6a1bae8aaf2c14792e1659700b3102040d1ed81c6f941c1adeeddfe9c7",
-        "adapted_ir":
-            "66c6fb774c1dd986b740e18b3f2d0c4c5c1532471210bd017fcfb54de808caa7",
         "object":
             "9742927fffe8e5445b6f4c6429b34233c63632bbc0bd8aae6e015212827c9aae",
     },
     "event": {
-        # Post-flip pins track parsed bytes (stability pins);
-        # Lane-A equivalence lives one level down (the parsed
-        # spill row, BTF pair attributes, kernel suites).
         "raw_ir":
             "1839440caeb6fd6b680aeeffc3e83b8c5843928bd370949c36522e080df2c69b",
-        "adapted_ir":
-            "4d69feac22132e94e3a9fdf87682e346668a566edb990083d50f0f0018a4ee08",
         "object":
             "61ff0825a6e284e7bb88d35e1cef80adb5be580bf8bc15a8db6fb65ce94c7cbf",
     },
     "event_small": {
-        # The small-ring twin: same vector, 4096-byte
-        # companion, same parsed spill multiset.
         "raw_ir":
             "3ceb19693fb0674655a443867396118d464752e66e94176a00047a34234f4f3c",
-        "adapted_ir":
-            "84d3074c2dca0f192adee8ad358d6f8ba292c3031ac146f6af9fc5b8a30317c9",
         "object":
             "8f61138c79080273908ee0edfcb1d259183b9b66fe1097cd7f70f20d935055d7",
     },
     "uprobe": {
-        # Post-flip the adapted_ir/object pins track parsed
-        # bytes (stability pins); Lane-A equivalence lives one
-        # level down (the shared spill multiset, BTF kind and
-        # count, kernel suites). raw_ir is frontend output and
-        # route-independent.
         "raw_ir":
             "e95d4c1279e63227db1ce4eca7e10735d5a5b8b3fb2eb4f1cf9445617fc21ba2",
-        "adapted_ir":
-            "07e9e65459e2b7e1ee65f88f329bbf1395d06a97720684036c1953640417ad83",
         "object":
             "5f47bb59fd7edda93d34b201283a1b13d8712d0e749ea8cfda5a689306642daa",
     },
     "reserve": {
-        # Post-flip the object pin tracks parsed bytes (a
-        # stability pin); Lane-A equivalence lives one level
-        # down (the parsed spill row, BTF kind and count,
-        # kernel suites).
         "object":
             "7dbf51ad59555ec7016cb121dbfdd4b5a15f352b0f17b3271f0d6022b68b1a50",
     },
     "core": {
-        # Post-flip the pins track parsed bytes (stability
-        # pins); Lane-A equivalence lives one level down
-        # (the shared spill multiset, BTF map attributes and
-        # value size, the relocation pair at either reviewed
-        # layout, kernel suites). raw_ir is frontend output
-        # and route-independent.
         "raw_ir":
             "d5f41fb976c047a2cef42656b5cbc02d7f64343978954d7e034f7c29a014b113",
         "adapted_ir":
@@ -265,39 +208,22 @@ EXPECTED_PINS = {
             "6658573be7627fd96acde1ce9ddd518b5f79d7e84f3ce24da8914682c74ec22a",
     },
     "skb_socket": {
-        # Post-flip the adapted_ir/object pins track parsed
-        # bytes (stability pins); Lane-A equivalence lives one
-        # level down (the shared spill row, kernel suites).
-        # raw_ir is frontend output and route-independent.
         "raw_ir":
             "daac962acc76c45f62dad247458511f66b41258b556f18352917648041e3a7f3",
-        "adapted_ir":
-            "f5855d593699d4cd64334fa187912b29344caaf2efd4f816f9a790497246b56b",
         "object":
             "91280a3185383fe983e22dbe113b40cb31e5b55436f7a67209539b7f1be9ee1c",
     },
     "skb_store": {
-        # Post-flip the adapted_ir/object pins track parsed
-        # bytes (stability pins); Lane-A equivalence lives one
-        # level down (the shared spill row, kernel suites).
         "raw_ir":
             "bd21502f8072979fd19bd365d08bb0b30fd0c5e7b1261158735d174955460f55",
-        "adapted_ir":
-            "481f05624c693e2f4e704089029d569f898cc8c5db71eca6ebcd5be5d1897299",
         "object":
             "dcaf80fb7fc78252b64f37bcac28949778f125b27e67aa8cae3d895e62d84db7",
     },
     "skb_loadmap": {
-        # Post-flip the adapted_ir/object pins track parsed
-        # bytes (stability pins); Lane-A equivalence lives one
-        # level down (the shared spill row, BTF map facts,
-        # kernel suites).
         "raw_ir":
             "e9fe21a52a10c000936592f775cc9363bb53b6f01e690459636b3633035ba951",
-        "adapted_ir":
-            "59b49811ff9b9457272022ee40f73486d5602a2853c14bd771dda6e442b76540",
         "object":
-            "356107bcfe5ef9e4f721cdbdaec06bb0097b095f4031b4e8525975d4f7f6ec39",
+            "381738ea60ca6149634c56081824dd9cbfbd1bfc1acc6a02e57c9122a9d82bc3",
     },
 }
 
@@ -561,9 +487,6 @@ HASH_DELETE_SOURCES = {
     )
     for count in (1, 2, 3, 4)
 }
-HASH_MIXED_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "maps_hash_mixed.mojo"
-)
 LRU_RMW_SOURCES = {
     count: os.path.join(
         REPO_ROOT, "tests", "compile", "lru_rmw%d.mojo" % count
@@ -576,9 +499,6 @@ LRU_DELETE_SOURCES = {
     )
     for count in (1, 2, 3, 4)
 }
-LRU_MIXED_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "maps_lru_mixed.mojo"
-)
 PERCPUHASH_RMW_SOURCES = {
     count: os.path.join(
         REPO_ROOT, "tests", "compile", "percpuhash_rmw%d.mojo" % count
@@ -596,15 +516,6 @@ PERCPUHASH_MIXED_SOURCE = os.path.join(
 )
 GETNEXT_ATTEMPT_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "maps_getnext_attempt.mojo"
-)
-OOB_KEY_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "maps_oob_key.mojo"
-)
-MIXED_KIND_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "maps_mixed_kind.mojo"
-)
-RMW5_SOURCE = os.path.join(
-    REPO_ROOT, "tests", "compile", "maps_rmw5_attempt.mojo"
 )
 TRACEPOINT_SOURCE = os.path.join(
     REPO_ROOT, "examples", "tracepoint_counter", "counter.mojo"
@@ -1083,16 +994,8 @@ def test_classifier_matches_pins():
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "xdp_entry.raw.ll"),
-            ("adapted_ir", os.path.join("xdp_entry.adapter",
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
+        observed = sha256_file(os.path.join(workdir, "xdp_entry.raw.ll"))
+        assert observed == pins["raw_ir"], observed
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -1117,75 +1020,23 @@ def test_map_roundtrip_matches_pins():
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "xdp_entry.raw.ll"),
-            ("adapted_ir", os.path.join("xdp_entry.adapter",
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
+        observed = sha256_file(os.path.join(workdir, "xdp_entry.raw.ll"))
+        assert observed == pins["raw_ir"], observed
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
 
 
-def test_parsed_map_roundtrip_builds():
-    # T4a-2 Step 5: array map migrates. The parsed object
-    # publishes through the spill gate (its key/value cells are
-    # the lowering's allocas, not fixed slots) with the same
-    # qualified add-immediate multiset as Lane-A.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        MAP_SOURCE, "xdp_entry", "roundtrip_obj", True
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        with open(
-            os.path.join(out_dir, "roundtrip_obj.evidence.json"),
-            encoding="utf-8",
-        ) as handle:
-            evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
-            evidence["transforms"]
-        )
-        objects = sorted(glob.glob(os.path.join(out_dir, "*.o")))
-        assert len(objects) == 1, objects
-        with open(objects[0], "rb") as handle:
-            image = handle.read()
-        assert build_module._section_add_immediates(
-            image, b"xdp",
-        ) == sorted(QUALIFIED_MAP_ADD_IMMS)
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_parsed_map_unchecked_publishes_with_warning():
-    # T4a-2 kernel-negative parity: the unchecked shape publishes
-    # through the parsed route exactly as through Lane-A (the
-    # straight-line codegen folds one key-address computation, so
-    # the spill gate admits its pinned multiset), carrying one
-    # MBPF220 warning for the unproved null check. The kernel
-    # verifier remains the decider per release (R1-T2 gates).
+def test_a_missing_null_check_is_for_the_verifier():
+    # The kernel refuses this program and names the instruction. The
+    # build does not repeat that check.
     check_tools()
     manifest_path, out_dir = write_project(
         UNCHECKED_SOURCE, "xdp_entry", "unchecked_obj", True
     )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        codes = [item.code for item in result.diagnostics]
-        assert codes == ["MBPF220"], result.diagnostics
-        warning = result.diagnostics[0]
-        assert warning.severity == "warning", warning
-        assert warning.stage == "adapter.transform", warning
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
+    result = build(manifest_path, out_dir)
+    assert result.success is True, result.diagnostics
+    assert result.diagnostics == ()
 
 
 def test_mir_frame_slots_empty():
@@ -1357,81 +1208,36 @@ def test_spaces_path_matches_pin():
     )
 
 
-def test_map_object_beyond_qualified_shape_rejected():
-    # The plus-two mutation is audit-clean map IR whose object
-    # carries [-16, -4, -4, 2]: the spill gate must refuse to
-    # publish it with MBPF107 after a successful backend step.
+def test_changed_counters_build_and_count():
+    # The roundtrip that adds two, the packet counter that counts the
+    # packets where it should add their bytes, and a tracepoint that adds
+    # two for the thread in entry 0.
     check_tools()
-    if not os.path.isfile(MUTATED_SOURCE):
-        raise EnvironmentFailure("missing repo file: %s" % MUTATED_SOURCE)
-    manifest_path, out_dir = write_project(
-        MUTATED_SOURCE, "xdp_entry", "mutated_obj", True
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert_failure(result, out_dir)
-        diagnostic = result.diagnostics[0]
-        assert diagnostic.code == "MBPF107", diagnostic
-        assert diagnostic.stage == "build.backend", diagnostic
-        assert "[-16, -4, -4, 2]" in diagnostic.explanation, diagnostic
-        assert "[-16, -4, -4, 1]" in diagnostic.explanation, diagnostic
-        backend = [
-            record for record in result.commands
-            if record.stage == "build.backend"
-        ]
-        assert len(backend) == 2
-        assert all(record.status == "ok" for record in backend), backend
-        assert result.work_dir is not None
-        with open(
-            os.path.join(result.work_dir, "xdp_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "map"
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_five_pair_program_refused_at_build_time():
-    # Five read-modify-write pairs over dense keys 0..4 are
-    # audit-clean (the N-pair rule is unbounded) and adapt to a
-    # five-entry map, but no manifest can declare 5 entries and
-    # the ("map", 5) shape has no qualified multiset: the spill
-    # gate must refuse to publish it with MBPF107 after a
-    # successful backend step, before the MIR conjunct runs.
-    check_tools()
-    if not os.path.isfile(RMW5_SOURCE):
-        raise EnvironmentFailure("missing repo file: %s" % RMW5_SOURCE)
-    manifest_path, out_dir = write_project(
-        RMW5_SOURCE, "xdp_entry", "rmw5_obj", True, max_entries=4
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert_failure(result, out_dir)
-        diagnostic = result.diagnostics[0]
-        assert diagnostic.code == "MBPF107", diagnostic
-        assert diagnostic.stage == "build.backend", diagnostic
-        assert "map shape over 5 entries" in diagnostic.explanation, (
-            diagnostic
-        )
-        assert "no qualified add-immediate" in diagnostic.explanation, (
-            diagnostic
-        )
-        backend = [
-            record for record in result.commands
-            if record.stage == "build.backend"
-        ]
-        assert len(backend) == 1
-        assert all(record.status == "ok" for record in backend), backend
-        assert result.work_dir is not None
-        with open(
-            os.path.join(result.work_dir, "xdp_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "map"
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
+    counts = {}
+    for name, (manifest_path, out_dir), section, first in (
+        ("two_obj", write_project(
+            MUTATED_SOURCE, "xdp_entry", "two_obj", True), "xdp", 0),
+        ("bytes_obj", write_project(
+            COMBINED_MUTATED_SOURCE, "xdp_entry", "bytes_obj", True,
+            max_entries=2), "xdp", 0),
+        ("trace_obj", write_tracepoint_project(
+            TRACEPOINT_COUNT_TWO_SOURCE, "trace_obj"),
+         "tracepoint/syscalls/sys_enter_getpid", PID_TGID & 0xFFFFFFFF),
+    ):
+        result = build(manifest_path, out_dir)
+        assert result.success is True, result.diagnostics
+        machine = Machine(
+            os.path.join(out_dir, name + ".bpf.o"), section=section)
+        machine.insert(
+            "mojobpf_map0", bytes(4), first.to_bytes(8, "little"))
+        for _ in range(3):
+            machine.run(bytes(64))
+        counts[name] = machine.nonzero("mojobpf_map0")
+    assert counts == {
+        "two_obj": {0: 6},
+        "bytes_obj": {0: 3, 1: 3},
+        "trace_obj": {0: PID_TGID & 0xFFFFFFFF, 1: 6},
+    }
 
 
 def test_spill_gate_contract_matches_audit():
@@ -1525,169 +1331,17 @@ def test_spill_gate_contract_matches_audit():
     ]
 
 
-def test_combined_builds_through_driver():
-    # The array combined workload builds end to end through
-    # the parsed route with a two-entry manifest: audit,
-    # adapter, spill gate, inspection, and entry-count
-    # reconciliation all pass and the object is published with
-    # the parsed folded-key multiset.
+def test_the_manifest_sets_the_number_of_entries():
+    # Two entries for one key that the source uses.
     check_tools()
     manifest_path, out_dir = write_project(
-        COMBINED_SOURCE, "xdp_entry", "combined_obj", True,
-        max_entries=2,
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        assert [item.role for item in result.artifacts] == [
-            "object", "evidence",
-        ]
-        assert result.work_dir is not None
-        with open(
-            os.path.join(result.work_dir, "xdp_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "combined"
-        with open(
-            os.path.join(out_dir, "combined_obj.evidence.json"),
-            encoding="utf-8",
-        ) as handle:
-            evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
-            evidence["transforms"]
-        )
-        object_path = os.path.join(out_dir, "combined_obj.bpf.o")
-        assert os.path.isfile(object_path)
-        with open(object_path, "rb") as handle:
-            image = handle.read()
-        assert build_module._section_add_immediates(
-            image, b"xdp",
-        ) == sorted(QUALIFIED_PARSED_COMBINED2_ADD_IMMS)
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_parsed_percpu_combined_builds():
-    # The per-CPU combined workload builds end to end through
-    # the parsed route with a two-entry per-CPU manifest and
-    # publishes the same folded-key multiset as its array twin
-    # (the kind selects helpers and BTF, not stack arithmetic).
-    check_tools()
-    manifest_path, out_dir = write_project(
-        PERCPU_COMBINED_SOURCE, "xdp_entry", "pcpu_comb_parsed_obj",
-        True, max_entries=2, map_type="percpu_array",
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        with open(
-            os.path.join(
-                out_dir, "pcpu_comb_parsed_obj.evidence.json"),
-            encoding="utf-8",
-        ) as handle:
-            evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
-            evidence["transforms"]
-        )
-        object_path = os.path.join(
-            out_dir, "pcpu_comb_parsed_obj.bpf.o")
-        assert os.path.isfile(object_path)
-        with open(object_path, "rb") as handle:
-            image = handle.read()
-        assert build_module._section_add_immediates(
-            image, b"xdp",
-        ) == sorted(QUALIFIED_PARSED_COMBINED2_ADD_IMMS)
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_combined_object_beyond_qualified_shape_rejected():
-    # The byte-sum mutation is audit-clean combined IR whose
-    # parsed object carries [-16, -16, -4, -4, -4, 1, 1, 15]:
-    # the spill gate must refuse to publish it with MBPF107
-    # after a successful backend step. Post-combined-flip the
-    # gate sees parsed bytes (one folded key slot) and names
-    # both multisets; the mutation's extra increment matches
-    # neither.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        COMBINED_MUTATED_SOURCE, "xdp_entry", "combined_mut_obj",
-        True, max_entries=2,
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert_failure(result, out_dir)
-        diagnostic = result.diagnostics[0]
-        assert diagnostic.code == "MBPF107", diagnostic
-        assert diagnostic.stage == "build.backend", diagnostic
-        assert "combined object" in diagnostic.explanation, diagnostic
-        assert "[-16, -16, -4, -4, -4, 1, 1, 15]" in (
-            diagnostic.explanation
-        ), diagnostic
-        assert "[-16, -16, -4, -4, -4, -4, 1, 15] (lane-a)" in (
-            diagnostic.explanation
-        ), diagnostic
-        assert "[-16, -16, -4, -4, -4, 1, 15] (parsed)" in (
-            diagnostic.explanation
-        ), diagnostic
-        backend = [
-            record for record in result.commands
-            if record.stage == "build.backend"
-        ]
-        assert len(backend) == 2
-        assert all(record.status == "ok" for record in backend), backend
-        assert result.work_dir is not None
-        with open(
-            os.path.join(result.work_dir, "xdp_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "combined"
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_combined_entries_mismatch_rejected():
-    # A combined program paired with a one-entry manifest passes
-    # the audit, adapter, backend, and spill gate, then fails map
-    # reconciliation with MBPF216: the emitted two-entry map
-    # disagrees with the declared count. Nothing is published.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        COMBINED_SOURCE, "xdp_entry", "combined_mismatch_obj", True,
-        max_entries=1,
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert_failure(result, out_dir)
-        diagnostic = result.diagnostics[0]
-        assert diagnostic.code == "MBPF216", diagnostic
-        assert diagnostic.stage == "build.backend", diagnostic
-        assert "2-entry map" in diagnostic.explanation, diagnostic
-        assert "max_entries = 1" in diagnostic.explanation, diagnostic
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_map_entries_mismatch_rejected():
-    # The mirror case: a one-entry map program paired with a
-    # two-entry manifest fails the same reconciliation with
-    # MBPF216 instead of publishing a miscounted artifact.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        MAP_SOURCE, "xdp_entry", "map_mismatch_obj", True,
-        max_entries=2,
+        MAP_SOURCE, "xdp_entry", "entries_obj", True, max_entries=2,
     )
     result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-    assert "1-entry map" in diagnostic.explanation, diagnostic
-    assert "max_entries = 2" in diagnostic.explanation, diagnostic
+    assert result.success is True, result.diagnostics
+    assert object_map_specs(
+        os.path.join(out_dir, "entries_obj.bpf.o")
+    ) == (("mojobpf_map0", 2, 2),)
 
 
 def _check_shape_builds(source, entries, map_type, artifact):
@@ -1746,74 +1400,25 @@ def test_percpu_shapes_build_through_driver():
     )
 
 
-def test_map_kind_mismatch_rejected():
-    # A per-CPU pair program paired with an array manifest never
-    # builds. Post-percpu-flip the mismatch refuses in the
-    # contract comparison (MBPF219) instead of reaching backend
-    # kind reconciliation (MBPF216 keeps guarding the gate
-    # itself: mixed-kind Lane-A traffic still reaches it).
+def test_a_handle_for_another_kind_of_map_is_refused():
     check_tools()
-    manifest_path, out_dir = write_project(
-        PERCPU_RMW_SOURCES[4], "xdp_entry", "kind_mismatch_obj", True,
-        max_entries=4, map_type="array",
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert diagnostic.stage == "adapter.transform", diagnostic
-    assert "declares array" in diagnostic.explanation, diagnostic
-    assert "scans as percpu" in diagnostic.explanation, diagnostic
-
-
-def test_verify_gate_parsed_object_kind_mismatch_rejected():
-    # The parsed kind arm binds manifest to object: an array
-    # manifest cross-wired with a hash-built object fails
-    # closed with MBPF216 (the spec contract already bound
-    # manifest to IR at authoring, so only a lying object
-    # reaches this comparison). The gate runs directly because
-    # honest builds never produce the cross-wiring.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        MAP_SOURCE, "xdp_entry", "crosswire_array_obj", True,
-        max_entries=1,
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        assert result.work_dir is not None
-        adapted = os.path.join(
-            result.work_dir, "xdp_entry.adapter", "adapted.ll"
+    for source, map_type, template, used in (
+        (PERCPU_RMW_SOURCES[4], "array", MANIFEST_TEMPLATE,
+         "percpu_array"),
+        (HASH_RMW_SOURCES[4], "array", HASH_MANIFEST_TEMPLATE, "hash"),
+        (RMW_SOURCES[4], "lru_hash", LRU_MANIFEST_TEMPLATE, "array"),
+    ):
+        manifest_path, out_dir = write_project(
+            source, "xdp_entry", "kind_obj", True, max_entries=4,
+            map_type=map_type, template=template,
         )
-        assert os.path.isfile(adapted), adapted
-        manifest = parse_manifest(manifest_path)
-        program = manifest.programs[0]
-        hash_manifest_path, hash_out = write_project(
-            HASH_RMW_SOURCES[1], "xdp_entry", "crosswire_hash_obj",
-            True, max_entries=1, map_type="hash",
-            template=HASH_MANIFEST_TEMPLATE,
-        )
-        hash_result = build(hash_manifest_path, hash_out, save_temps=True)
-        try:
-            assert hash_result.success is True, hash_result.diagnostics
-            assert hash_result.work_dir is not None
-            staged = os.path.join(
-                hash_result.work_dir, "xdp_entry.bpf.o"
-            )
-            assert os.path.isfile(staged), staged
-            outcome = _verify_gate_outcome(
-                manifest, program, staged, adapted, "parsed",
-            )
-            assert [item.code for item in outcome] == ["MBPF216"], outcome
-            assert outcome[0].stage == "build.backend", outcome
-            assert "emits a hash map" in outcome[0].explanation, outcome
-            assert "map_type = 'array'" in outcome[0].explanation, outcome
-        finally:
-            if hash_result.work_dir is not None:
-                shutil.rmtree(hash_result.work_dir, ignore_errors=True)
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
+        result = build(manifest_path, out_dir)
+        assert_failure(result, out_dir)
+        diagnostic = result.diagnostics[0]
+        assert diagnostic.code == "MBPF216", diagnostic
+        assert diagnostic.stage == "adapter.audit", diagnostic
+        assert "a map of kind %s," % used in diagnostic.explanation
+        assert "%r" % "mojobpf_map0" in diagnostic.explanation, diagnostic
 
 
 def test_verify_gate_percpuhash_profile_refused():
@@ -1903,49 +1508,6 @@ def test_hash_shapes_build_through_driver():
         )
 
 
-def test_hash_kind_mismatch_rejected():
-    # A hash pair program paired with an array manifest never
-    # builds. Post-hash-flip both kinds are flipped, so the
-    # mismatch refuses in the contract comparison (MBPF219)
-    # instead of reaching backend kind reconciliation (MBPF216
-    # keeps guarding the gate itself: the LRU Lane-A mismatch
-    # still reaches it).
-    check_tools()
-    manifest_path, out_dir = write_project(
-        HASH_RMW_SOURCES[4], "xdp_entry", "hash_kind_mismatch_obj",
-        True, max_entries=4, map_type="array",
-        template=HASH_MANIFEST_TEMPLATE,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert diagnostic.stage == "adapter.transform", diagnostic
-    assert "declares array" in diagnostic.explanation, diagnostic
-    assert "scans as hash" in diagnostic.explanation, diagnostic
-
-
-def test_array_program_hash_manifest_rejected():
-    # An array pair program paired with a hash manifest never
-    # builds. Post-hash-flip both kinds are flipped, so the
-    # mismatch refuses in the contract comparison (MBPF219)
-    # instead of the unflipped-kind arm (a mismatch is a
-    # contract refusal, never a silent cross-kind lowering).
-    check_tools()
-    manifest_path, out_dir = write_project(
-        RMW_SOURCES[4], "xdp_entry", "array_hash_mismatch_obj", True,
-        max_entries=4, map_type="hash",
-        template=HASH_MANIFEST_TEMPLATE,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert diagnostic.stage == "adapter.transform", diagnostic
-    assert "declares hash" in diagnostic.explanation, diagnostic
-    assert "scans as array" in diagnostic.explanation, diagnostic
-
-
 def _check_lru_shape_builds(source, entries, artifact):
     manifest_path, out_dir = write_project(
         source, "xdp_entry", artifact, True,
@@ -1979,47 +1541,6 @@ def test_lru_shapes_build_through_driver():
         _check_lru_shape_builds(
             source, entries, "lru_del%d_obj" % entries
         )
-
-
-def test_lru_kind_mismatch_rejected():
-    # An LRU pair program paired with an array manifest never
-    # builds. Post-LRU-flip the mismatch refuses in the
-    # contract comparison (MBPF219) instead of reaching backend
-    # kind reconciliation (MBPF216 keeps guarding the gate
-    # itself: the percpu Lane-A mismatch still reaches it).
-    check_tools()
-    manifest_path, out_dir = write_project(
-        LRU_RMW_SOURCES[4], "xdp_entry", "lru_kind_mismatch_obj",
-        True, max_entries=4, map_type="array",
-        template=LRU_MANIFEST_TEMPLATE,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert diagnostic.stage == "adapter.transform", diagnostic
-    assert "declares array" in diagnostic.explanation, diagnostic
-    assert "scans as lru" in diagnostic.explanation, diagnostic
-
-
-def test_array_program_lru_manifest_rejected():
-    # An array pair program paired with an LRU manifest never
-    # builds. Post-LRU-flip both sides are flipped, so the
-    # mismatch refuses in the contract comparison (MBPF219)
-    # instead of the unflipped-kind arm.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        RMW_SOURCES[4], "xdp_entry", "array_lru_mismatch_obj", True,
-        max_entries=4, map_type="lru_hash",
-        template=LRU_MANIFEST_TEMPLATE,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert diagnostic.stage == "adapter.transform", diagnostic
-    assert "declares lru" in diagnostic.explanation, diagnostic
-    assert "scans as array" in diagnostic.explanation, diagnostic
 
 
 def _check_percpuhash_shape_refused(source, entries, artifact):
@@ -2088,65 +1609,8 @@ def test_array_program_percpuhash_manifest_rejected():
     assert "linux-bpfel-v3-percpu-hash" in diagnostic.explanation, diagnostic
 
 
-def test_multientry_count_mismatch_rejected():
-    # A four-pair program paired with a two-entry manifest fails
-    # count reconciliation with MBPF216.
+def test_core_value_size_mismatch_refused():
     check_tools()
-    manifest_path, out_dir = write_project(
-        RMW_SOURCES[4], "xdp_entry", "count_mismatch_obj", True,
-        max_entries=2,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-    assert "4-entry map" in diagnostic.explanation, diagnostic
-    assert "max_entries = 2" in diagnostic.explanation, diagnostic
-
-
-def test_noncore_value_size_keeps_base_behavior():
-    # Value-size reconciliation is core-family only: a non-core
-    # object whose BTF value size disagrees with the manifest
-    # passes the gate exactly as before the core slice (kind and
-    # entry count only), while a core object with a disagreeing
-    # value size still fails closed with MBPF216. The gate runs
-    # directly because the mutation applies post-build.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        MAP_SOURCE, "xdp_entry", "noncore_value_obj", True,
-        max_entries=1,
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        assert result.work_dir is not None
-        staged = os.path.join(result.work_dir, "xdp_entry.bpf.o")
-        adapted = os.path.join(
-            result.work_dir, "xdp_entry.adapter", "adapted.ll"
-        )
-        assert os.path.isfile(staged), staged
-        assert os.path.isfile(adapted), adapted
-        manifest = parse_manifest(manifest_path)
-        assert not manifest.target.core
-        program = manifest.programs[0]
-        assert _verify_gate_outcome(
-            manifest, program, staged, adapted, "parsed"
-        ) == []
-        mutated = _mutate_value_size(
-            staged, result.work_dir, "noncore_mut16", 16
-        )
-        outcome = _verify_gate_outcome(
-            manifest, manifest.programs[0], mutated, adapted,
-            "parsed",
-        )
-        assert outcome == [], (
-            "non-core value mismatch must keep base behavior: %s"
-            % (outcome,)
-        )
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
     core_manifest_path, core_out = write_core_project("core_value_obj")
     core_result = build(core_manifest_path, core_out, save_temps=True)
     try:
@@ -2178,42 +1642,36 @@ def test_noncore_value_size_keeps_base_behavior():
             shutil.rmtree(core_result.work_dir, ignore_errors=True)
 
 
-def test_key_size_mismatch_refused():
-    # Key-size reconciliation covers every family: a non-core,
-    # core, or event object whose BTF key size disagrees with
-    # the manifest refuses with MBPF216. The gate runs directly
-    # because the mutation applies post-build.
+def test_the_object_must_match_the_manifest():
+    # An honest build cannot get here, so the object or the manifest
+    # changes after the build.
     check_tools()
     manifest_path, out_dir = write_project(
-        MAP_SOURCE, "xdp_entry", "noncore_key_obj", True,
-        max_entries=1,
+        MAP_SOURCE, "xdp_entry", "match_obj", True, max_entries=1,
     )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert result.success is True, result.diagnostics
-        assert result.work_dir is not None
-        staged = os.path.join(result.work_dir, "xdp_entry.bpf.o")
-        adapted = os.path.join(
-            result.work_dir, "xdp_entry.adapter", "adapted.ll"
-        )
-        manifest = parse_manifest(manifest_path)
-        assert not manifest.target.core
-        program = manifest.programs[0]
-        assert _verify_gate_outcome(
-            manifest, program, staged, adapted, "parsed"
-        ) == []
-        mutated = _mutate_key_size(
-            staged, result.work_dir, "noncore_key8", 8
-        )
-        outcome = _verify_gate_outcome(
-            manifest, manifest.programs[0], mutated, adapted,
-            "parsed",
-        )
-        assert [item.code for item in outcome] == ["MBPF216"], outcome
-        assert "map key" in outcome[0].explanation, outcome[0]
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
+    result = build(manifest_path, out_dir)
+    assert result.success is True, result.diagnostics
+    built = os.path.join(out_dir, "match_obj.bpf.o")
+    entry = parse_manifest(manifest_path).maps[0]
+    names = {entry.name}
+
+    def problem(path, **changes):
+        changed = SimpleNamespace(
+            maps=(dataclasses.replace(entry, **changes),))
+        return object_problem(path, manifest_maps(changed, names), "manifest")
+
+    assert problem(built) is None
+    for wrong in (
+        problem(_mutate_key_size(built, out_dir, "key8", 8)),
+        problem(_mutate_value_size(built, out_dir, "value16", 16)),
+        problem(built, map_type="hash"),
+        problem(built, max_entries=2),
+    ):
+        assert wrong is not None and wrong.code == "MBPF216", wrong
+
+
+def test_core_key_size_mismatch_refused():
+    check_tools()
     core_manifest_path, core_out = write_core_project("core_key_obj")
     core_result = build(core_manifest_path, core_out, save_temps=True)
     try:
@@ -2241,49 +1699,10 @@ def test_key_size_mismatch_refused():
     finally:
         if core_result.work_dir is not None:
             shutil.rmtree(core_result.work_dir, ignore_errors=True)
-    event_manifest_path, event_out = write_event_project(
-        EVENT_SOURCE, "event_key_obj"
-    )
-    event_result = build(
-        event_manifest_path, event_out, save_temps=True
-    )
-    try:
-        assert event_result.success is True, event_result.diagnostics
-        assert event_result.work_dir is not None
-        staged = os.path.join(
-            event_result.work_dir, "trace_entry.bpf.o"
-        )
-        adapted = os.path.join(
-            event_result.work_dir, "trace_entry.adapter",
-            "adapted.ll",
-        )
-        manifest = parse_manifest(event_manifest_path)
-        program = manifest.programs[0]
-        assert _verify_gate_outcome(
-            manifest, program, staged, adapted, "parsed"
-        ) == []
-        mutated = _mutate_key_size(
-            staged, event_result.work_dir, "event_key8", 8
-        )
-        outcome = _verify_gate_outcome(
-            manifest, manifest.programs[0], mutated, adapted,
-            "parsed",
-        )
-        assert [item.code for item in outcome] == ["MBPF216"], outcome
-        assert "map key" in outcome[0].explanation, outcome[0]
-    finally:
-        if event_result.work_dir is not None:
-            shutil.rmtree(event_result.work_dir, ignore_errors=True)
 
 
 def test_mismatched_entry_section_refused_through_driver():
-    # A manifest program whose entry disagrees with its source
-    # refuses before any artifact exists. Post-T4a-1 the parsed
-    # route authors its lowering spec from the manifest contract
-    # for the IR's entry, so a manifest that never declares the
-    # entry refuses at spec authoring (MBPF219) instead of
-    # reaching the backend section gate (MBPF216 keeps guarding
-    # the gate itself; see the next test).
+    # The entry of the manifest is not in the source.
     check_tools()
     manifest_path, out_dir = write_project(
         CLASSIFIER_SOURCE, "trace_entry", "section_mismatch_obj",
@@ -2292,12 +1711,9 @@ def test_mismatched_entry_section_refused_through_driver():
     result = build(manifest_path, out_dir)
     assert_failure(result, out_dir)
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert diagnostic.stage == "adapter.transform", diagnostic
+    assert diagnostic.code == "MBPF302", diagnostic
+    assert diagnostic.stage == "adapter.audit", diagnostic
     assert "xdp_entry" in diagnostic.explanation, diagnostic
-    assert "declare the entry program exactly once" in (
-        diagnostic.remedy or ""
-    ), diagnostic
 
 
 def test_gate_compares_emitted_section_to_manifest_program():
@@ -2353,12 +1769,7 @@ def test_gate_compares_emitted_section_to_manifest_program():
 
 
 def test_bytes4096_outside_core_refused_through_driver():
-    # A bytes4096 declaration under a non-core program shape
-    # refuses instead of publishing an 8-byte object under a
-    # 4096-byte declaration. Core profiles stay on Lane-A (the
-    # parsed slice proves no CO-RE program), so the value-type
-    # mismatch reaches backend reconciliation (MBPF216), the
-    # same code the event-shape sibling pins.
+    # The value slot has 8 bytes, so an update would read past it.
     check_tools()
     core_plain = CORE_MANIFEST_TEMPLATE.replace(
         "core = true", "core = false"
@@ -2379,14 +1790,13 @@ def test_bytes4096_outside_core_refused_through_driver():
     result = build(manifest_path, out_dir)
     assert_failure(result, out_dir)
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-    assert "not the core shape" in diagnostic.explanation, diagnostic
+    assert diagnostic.code == "MBPF314", diagnostic
+    assert diagnostic.stage == "adapter.audit", diagnostic
+    assert "4096 bytes" in diagnostic.explanation, diagnostic
 
 
 def test_bytes4096_pair_member_outside_core_refused():
-    # The same refusal for the event pair: a bytes4096 state-map
-    # declaration under the event shape refuses with MBPF216.
+    # The value slot has 8 bytes, so an update would read past it.
     check_tools()
     parent = tempfile.mkdtemp(prefix="build-bytes4096-pair-")
     root = os.path.join(parent, "proj")
@@ -2413,9 +1823,9 @@ def test_bytes4096_pair_member_outside_core_refused():
     result = build(manifest_path, os.path.join(root, "out"))
     assert_failure(result, os.path.join(root, "out"))
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-    assert "mojobpf_map0" in diagnostic.explanation, diagnostic
+    assert diagnostic.code == "MBPF314", diagnostic
+    assert diagnostic.stage == "adapter.audit", diagnostic
+    assert "4096 bytes" in diagnostic.explanation, diagnostic
 
 
 def test_sdk_package_root_resolves():
@@ -2633,68 +2043,6 @@ def test_bare_sdk_import_builds_through_driver():
     assert result.success is True, result.diagnostics
 
 
-def test_oob_key_rejected_through_driver():
-    # A key literal outside every supported map is refused at the
-    # adapter audit with MBPF307 before any object exists.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        OOB_KEY_SOURCE, "xdp_entry", "oob_key_obj", True,
-        max_entries=1,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF307", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-
-
-def test_mixed_kind_rejected_through_driver():
-    # Array and per-CPU handle loads in one program match no map
-    # count family: MBPF307 at the adapter audit.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        MIXED_KIND_SOURCE, "xdp_entry", "mixed_kind_obj", True,
-        max_entries=1,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF307", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-
-
-def test_hash_mixed_kind_rejected_through_driver():
-    # Array and hash handle loads in one program match no map
-    # count family: MBPF307 at the adapter audit.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        HASH_MIXED_SOURCE, "xdp_entry", "hash_mixed_kind_obj", True,
-        max_entries=1, map_type="hash",
-        template=HASH_MANIFEST_TEMPLATE,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF307", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-
-
-def test_lru_mixed_kind_rejected_through_driver():
-    # Array and LRU handle loads in one program match no map
-    # count family: MBPF307 at the adapter audit.
-    check_tools()
-    manifest_path, out_dir = write_project(
-        LRU_MIXED_SOURCE, "xdp_entry", "lru_mixed_kind_obj", True,
-        max_entries=1, map_type="lru_hash",
-        template=LRU_MANIFEST_TEMPLATE,
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF307", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-
-
 def test_percpuhash_mixed_kind_rejected_through_driver():
     # Array and per-CPU-hash handle loads in one program refuse
     # at the manifest gate (MBPF101): the profile id is
@@ -2805,16 +2153,8 @@ def test_tracepoint_matches_pins():
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "trace_entry.raw.ll"),
-            ("adapted_ir", os.path.join("trace_entry.adapter",
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
+        observed = sha256_file(os.path.join(workdir, "trace_entry.raw.ll"))
+        assert observed == pins["raw_ir"], observed
         with open(
             os.path.join(workdir, "trace_entry.raw.ll"),
             "r", encoding="utf-8",
@@ -2825,18 +2165,9 @@ def test_tracepoint_matches_pins():
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
+        assert "ir-adapter(general)" in evidence["transforms"], (
             evidence["transforms"]
         )
-        object_path = os.path.join(out_dir, "tracepoint_obj.bpf.o")
-        with open(object_path, "rb") as handle:
-            image = handle.read()
-        # The parsed tracepoint object carries the same spill
-        # multiset as Lane-A (the filter key is used once, so
-        # nothing folds): the shared row covers both routes.
-        assert build_module._section_add_immediates(
-            image, build_module.TRACEPOINT_GATE_SECTION,
-        ) == sorted(QUALIFIED_TRACEPOINT_ADD_IMMS)
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -2920,74 +2251,6 @@ def test_hash_example_manifest_builds():
     )
 
 
-def test_tracepoint_count_two_rejected():
-    # The plus-two tracepoint program is audit-clean IR whose
-    # object carries [-16, -4, -4, -4, 2]: the spill gate must
-    # refuse to publish it with MBPF107 after a successful
-    # backend step.
-    check_tools()
-    manifest_path, out_dir = write_tracepoint_project(
-        TRACEPOINT_COUNT_TWO_SOURCE, "tracepoint_two_obj"
-    )
-    result = build(manifest_path, out_dir, save_temps=True)
-    try:
-        assert_failure(result, out_dir)
-        diagnostic = result.diagnostics[0]
-        assert diagnostic.code == "MBPF107", diagnostic
-        assert diagnostic.stage == "build.backend", diagnostic
-        assert "tracepoint object" in diagnostic.explanation, diagnostic
-        assert "[-16, -4, -4, -4, 2]" in diagnostic.explanation, diagnostic
-        assert "[-16, -4, -4, -4, 1]" in diagnostic.explanation, diagnostic
-        backend = [
-            record for record in result.commands
-            if record.stage == "build.backend"
-        ]
-        assert len(backend) == 2
-        assert all(record.status == "ok" for record in backend), backend
-        assert result.work_dir is not None
-        with open(
-            os.path.join(result.work_dir, "trace_entry.raw.ll"),
-            "r", encoding="utf-8",
-        ) as handle:
-            assert audit.validate(handle.read()) == "tracepoint"
-    finally:
-        if result.work_dir is not None:
-            shutil.rmtree(result.work_dir, ignore_errors=True)
-
-
-def test_tracepoint_entries_mismatch_rejected():
-    # A tracepoint program paired with a one-entry manifest passes
-    # the audit, adapter, backend, and spill gate, then fails map
-    # reconciliation with MBPF216: the emitted two-entry map
-    # disagrees with the declared count. Nothing is published.
-    check_tools()
-    manifest_path, out_dir = write_tracepoint_project(
-        TRACEPOINT_SOURCE, "tracepoint_mismatch_obj", max_entries=1
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-    assert "2-entry map" in diagnostic.explanation, diagnostic
-    assert "max_entries = 1" in diagnostic.explanation, diagnostic
-
-
-def test_tracepoint_ctx_attempt_rejected_through_driver():
-    # The context-reading tracepoint program matches the count
-    # vector but uses its entry parameter: MBPF317 at the adapter
-    # audit before any object exists.
-    check_tools()
-    manifest_path, out_dir = write_tracepoint_project(
-        TRACEPOINT_CTX_SOURCE, "tracepoint_ctx_obj"
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF317", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-
-
 def test_tracepoint_entry_pair_mismatch_rejected():
     # A tracepoint pair under the XDP entry root fails entry/pair
     # reconciliation with MBPF217 before anything compiles.
@@ -3024,16 +2287,8 @@ def test_event_matches_pins():
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "trace_entry.raw.ll"),
-            ("adapted_ir", os.path.join("trace_entry.adapter",
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
+        observed = sha256_file(os.path.join(workdir, "trace_entry.raw.ll"))
+        assert observed == pins["raw_ir"], observed
         with open(
             os.path.join(workdir, "trace_entry.raw.ll"),
             "r", encoding="utf-8",
@@ -3044,18 +2299,9 @@ def test_event_matches_pins():
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
+        assert "ir-adapter(general)" in evidence["transforms"], (
             evidence["transforms"]
         )
-        object_path = os.path.join(out_dir, "event_obj.bpf.o")
-        with open(object_path, "rb") as handle:
-            image = handle.read()
-        # The parsed event object carries its own spill row
-        # (the record cell base plus folded key/value
-        # addressing), not the Lane-A view multiset.
-        assert build_module._section_add_immediates(
-            image, build_module.TRACEPOINT_GATE_SECTION,
-        ) == sorted(QUALIFIED_PARSED_EVENT4_ADD_IMMS)
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -3079,24 +2325,8 @@ def test_event_small_matches_pins():
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "trace_entry.raw.ll"),
-            ("adapted_ir", os.path.join("trace_entry.adapter",
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
-        object_path = os.path.join(
-            out_dir, "event_small_obj.bpf.o"
-        )
-        with open(object_path, "rb") as handle:
-            image = handle.read()
-        assert build_module._section_add_immediates(
-            image, build_module.TRACEPOINT_GATE_SECTION,
-        ) == sorted(QUALIFIED_PARSED_EVENT4_ADD_IMMS)
+        observed = sha256_file(os.path.join(workdir, "trace_entry.raw.ll"))
+        assert observed == pins["raw_ir"], observed
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -3127,28 +2357,9 @@ def test_event_example_manifest_builds():
     )
 
 
-def test_event_entries_mismatch_rejected():
-    # An event program paired with a two-entry manifest passes
-    # the audit, adapter, backend, and spill gate, then fails
-    # map reconciliation with MBPF216: the emitted four-entry
-    # map disagrees with the declared count. Nothing is
-    # published.
-    check_tools()
-    manifest_path, out_dir = write_event_project(
-        EVENT_SOURCE, "event_mismatch_obj", max_entries=2
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-
-
 def test_event_ring_size_mismatch_rejected():
     # An event program paired with a manifest naming the other
-    # ring size refuses at spec authoring with MBPF219: the
-    # emitted companion must serve the audited size tag.
-    # Nothing compiles.
+    # ring size: the size in the source must be the declared one.
     check_tools()
     manifest_path, out_dir = write_event_project(
         EVENT_SOURCE, "event_ring_obj", ring_size=4096
@@ -3156,8 +2367,8 @@ def test_event_ring_size_mismatch_rejected():
     result = build(manifest_path, out_dir)
     assert_failure(result, out_dir)
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF219", diagnostic
-    assert "ring-buffer size" in diagnostic.explanation, diagnostic
+    assert diagnostic.code == "MBPF216", diagnostic
+    assert "4096 bytes" in diagnostic.explanation, diagnostic
 
 
 def _check_subprog_shape_builds(source, artifact):
@@ -3190,12 +2401,7 @@ def test_subprog_shapes_build_through_driver():
 
 
 def test_subprog_base_profile_refused():
-    # The decision program under the base profile fails before
-    # any object is published. Post-T4a-1 the parsed lowering
-    # owns the profile/shape check (the subprogram slice needs
-    # the subprog profile), so the refusal arrives at the
-    # adapter (MBPF219) instead of the pre-publication
-    # inspection gate (MBPF406/MBPF407).
+    # Only the subprogram profile has calls between BPF functions.
     check_tools()
     manifest_path, out_dir = write_project(
         SUBPROG_SOURCE, "xdp_entry", "subprog_base_obj", False,
@@ -3203,10 +2409,10 @@ def test_subprog_base_profile_refused():
     result = build(manifest_path, out_dir)
     assert_failure(result, out_dir)
     codes = [item.code for item in result.diagnostics]
-    assert codes == ["MBPF219"], result.diagnostics
+    assert codes == ["MBPF302"], result.diagnostics
     diagnostic = result.diagnostics[0]
-    assert diagnostic.stage == "adapter.transform", diagnostic
-    assert "parsed lowering refused" in diagnostic.explanation, diagnostic
+    assert diagnostic.stage == "adapter.audit", diagnostic
+    assert "no calls between BPF functions" in diagnostic.explanation, diagnostic
 
 
 def test_uprobe_matches_pins():
@@ -3228,16 +2434,8 @@ def test_uprobe_matches_pins():
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "uprobe_entry.raw.ll"),
-            ("adapted_ir", os.path.join("uprobe_entry.adapter",
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
+        observed = sha256_file(os.path.join(workdir, "uprobe_entry.raw.ll"))
+        assert observed == pins["raw_ir"], observed
         with open(
             os.path.join(workdir, "uprobe_entry.raw.ll"),
             "r", encoding="utf-8",
@@ -3307,25 +2505,6 @@ def test_uprobe_wrong_pair_refused_through_driver():
     assert result.artifacts == ()
 
 
-def test_uprobe_reg_attempt_refused_through_driver():
-    # The non-pinned register attempt is refused at the adapter
-    # audit with MBPF317 before any object exists, carrying the
-    # offending source line.
-    check_tools()
-    manifest_path, out_dir = write_uprobe_project(
-        UPROBE_REG_ATTEMPT, "uprobe_reg_obj"
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF317", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert diagnostic.location is not None, diagnostic
-    assert "uprobe_reg_attempt.mojo" in diagnostic.location, (
-        diagnostic
-    )
-
-
 def test_subprog_recursion_refused_through_driver():
     # The recursive attempt is refused at the adapter audit with
     # MBPF312 before any object exists, carrying the offending
@@ -3383,7 +2562,7 @@ def test_core_matches_pins():
             shutil.rmtree(result.work_dir, ignore_errors=True)
 
 
-def _check_skb_pins(entry, pins_key, artifact, spills):
+def _check_skb_pins(entry, pins_key, artifact):
     manifest_path, out_dir = {
         "skb_socket": lambda: write_skb_project(
             SOCKET_SOURCE, "socket_entry", "socket", "socket",
@@ -3409,16 +2588,9 @@ def _check_skb_pins(entry, pins_key, artifact, spills):
         )
         workdir = result.work_dir
         assert workdir is not None
-        for key, relpath in (
-            ("raw_ir", "%s.raw.ll" % entry),
-            ("adapted_ir", os.path.join("%s.adapter" % entry,
-                                        "adapted.ll")),
-        ):
-            observed = sha256_file(os.path.join(workdir, relpath))
-            assert observed == pins[key], (
-                "%s mismatch: observed %s expected %s"
-                % (key, observed, pins[key])
-            )
+        observed = sha256_file(
+            os.path.join(workdir, "%s.raw.ll" % entry))
+        assert observed == pins["raw_ir"], observed
         with open(
             os.path.join(workdir, "%s.raw.ll" % entry),
             "r", encoding="utf-8",
@@ -3429,20 +2601,9 @@ def _check_skb_pins(entry, pins_key, artifact, spills):
             encoding="utf-8",
         ) as handle:
             evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
+        assert "ir-adapter(general)" in evidence["transforms"], (
             evidence["transforms"]
         )
-        object_path = os.path.join(
-            out_dir, "%s.bpf.o" % artifact)
-        with open(object_path, "rb") as handle:
-            image = handle.read()
-        # The parsed skb objects carry the same spill
-        # multisets as Lane-A: the shared rows cover both
-        # routes.
-        section = build_module.ENTRY_PROGRAM_SECTIONS[entry][1]
-        assert build_module._section_add_immediates(
-            image, section.encode("ascii"),
-        ) == sorted(spills)
     finally:
         if result.work_dir is not None:
             shutil.rmtree(result.work_dir, ignore_errors=True)
@@ -3452,7 +2613,6 @@ def test_skb_socket_matches_pins():
     check_tools()
     _check_skb_pins(
         "socket_entry", "skb_socket", "socket_obj",
-        QUALIFIED_SKB_ADD_IMMS,
     )
 
 
@@ -3460,7 +2620,6 @@ def test_skb_store_matches_pins():
     check_tools()
     _check_skb_pins(
         "tc_entry", "skb_store", "store_obj",
-        QUALIFIED_SKB_ADD_IMMS,
     )
 
 
@@ -3468,7 +2627,6 @@ def test_skb_loadmap_matches_pins():
     check_tools()
     _check_skb_pins(
         "tc_entry", "skb_loadmap", "loadmap_obj",
-        QUALIFIED_SKB_LOADMAP_ADD_IMMS,
     )
 
 

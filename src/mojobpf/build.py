@@ -263,6 +263,7 @@ from .sdk import SDK_VERSION
 from .source_maps import (
     declared_maps,
     has_source_maps,
+    manifest_maps,
     manifest_problem,
     object_problem,
     sources_declare_maps,
@@ -426,8 +427,8 @@ REGISTRY_PROGRAM_SECTIONS = frozenset(
 # Transform names attested in build evidence, in pipeline order. The
 # adapter entry names the route that produced the IR, so evidence
 # always records which transform ran: ``ir-adapter(parsed)``,
-# ``ir-adapter(lane-a)`` or ``ir-adapter(general)`` (programs with
-# source-declared maps).
+# ``ir-adapter(lane-a)`` or ``ir-adapter(general)`` (every program
+# without CO-RE relocations).
 ADAPTER_ROUTES = ("parsed", "lane-a", "general")
 
 
@@ -2209,15 +2210,14 @@ def _same_phi(raw: str, other: str) -> bool:
 
 
 def _debug_aligns(
-    raw_lines: list[str], g1_lines: list[str],
-    any_phi_order: bool = False,
+    raw_lines: list[str], g1_lines: list[str]
 ) -> bool:
     """Check the line-table re-emit against the audited IR.
 
     Every code line must equal the re-emitted line at the same
-    number once ``!dbg`` attachments are stripped
-    (``any_phi_order`` ignores the order of ``phi`` edges, for
-    programs with source-declared maps); blank and metadata lines may differ freely position for position (the
+    number once ``!dbg`` attachments are stripped, except that
+    ``phi`` edges may have another order; blank and metadata
+    lines may differ freely position for position (the
     metadata layout shifts under ``-g1``), and extra re-emitted
     lines must all be blank or metadata. Only then does an audit
     "line N" name the same instruction in both files, which is
@@ -2230,9 +2230,7 @@ def _debug_aligns(
             continue
         other = _DBG_STRIP_RE.sub("", g1_lines[index])
         if _is_code_line(raw) or _is_code_line(other):
-            if raw != other and not (
-                any_phi_order and _same_phi(raw, other)
-            ):
+            if raw != other and not _same_phi(raw, other):
                 return False
     for extra in g1_lines[len(raw_lines):]:
         if _is_code_line(extra):
@@ -2422,7 +2420,6 @@ def _enrich_audit_diagnostics(
     spawn_env: dict[str, str] | None = None,
     spawn_unset: tuple[str, ...] | None = None,
     snapshot: BuildSnapshot | None = None,
-    any_phi_order: bool = False,
 ) -> None:
     """Rewrite audit locations to source file:line excerpts.
 
@@ -2449,7 +2446,7 @@ def _enrich_audit_diagnostics(
     candidates = [
         position
         for position, diagnostic in enumerate(diagnostics)
-        if diagnostic.code.startswith("MBPF3")
+        if diagnostic.code.startswith(("MBPF3", "MBPF216"))
         and diagnostic.code != "MBPF301"
     ]
     if not candidates:
@@ -2500,7 +2497,7 @@ def _enrich_audit_diagnostics(
             return
     else:
         g1_lines = _debug_lines
-    if not _debug_aligns(raw_lines, g1_lines, any_phi_order):
+    if not _debug_aligns(raw_lines, g1_lines):
         return
     nodes = _parse_debug_nodes(g1_lines)
     define_line = _find_entry_define_line(g1_lines, entry)
@@ -2830,7 +2827,6 @@ def _build_stages(
                 spawn_env=spawn_extra,
                 spawn_unset=spawn_unset,
                 snapshot=snapshot,
-                any_phi_order=has_source_maps(source_ir),
             )
 
         if adapted is None:
@@ -2938,11 +2934,11 @@ def _build_stages(
                 return _fail_result(
                     diagnostics, commands, provenance, work_dir=kept
                 )
-            used_maps.update(declared_maps(source_ir))
+            used_maps.update(object_map_names(staged_obj))
         staged.append((staged_obj, final_name))
 
-    # A program with the fixed 1.0.x maps uses every listed map: its own
-    # gate has checked that.
+    # A program with CO-RE relocations uses every listed map: its own gate
+    # has checked that.
     if set(routes) == {"general"}:
         problem = unused_map_problem(manifest, used_maps)
         if problem is not None:
@@ -3043,7 +3039,11 @@ def _loop_linux_6_6_refuses(staged_obj: str, section: str) -> Diagnostic | None:
 def _source_map_outcome(
     manifest, program, staged_obj: str, source_ir: str
 ) -> Diagnostic | None:
-    """Check a general object against the source and the manifest."""
+    """Check a general object against the source and the manifest.
+
+    The source declares the maps, or it uses handles for the maps of the
+    manifest.
+    """
     if _find_entry_define_line(source_ir.splitlines(), program.entry) is None:
         return Diagnostic(
             code="MBPF302",
@@ -3054,9 +3054,17 @@ def _source_map_outcome(
             location="%s: programs" % manifest.manifest_path,
             remedy="make programs.source and programs.entry agree",
         )
-    declared = declared_maps(source_ir)
-    return manifest_problem(manifest, declared) or object_problem(
-        staged_obj, declared
+    if has_source_maps(source_ir):
+        declared = declared_maps(source_ir)
+        return manifest_problem(manifest, declared) or object_problem(
+            staged_obj, declared
+        )
+    try:
+        names = object_map_names(staged_obj)
+    except InspectionError as exc:
+        return exc.diagnostic
+    return object_problem(
+        staged_obj, manifest_maps(manifest, names), "manifest"
     )
 
 

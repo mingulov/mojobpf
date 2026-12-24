@@ -47,6 +47,7 @@ MAP_KINDS = {
     "lru_hash": 9,
     "percpu_hash": 5,
 }
+OBJECT_KINDS = {**MAP_KINDS, "ringbuf": 27}
 INTEGER_SIZES = {
     "%s%d" % (sign, 8 * size): size
     for sign in "ui"
@@ -218,8 +219,29 @@ def _mismatch(explanation: str, location: str, remedy: str) -> Diagnostic:
     )
 
 
+def manifest_maps(manifest, names: Iterable[str]) -> dict[str, SourceMap]:
+    """The ``[[maps]]`` entries with these names, as facts.
+
+    They describe the maps of a program that uses ``MapHandle``,
+    ``RingbufHandle`` and the like. A ring buffer has no key or value.
+    """
+    names = set(names)
+    sizes = {**INTEGER_SIZES, "none": 0}
+    return {
+        entry.name: SourceMap(
+            kind=entry.map_type,
+            key_size=sizes.get(entry.key_type, -1),
+            value_size=sizes.get(entry.value_type, -1),
+            max_entries=entry.max_entries,
+        )
+        for entry in manifest.maps
+        if entry.name in names
+    }
+
+
 def object_problem(
-    staged_obj: str, declared: dict[str, SourceMap]
+    staged_obj: str, declared: dict[str, SourceMap],
+    where: str = "source",
 ) -> Diagnostic | None:
     """Compare the object's map BTF with the declared facts."""
     try:
@@ -233,7 +255,7 @@ def object_problem(
         return exc.diagnostic
     wanted = {
         name: (
-            MAP_KINDS.get(item.kind), item.key_size, item.value_size,
+            OBJECT_KINDS.get(item.kind), item.key_size, item.value_size,
             item.max_entries,
         )
         for name, item in declared.items()
@@ -242,7 +264,7 @@ def object_problem(
         return None
     return _mismatch(
         "the built object describes the maps (type, key size, value "
-        "size, entries) %r but the source declares %r" % (built, wanted),
+        "size, entries) %r but the %s declares %r" % (built, where, wanted),
         staged_obj,
         "report this as a compiler defect",
     )

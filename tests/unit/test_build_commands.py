@@ -714,6 +714,42 @@ def build_fixture(manifest_path, out_dir, parent, adapter=None,
     return build_project(request)
 
 
+REFUSAL = {
+    "code": "MBPF316", "stage": "adapter.audit", "severity": "error",
+    "explanation": "a kernel address is stored", "location": "line 1",
+    "remedy": "store numbers only",
+}
+
+
+def write_lower_stub(parent, refusal=None):
+    """A lowerer that copies its input, or reports one refusal."""
+    path = os.path.join(parent, "lower-stub")
+    text = """\
+#!%s
+import json, shutil, sys
+value = lambda name: sys.argv[sys.argv.index(name) + 1]
+refusal = %r
+with open(value("--report"), "w", encoding="utf-8") as handle:
+    json.dump({"mode": "general", "diagnostics": [refusal] if refusal
+               else [], "facts": {"unproved_total": 0, "unproved": []}},
+              handle)
+if refusal:
+    sys.exit(4)
+shutil.copyfile(value("--input"), value("--output"))
+""" % (sys.executable, refusal)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chmod(path, 0o755)
+    return path
+
+
+def general_service_request(parent, **overrides):
+    """A request with the manifest that the lowering's facts come from."""
+    request = valid_service_request(parent, **overrides)
+    request["manifest_path"], _ = write_project(parent)
+    return request
+
+
 def test_adapter_response_extra_field_does_not_change_the_route(tmp_path):
     # Extra service claims have no authority over the driver.
     output = tmp_path / "adapted.ll"
@@ -2195,20 +2231,20 @@ def test_malformed_adapter_responses_fail_closed():
 def test_adapter_rejection_propagates_through_build():
     parent = tempfile.mkdtemp(prefix="build-reject-")
     manifest_path, out_dir = write_project(parent)
-    # The fixture frontend emits canned text the real adapter rejects.
     # A copy is an explicit adapter: the fixture lock pins no packaged one.
     copied = os.path.join(parent, "adapter")
     shutil.copytree(os.path.dirname(SERVICE), copied)
-    result = build_fixture(
-        manifest_path, out_dir, parent,
-        adapter=os.path.join(copied, os.path.basename(SERVICE)),
-    )
+    with fixture_env(MOJOBPF_LOWER=write_lower_stub(parent, REFUSAL),
+                     MOJOBPF_OPT=write_opt_stub(parent)):
+        result = build_fixture(
+            manifest_path, out_dir, parent,
+            adapter=os.path.join(copied, os.path.basename(SERVICE)),
+        )
     assert result.success is False
-    assert len(result.diagnostics) == 1
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF302"
+    (diagnostic,) = result.diagnostics
+    assert diagnostic.code == "MBPF316"
     assert diagnostic.stage == "adapter.audit"
-    assert "@xdp_entry" in diagnostic.explanation
+    assert diagnostic.explanation == REFUSAL["explanation"]
     assert result.artifacts == ()
     assert not os.path.exists(out_dir) or os.listdir(out_dir) == []
 
@@ -2482,19 +2518,15 @@ def test_service_rejects_malformed_requests():
         }, marker
 
 
-def test_service_propagates_audit_diagnostic_unchanged():
+def test_service_propagates_refusals_unchanged():
     parent = tempfile.mkdtemp(prefix="service-ir-")
-    request = valid_service_request(parent, ir_text="; nothing here\n")
-    code, response = run_service(request, parent)
+    request = general_service_request(parent)
+    with fixture_env(MOJOBPF_LOWER=write_lower_stub(parent, REFUSAL),
+                     MOJOBPF_OPT=write_opt_stub(parent)):
+        code, response = run_service(request, parent)
     assert code == 1
     assert response["ok"] is False
-    assert len(response["diagnostics"]) == 1
-    diagnostic = response["diagnostics"][0]
-    assert diagnostic["code"] == "MBPF302"
-    assert diagnostic["stage"] == "adapter.audit"
-    assert diagnostic["severity"] == "error"
-    assert "@xdp_entry" in diagnostic["explanation"]
-    assert diagnostic["remedy"]
+    assert response["diagnostics"] == [REFUSAL]
 
 
 def test_service_reports_internal_failures_separately():
@@ -2502,7 +2534,7 @@ def test_service_reports_internal_failures_separately():
     parent = tempfile.mkdtemp(prefix="service-internal-")
     input_ir = os.path.join(parent, "input.ll")
     with open(input_ir, "w", encoding="utf-8") as handle:
-        handle.write("; stub\n")
+        handle.write("declare i32 @__mojobpf_core_read_task_pid_v1()\n")
     manifest_stub = os.path.join(parent, "mojobpf.toml")
     with open(manifest_stub, "w", encoding="utf-8") as handle:
         handle.write("# stub\n")
@@ -2547,49 +2579,6 @@ def test_service_reports_internal_failures_separately():
     assert "failed internally" in diagnostic["explanation"]
     assert len(diagnostic["explanation"]) <= 2100
     assert "report this adapter failure" in diagnostic["remedy"]
-
-
-def test_service_transform_matches_sibling_exactly(monkeypatch):
-    sibling = load_module("mojo_ir_adapter_check", SIBLING)
-    # Bounded loop: this test pins service/sibling fidelity on
-    # the Lane-A path, and straight-line classifiers now take the
-    # parsed route. The loop keeps the fixture Lane-A routed.
-    ir_text = (
-        'source_filename = "fixture"\n'
-        + sibling.HOST_DATALAYOUT + "\n"
-        + sibling.HOST_TRIPLE + "\n"
-        + sibling.ENTRY_DEFINE + "\n"
-        + "entry:\n"
-        + "  %x = load i64, ptr %0, align 8\n"
-        + "  br label %header\n"
-        + "header:\n"
-        + "  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n"
-        + "  %c = icmp eq i64 %i, 4\n"
-        + "  br i1 %c, label %exit, label %body\n"
-        + "body:\n"
-        + "  %next = add i64 %i, 1\n"
-        + "  br label %header\n"
-        + "exit:\n"
-        + '  %r = call ptr asm "", "=r,0"(i64 %x)\n'
-        + "  ret i32 2\n"
-        + "}\n"
-        + sibling.HOST_ATTRS + "\n"
-    )
-    assert sibling.validate(ir_text) == "classifier-loop"
-    expected = sibling.adapt(ir_text)
-    parent = tempfile.mkdtemp(prefix="service-fidelity-")
-    # The in-lane verifier accepts (stub exit 0): this test pins
-    # service/sibling fidelity, not the verifier mapping, and the
-    # guarded lane forbids real LLVM tools.
-    monkeypatch.setenv("MOJOBPF_OPT", write_opt_stub(parent))
-    request = valid_service_request(parent, ir_text=ir_text)
-    code, response = run_service(request, parent)
-    assert code == 0, response
-    assert response["ok"] is True
-    assert response["diagnostics"] == []
-    adapted_path = response["outputs"]["adapted_ir"]
-    with open(adapted_path, encoding="utf-8") as handle:
-        assert handle.read() == expected
 
 
 def write_opt_stub(parent, exit_code=0, stderr_text="", name="opt-stub"):
@@ -2657,7 +2646,8 @@ def test_service_verify_accepts_valid_ir_with_stub_opt(
     argv_log = os.path.join(parent, "argv.json")
     monkeypatch.setenv("MOJOBPF_OPT", stub)
     monkeypatch.setenv("MOJOBPF_OPT_ARGV_LOG", argv_log)
-    request = valid_service_request(
+    monkeypatch.setenv("MOJOBPF_LOWER", write_lower_stub(parent))
+    request = general_service_request(
         parent, ir_text=_verify_fixture_ir()
     )
     code, response = run_service(request, parent)
@@ -3075,13 +3065,13 @@ def test_pinned_default_adapter_carries_no_unpinned_warning():
         search_paths=(bindir,),
         lockfile_path=lock,
     )
-    result = build_project(request)
+    with fixture_env(MOJOBPF_LOWER=write_lower_stub(parent, REFUSAL),
+                     MOJOBPF_OPT=write_opt_stub(parent)):
+        result = build_project(request)
     assert _adapter_ran_local(result), (
         "the packaged adapter never ran; the silence test proves nothing"
     )
-    assert result.diagnostics[0].code == "MBPF302", (
-        "the pinned arm must execute identically to the unpinned arm"
-    )
+    assert result.diagnostics[0].code == REFUSAL["code"]
     assert "MBPF218" not in [
         item.code for item in result.diagnostics
     ], [(item.code, item.stage) for item in result.diagnostics]

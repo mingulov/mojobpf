@@ -71,7 +71,7 @@ def spec(**changes):
     return {
         "schema_version": 1, "entry": "entry", "program_type": "xdp",
         "section": "xdp", "kernel_license": "Apache-2.0 WITH LLVM-exception",
-        "subprograms": False, **changes,
+        "subprograms": False, "maps": [], **changes,
     }
 
 
@@ -109,7 +109,8 @@ def accepted(tmp_path, text, request=None, *, runs=True):
     assert machine.refused_back_edge() is None
     # The interpreter faults when the program uses a register or stack byte
     # that it never set.
-    for name, (_, key_size, value_size, _) in machine.facts.items():
+    for name in machine.maps:
+        _, key_size, value_size, _ = machine.facts[name]
         machine.insert(name, (1).to_bytes(key_size, "little"),
                        bytes(value_size))
     if runs:
@@ -249,6 +250,19 @@ def test_address_returned(tmp_path):
             "MBPF316", "return", line="ret i32 %data32")
 
 
+def test_the_line_where_a_returned_address_is_made(tmp_path):
+    # The one return of the function has the line of the first.
+    refused(tmp_path, module(BOUNDS + """\
+  %low = and i32 %data32, 2147483647
+  %far = icmp ugt i64 %end, 5
+  br i1 %far, label %out, label %join
+out:
+  br label %join
+join:
+  %r = phi i32 [ 1, %start ], [ %low, %out ]
+  ret i32 %r"""), "MBPF316", "return", line="%low = and")
+
+
 def test_addresses_through_a_function_that_is_not_inlined(tmp_path):
     extra = ("define internal i64 @same(i64 %x) #1 {\n  ret i64 %x\n}\n"
              "attributes #1 = { noinline }")
@@ -373,6 +387,39 @@ def test_context_fields_in_a_function_that_is_not_inlined(
     else:
         refused(tmp_path, text, "MBPF316", "context field", "every call",
                 line=f"@{UPDATE}", request=request)
+
+
+@pytest.mark.parametrize("passed, access, words", [
+    (0, "%v = load i64, ptr %q", None),
+    (8, "%v = load i32, ptr %q", ["read 4 bytes at byte 16"]),
+    (0, "store i64 7, ptr %q", None),
+    (8, "store i64 7, ptr %q", ["write 8 bytes at byte 16"]),
+    (-16, "store i64 7, ptr %q", ["write outside"]),
+    (8, "call void @llvm.memset.p0.i64(ptr %q, i8 0, i64 4, i1 false)",
+     ["write 4 bytes at byte 16"]),
+], ids=["read", "read-past", "write", "write-past", "write-before", "set"])
+def test_such_a_function_stays_inside_the_variable_it_gets(
+        tmp_path, passed, access, words):
+    text = module(f"""\
+  %a = alloca [2 x i64]
+  %p = getelementptr i8, ptr %a, i64 {passed}
+  call void @use(ptr %a)
+  call void @use(ptr %p)
+  %v = load i64, ptr %a""" + STORE, extra=f"""\
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+define internal void @use(ptr %p) #1 {{
+  %q = getelementptr i8, ptr %p, i64 8
+  {access}
+  ret void
+}}
+attributes #1 = {{ noinline }}
+""")
+    request = spec(subprograms=True)
+    if words is None:
+        accepted(tmp_path, text, request)
+    else:
+        refused(tmp_path, text, "MBPF314", "local variable of 16 bytes",
+                *words, line=access, request=request)
 
 
 def test_the_packet_pointer_stays_an_address_in_such_a_function(tmp_path):
@@ -858,7 +905,7 @@ def test_unreachable_functions_are_dropped(tmp_path):
     ("  %v = call i64 @memcmp(i64 1)", "MBPF303", "'memcmp'"),
     ("  %v = call i64 asm \"r0 = 7\", \"={r0}\"()", "MBPF306", "assembly"),
     ("  %v = call i64 asm sideeffect \"\", \"=r,0\"(i64 1)",
-     "MBPF306", "assembly"),
+     "MBPF307", "no map"),
     ("  %v = call i64 asm sideeffect \"r0 = mojobpf_map0 ll\", \"={r0}\"()",
      "MBPF337", "MapHandle"),
     ("  %v = call i64 @__mojobpf_ktime_get_ns_v1(i64 1)",

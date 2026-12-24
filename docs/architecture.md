@@ -14,84 +14,39 @@ such a pointer is unproven.
 ```text
 Mojo source
   -> Mojo frontend IR (`mojo build --emit llvm`)
-  -> exact-match adapter (`src/mojobpf/resources/adapter/mojo_ir_adapter.py`)
+  -> lowering (`mojobpf-lower --mode general`, `compiler/lib/General.cpp`)
   -> BPF backend (`llc -mtriple=bpfel -mcpu=v3 -filetype=obj`)
   -> standard ELF object
   -> unmodified libbpf/bpftool
   -> Linux kernel (load, verify, test-run)
 ```
 
-Programs that declare their maps in the source take a more general
-lowering in the adapter's place; see
-[the general lowering](#the-general-lowering). The rest of this section
-describes programs with the 1.0 map interface, which is unchanged.
+The kernel-side algorithm always originates in Mojo source. The build
+keeps the frontend's output next to the lowered file, so that reviewers
+can compare them. There is no source-to-C translation, no hidden C kernel
+code, and no runtime stub.
 
-The kernel-side algorithm always originates in Mojo source. The adapter
-retargets module metadata (the target triple, the data layout, the
-section attribution — `xdp` for the XDP entrypoint, the tracepoint
-event section for the tracepoint entrypoint — the entrypoint
-codegen attributes, and appended license/map/BTF metadata blocks)
-and performs exactly two further helper-related edits: it replaces
-the callee operand of each admitted helper pseudo-call with the
-standard helper-call encoding (`@__mojobpf_lookup_v1` becomes
-`inttoptr (i64 1 to ptr)`, `@__mojobpf_update_v1` becomes
-`inttoptr (i64 2 to ptr)`, `@__mojobpf_delete_elem_v1` becomes
-`inttoptr (i64 3 to ptr)`, `@__mojobpf_get_pid_tgid_v1`
-becomes `inttoptr (i64 14 to ptr)`,
-`@__mojobpf_ktime_get_ns_v1` becomes `inttoptr (i64 5 to ptr)`,
-`@__mojobpf_get_smp_processor_id_v1` becomes
-`inttoptr (i64 8 to ptr)`, `@__mojobpf_ringbuf_output_v1`
-becomes `inttoptr (i64 130 to ptr)`,
-`@__mojobpf_ringbuf_reserve_v1` becomes
-`inttoptr (i64 131 to ptr)`, `@__mojobpf_ringbuf_submit_v1`
-becomes `inttoptr (i64 132 to ptr)`,
-`@__mojobpf_ringbuf_discard_v1` becomes
-`inttoptr (i64 133 to ptr)`, `@__mojobpf_skb_load_bytes_v1`
-becomes `inttoptr (i64 26 to ptr)`, and
-`@__mojobpf_skb_store_bytes_v1` becomes
-`inttoptr (i64 9 to ptr)`, preserving type, arguments,
-result, and position), and it removes the now-unreferenced
-reserved helper declarations (exactly one per used helper).
-Every other body line in the adapted IR is byte-identical to the
-frontend output, except on the core shape, whose relocation call
-sites expand to loads plus the `llvm.bpf.passthrough` intrinsic;
-the raw file is preserved next to the adapted
-file so reviewers can diff them
-(`tests/ir/test_adapter_validation.py::test_map_adapt_lowers_only_callees`,
-`tests/ir/test_helper_lowering.py::test_delete_lowers_to_helper_3`,
-`tests/ir/test_adapter_validation.py::test_tracepoint_adapt_lowers_only_callees`,
-`tests/ir/test_helper_lowering.py::test_event_lowered_callee_lines`,
-`src/mojobpf/resources/adapter/audit.py` `LOWERED_CALLEE`). There is no
-source-to-C translation, no hidden C kernel code, and no runtime stub.
-
-Concretely, from the repository root with the project Mojo environment
-active:
-
-```bash
-mojo build --emit llvm \
-    --target-cpu znver4 \
-    --target-features +adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,+avx512dq,+avx512f,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vl,+avx512vnni,+avx512vpopcntdq,+bmi,+bmi2,+clflushopt,+clwb,+clzero,+crc32,+cx16,+cx8,+f16c,+fma,+fsgsbase,+fxsr,+gfni,+invpcid,+lzcnt,+mmx,+movbe,+mwaitx,+pclmul,+pku,+popcnt,+prfchw,+rdpid,+rdpru,+rdrnd,+rdseed,+sahf,+sha,+shstk,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+sse4a,+ssse3,+vaes,+vpclmulqdq,+wbnoinvd,+x87,+xsave,+xsavec,+xsaveopt,+xsaves \
-    -o out/xdp_pass.ll examples/xdp_pass/xdp_pass.mojo
-python3 src/mojobpf/resources/adapter/mojo_ir_adapter.py --input out/xdp_pass.ll \
-    --output out/xdp_pass.bpf.ll
-llc -mtriple=bpfel -mcpu=v3 -filetype=obj out/xdp_pass.bpf.ll \
-    -o out/xdp_pass.bpf.o
-```
-
-(The `--target-cpu`/`--target-features` pair is the frozen
-producer shape the exact-match adapter expects — the same
-flags the `mojobpf build` route passes. Every example README
-carries this exact invocation.)
+Only a program that uses `mojobpf.core` (CO-RE relocations) still takes the
+older exact-match adapter in `src/mojobpf/resources/adapter/`. It accepts
+only the program shapes it knows and changes nothing but the module's
+metadata, the callees of the helpers and the relocated loads
+(`tests/ir/test_adapter_validation.py::test_map_adapt_lowers_only_callees`).
 
 ## The general lowering
 
-A program that uses `ArrayMap`, `HashMap` or another map declared in
-its source calls symbols that spell the map's facts, for example
-`__mojobpf_map_lookup_v2.hits.array.4.8.256`. When the adapter service
-finds such a symbol, it hands the frontend's IR to
-`mojobpf-lower --mode general` (`compiler/lib/General.cpp`). That
-lowering checks general properties, not the program's shape, so entry
-names, map names, helper counts, loops and arithmetic are free:
+The adapter service hands the frontend's IR to `mojobpf-lower --mode
+general` (`compiler/lib/General.cpp`). That lowering checks general
+properties, not the program's shape, so helper counts, loops and
+arithmetic are free.
+
+A program names its maps in one of two ways, not both. A map declared in
+the source (`ArrayMap`, `HashMap` and so on) leads to calls of symbols that
+spell its facts, for example `__mojobpf_map_lookup_v2.hits.array.4.8.256`.
+A handle (`MapHandle`, `RingbufHandle` and so on) stands for a map in the
+manifest's `[[maps]]` table: a ring buffer handle for the one ring buffer,
+any other handle for the one map with keys.
+
+The rules are:
 
 1. One exported entry with the manifest's name that takes the context
    and returns `Int32`, and at most one function that is not inlined
@@ -105,6 +60,9 @@ names, map names, helper counts, loops and arithmetic are free:
    x86-64 as well as on BPF. The SDK looks at the struct's fields while
    Mojo compiles, and reports a type it cannot use through a reserved
    symbol, so that the lowering can refuse it at the author's line.
+   A handle must fit the kind of its map in the manifest, and the size
+   given to `RingbufHandle.load` must be the ring buffer's
+   (`compiler/tests/test_manifest_maps.py::test_the_handle_must_fit_the_manifest`).
 5. No kernel address reaches a map, any other memory or the return
    value. Differences of packet pointers are lengths and are allowed.
    A value counts as an address unless a rule shows that it is a number:
@@ -117,6 +75,23 @@ names, map names, helper counts, loops and arithmetic are free:
    of a struct for a map operation starts as zeros too, and lives only from
    its first write to the call, so LLVM can give several copies one place
    (`compiler/tests/test_general_lowering.py::test_copies_of_structs_share_the_stack`).
+7. Every `key_slot` and `value_slot` call makes a slot of its own, so
+   writing one never changes another
+   (`compiler/tests/test_manifest_maps.py::test_each_slot_keeps_its_own_content`).
+   A slot from one round of a loop cannot be kept after that round
+   (`compiler/tests/test_manifest_maps.py::test_a_slot_from_the_round_before`).
+   The `event_slot` functions all point into the program's one event record.
+8. The program and its helpers stay inside a slot, an event record or a
+   reserved record, and helpers inside local variables
+   (`compiler/tests/test_manifest_maps.py::test_access_past_a_slot`).
+   A function that is not inlined gets no slot, and stays inside a variable
+   of the entry where its position is a constant
+   (`compiler/tests/test_general_lowering.py::test_such_a_function_stays_inside_the_variable_it_gets`).
+9. On every path a reserved record is checked for null, used through one
+   pointer, and submitted or discarded once
+   (`compiler/tests/test_manifest_maps.py::test_misused_records`). It starts
+   as zeros where the program does not write it
+   (`compiler/tests/test_manifest_maps.py::test_a_reserved_record_holds_no_old_bytes`).
 
 After these checks, LLVM's full-unroll pass unrolls short loops with a
 constant number of rounds, because Linux 7.4 refuses some loops over
@@ -183,7 +158,8 @@ bounds has no defined result, as in C.
 
 The build driver then checks the finished object without relying on the
 lowering's report: its helpers, sections, relocations and license fit
-the profile, and its map BTF equals the facts in the frontend's output
+the profile, and its map BTF equals the facts in the frontend's output or,
+for handles, in the manifest
 (`tests/compile/test_general_programs.py::test_protocol_counter_with_two_maps_and_no_map_table`,
 `tests/compile/test_general_programs.py::test_map_table_must_match_the_source`).
 Null checks, packet bounds and loop bounds are left to the kernel
@@ -194,7 +170,7 @@ These programs are tested by running their objects in a userspace
 interpreter against a model. No claim about kernel acceptance is made
 here yet. The one atomic operation is adding to a 32-bit or 64-bit
 integer in a map. Current limits: map BTF describes structs only by their
-size; ring buffers and CO-RE need the 1.0 interface.
+size, and a ring buffer can only be declared in the manifest.
 
 ## Validated subset
 
@@ -240,24 +216,11 @@ demonstrated in a Linux guest; each bullet names its proof.
   register, and the caller-saved clobbers come from backend call
   lowering, plus — for the subprogram shape only — tail calls
   from the entrypoint body to the one callee, which pass through
-  to the backend unlowered. The audit admits twelve frozen count
-  vectors (the packet classifier, the single-pair map round
-  trip, the combined packet workload, the tracepoint counter,
-  the tracepoint event emitter, the two reservation emitters,
-  the core relocation probe, the uprobe register counter,
-  whose pinned context-word read is pinned alongside its
-  vector, and the three skb shapes: load, store, and
-  load-plus-map), plus the classifier-plus-subprogram shape, which
-  reuses the classifier vector with callee/call-site structure,
-  plus bounded count
-  families: N read-modify-write pairs over dense keys 0 to N-1, N
-  deletions over dense keys 0 to N-1 (never mixed with pairs in
-  one program), and per-CPU twins of the pair, delete, and
-  combined shapes; anything else is rejected with a named
-  diagnostic (`src/mojobpf/resources/adapter/audit.py` `_check_counts`,
-  `tests/ir/test_adapter_validation.py`,
-  `tests/compile/test_subset_rejection.py`,
-  `tests/ir/test_audit.py`).
+  to the backend unlowered. A program may make
+  any number of these calls in any order
+  (`compiler/tests/test_manifest_maps.py`); only programs with
+  CO-RE relocations must have one fixed shape
+  (`tests/core/test_core_audit.py`).
 - A packet classifier with an explicit bounds check: frames of at
   least 15 bytes with bit 0 of byte 14 set return `XDP_DROP` (1),
   everything else returns `XDP_PASS` (2). Both actions were observed
@@ -661,48 +624,16 @@ of them is implied by the results above:
   qualified form (`u32` keys with `u64` values under the hash
   and LRU profiles); per-CPU-hash shapes are refused under
   every claimed profile (the kind is implemented but
-  unclaimed), as are entry counts outside 1 to 4, ring sizes
-  outside the two qualified sizes, and key literals outside the
-  declared dense coverage.
-  Programs mixing map operations (pairs
-  with deletions in one program) match no count family and are
-  refused, as is any from-program key-iteration spelling: the
-  kernel offers no `map_get_next_key`-style helper, and the
-  callback-based `for_each_map_elem` helper is outside this
-  SDK's scope. Ring-buffer reserve/submit/discard spellings
-  outside the qualified reservation shape (one reserve, seven
-  record stores, one terminus) are likewise refused
+  unclaimed), as are entry counts outside 1 to 4 and ring sizes
+  outside the two qualified sizes.
+  From-program key iteration has no spelling: the kernel offers no
+  `map_get_next_key`-style helper, and the callback-based
+  `for_each_map_elem` helper is outside this SDK's scope.
   (`tests/unit/test_manifest.py`,
   `tests/elf/test_generalized_maps.py`,
   `tests/compile/test_build_pipeline.py`,
   `tests/elf/test_map_contract.py`,
   `tests/compile/test_subset_rejection.py`).
-- General cross-call liveness beyond the combined, tracepoint,
-  event, reservation, and uprobe shapes: the audit still
-  rejects any value kept live across a helper call in
-  classifier and map programs, and admits cross-call values
-  only inside the combined count vector, whose action selector
-  and frame length necessarily cross calls, plus the tracepoint
-  counter, whose filter value and PID/TID result necessarily
-  meet at their comparison, plus the event emitter, whose
-  filter, helper results, and sequence necessarily meet after
-  their producing calls, plus the reservation emitter for the
-  same structural reason, plus the uprobe counter, whose
-  filter value and extracted register value necessarily meet
-  at their comparison. Static
-  subprogram calls are not helper calls: values may cross them
-  and the backend spills around the real call (see the subset
-  document's subprogram section). Admitting more
-  needs re-qualification, not just a wider gate
-  (`tests/compile/test_subset_rejection.py`,
-  `tests/ir/test_audit.py`).
-- Constant-expression store operands: the `MBPF316` pointer-store
-  check skips stores it cannot parse instead of refusing them, so
-  its guarantee covers only the instruction shapes the qualified
-  frontend emits. Hand-written IR with constant-folded store
-  operands is outside the qualified boundary; rejecting such
-  operands at an earlier check is recorded future hardening
-  (`src/mojobpf/resources/adapter/audit.py`).
 - Taint-blind comparison predicates: the `MBPF316` pointer-store
   check treats `icmp`/`fcmp` results as untainted by design (a
   comparison yields a one-bit predicate rather than an address,
@@ -718,13 +649,6 @@ of them is implied by the results above:
   compatibility five-lane board description);
   they must be revisited if a future Mojo emits
   backend-compatible IR for those constructs.
-- Content-derived variable packet offsets (loading one packet byte
-  to compute a second packet address) are outside the supported
-  subset: the verifier cannot connect a separately computed guard
-  to the access, and every qualified count vector spends all of
-  its address reinterpretations already. Supported variable
-  offsets derive from context words such as the packet length
-  (`tests/compile/packet_var_offset.mojo`).
 - Variable-length checksum windows, stacked VLAN tags, and deeper
   header chains: unproven. The checksum proof covers explicitly
   unrolled fixed windows only, and tag support covers at most one
@@ -735,16 +659,6 @@ of them is implied by the results above:
   backend rewrites the address into packet-end arithmetic, which
   the kernel verifier prohibits. Supported length-derived offsets
   stay masked (`tests/compile/scalar_addr_edge.mojo`).
-- Partial combined forms that match no qualified count vector:
-  content actions with a single read-modify-write pair, and
-  single-pair programs whose merged returns or lengths cross a
-  helper call, stay refused with named diagnostics; only the full
-  combined vector (content action plus both counters) is admitted.
-  The split demos stay as subset documentation for the shapes they
-  prove (`tests/compile/counter_content_attempt.mojo`,
-  `tests/compile/counter_length_attempt.mojo`,
-  `tests/compile/counter_bytesum_attempt.mojo`,
-  `examples/packet_classifier/`, `examples/xdp_counter/`).
 
 ## Licensing and provenance
 

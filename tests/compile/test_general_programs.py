@@ -1093,7 +1093,7 @@ REFUSED = {
         "_ = bpf_ringbuf_output(RingbufHandle.load(4096).addr, event_slot(),"
         " 32, 0)\n" + COUNT,
         "MBPF337", "_ = bpf_ringbuf_output(RingbufHandle.load(4096).addr",
-        ("1.0",), "source",
+        ("uses the maps of the manifest",), "source",
     ),
 }
 
@@ -1532,14 +1532,93 @@ def test_map_table_must_match_the_source(tmp_path, table, words):
 
 
 @pytest.mark.parametrize("entry,maps", [
-    ("anything", ""), ("xdp_entry", ""), ("xdp_entry", map_table("hits")),
-], ids=["free-entry", "fixed-entry", "listed"])
+    ("anything", ""), ("xdp_entry", map_table("hits")),
+], ids=["free-entry", "listed"])
 def test_a_declared_map_that_no_operation_uses(tmp_path, entry, maps):
     check_refusal(
         tmp_path, program(HITS, "return 2\n", entry=entry), "MBPF338",
         HITS, ("declares maps but never uses one",), "remove",
         entry=entry, maps=maps, stage="build.frontend",
     )
+
+
+def test_an_unused_map_is_not_in_the_object(tmp_path):
+    path = built(
+        tmp_path, program(HITS, "return 2\n", entry="xdp_entry"),
+        entry="xdp_entry")
+    assert object_map_specs(str(path)) == ()
+
+
+# --- slots of the 1.0 interface ------------------------------------------
+
+SLOTS = """\
+from mojobpf.helpers import bpf_map_update
+from mojobpf.maps import MapHandle, key_slot, value_slot
+"""
+SEND = "_ = bpf_map_update(MapHandle.load().addr, key_slot(), {}, 0)\nreturn 2\n"
+FILL = """
+@no_inline
+def fill(v: MutPointer[UInt64, MutAnyOrigin], n: UInt64):
+    {}
+"""
+
+
+@pytest.mark.parametrize("declarations, body, code, line, words", [
+    (SLOTS, "value_slot()[] = 5\n" + SEND.format("value_slot()"),
+     "MBPF307", "bpf_map_update", ("value_slot() is never written",)),
+    (SLOTS + FILL.format("v[] = v.unsafe_offset(1)[]"),
+     "var v = value_slot()\nv[] = 5\n"
+     "fill(v, packet_len(XdpCtx.from_ctx(ctx)))\n" + SEND.format("v"),
+     "MBPF302", "fill(v, ", ("a slot", "'fill'")),
+    (SLOTS, "var k = key_slot()\nfor i in range(3):\n    k = key_slot()\n"
+     "    k[] = UInt32(i)\nvar v = value_slot()\nv[] = 5\n"
+     "_ = bpf_map_update(MapHandle.load().addr, k, v, 0)\nreturn 2\n",
+     "MBPF318", "    k = key_slot()", ("kept after its round",)),
+], ids=["another-slot", "past-a-slot", "after-the-loop"])
+def test_misused_slots(tmp_path, declarations, body, code, line, words):
+    check_refusal(
+        tmp_path, program(declarations, body, entry="xdp_entry"), code, line,
+        words, "", entry="xdp_entry", profile="linux-bpfel-v3-subprog",
+        maps=map_table("mojobpf_map0"))
+
+
+def test_a_value_slot_is_zero_in_each_round(tmp_path):
+    path = built(tmp_path, program(SLOTS, """\
+var n = packet_len(XdpCtx.from_ctx(ctx))
+for i in range(4):
+    var k = key_slot()
+    k[] = UInt32(i)
+    var v = value_slot()
+    if (Int(n) >> i) & 1 == 1:
+        v[] = 7
+    _ = bpf_map_update(MapHandle.load().addr, k, v, 0)
+return 2
+""", entry="xdp_entry"), entry="xdp_entry", maps=map_table("mojobpf_map0"))
+    machine = Machine(path)
+    machine.run(bytes(5))
+    assert machine.read_map("mojobpf_map0") == {0: 7, 1: 0, 2: 7, 3: 0}
+
+
+@pytest.mark.parametrize("access", [
+    "v[] = v.unsafe_offset(1)[]", "v.unsafe_offset(1)[] = n"])
+def test_a_function_stays_inside_the_variable_it_gets(tmp_path, access):
+    check_refusal(
+        tmp_path, program(HITS + FILL.format(access), """\
+var v = UInt64(5)
+fill(MutPointer[UInt64, MutAnyOrigin](to=v), 3)
+_ = hits.update(0, v)
+return 2
+"""), "MBPF314", "unsafe_offset(1)", ("local variable of 8 bytes",), "",
+        profile="linux-bpfel-v3-subprog")
+
+
+def test_core_fields_with_maps_in_the_source(tmp_path):
+    check_refusal(
+        tmp_path, program(
+            "from mojobpf.core import core_exists_task_scx\n" + HITS,
+            "_ = hits.update(0, 1)\nif core_exists_task_scx() != 0:\n    return 1\n"
+            "return 2\n"),
+        "MBPF303", "core_exists_task_scx()", ("CO-RE field access",), "1.0")
 
 
 def test_free_entry_names_need_source_declared_maps(tmp_path):

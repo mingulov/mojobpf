@@ -11,10 +11,12 @@ It is a test oracle and not a verifier: it says nothing about whether
 the kernel would load the object. What it does refuse are reads and
 writes outside the packet, context, stack and map values, and every use
 of something the program never set: a stack byte, by a load or by a
-helper, and a register, r0 at the exit included. It also applies the
-kernel's rules for arithmetic on addresses, and refuses memory access
-through a register that holds a plain number. Per-CPU maps behave as on
-one CPU.
+helper, a byte of a reserved ring buffer record, and a register, r0 at
+the exit included. It also applies the kernel's rules for arithmetic on
+addresses, and refuses memory access through a register that holds a
+plain number. Per-CPU maps behave as on one CPU.
+
+``Machine.rings`` holds the records that user space would read.
 
 ``Machine.run_together`` executes several packets at once, as several
 CPUs would, switching between them at random instructions.
@@ -31,18 +33,19 @@ from mojobpf.inspect import (
 )
 
 U64 = (1 << 64) - 1
-HASH, ARRAY, PERCPU_HASH, PERCPU_ARRAY, LRU_HASH = 1, 2, 5, 6, 9
+HASH, ARRAY, PERCPU_HASH, PERCPU_ARRAY, LRU_HASH, RINGBUF = 1, 2, 5, 6, 9, 27
 STACK_SIZE = 512
 FRAMES = 8
 # What the stack holds before the program runs. It looks like a kernel
 # address, which is what a program must never hand out.
 OLD_STACK = 0xFF88_8881_1234_5680
 STEP_LIMIT = 200_000
-CONTEXT, STACK, PACKET, VALUES, MAPS = (
-    0x1000, 0x2000, 0x10000, 0x1000000, 0x7F000000
+CONTEXT, STACK, PACKET, VALUES, RECORDS, MAPS = (
+    0x1000, 0x2000, 0x10000, 0x1000000, 0x70000000, 0x7F000000
 )
+RECORD_STRIDE = 0x10000
 VALUE_STRIDE = 0x1000
-EINVAL, ENOENT, E2BIG, EEXIST, EFAULT = 22, 2, 7, 17, 14
+EINVAL, ENOENT, E2BIG, EEXIST, EFAULT, EAGAIN = 22, 2, 7, 17, 14, 11
 PID_TGID = (77 << 32) | 78
 KTIME = 123456789
 
@@ -113,6 +116,11 @@ class Execution:
         # Addresses that were saved on the stack, by their place.
         self.saved = {}
         self.has_packet = context is None
+        self.records = {}
+
+    def guarded(self):
+        """Memory that starts out unwritten: (address, bytes, written)."""
+        return [*self.frames, *(row[1:] for row in self.records.values())]
 
 
 class Machine:
@@ -136,7 +144,15 @@ class Machine:
         }
         self.names = sorted(self.facts)
         self.values = {}
-        self.maps = {name: {} for name in self.names}
+        self.maps = {
+            name: {} for name in self.names if self.facts[name][0] != RINGBUF
+        }
+        self.rings = {
+            name: [] for name in self.names if self.facts[name][0] == RINGBUF
+        }
+        # How many more records fit; None for as many as the size allows.
+        self.room = None
+        self.reserved = 0
         for name, (kind, _, size, entries) in self.facts.items():
             if kind in (ARRAY, PERCPU_ARRAY):
                 for index in range(entries):
@@ -163,7 +179,7 @@ class Machine:
         for base, memory in (
             (PACKET, self.now.packet),
             (CONTEXT, self.now.context),
-            *((base, memory) for base, memory, _ in self.now.frames),
+            *((base, memory) for base, memory, _ in self.now.guarded()),
         ):
             if base <= address and address + size <= base + len(memory):
                 return memory, address - base
@@ -175,9 +191,9 @@ class Machine:
 
     def _read(self, address, size):
         memory, at = self._region(address, size)
-        for _, stack, written in self.now.frames:
+        for _, stack, written in self.now.guarded():
             if memory is stack and not all(written[at:at + size]):
-                raise Fault("read of stack bytes that were never written")
+                raise Fault("read of bytes that were never written")
         return bytes(memory[at:at + size])
 
     def _write(self, address, data):
@@ -187,7 +203,7 @@ class Machine:
         memory[at:at + len(data)] = data
         for place in range(address - 7, address + len(data)):
             self.now.saved.pop(place, None)
-        for _, stack, written in self.now.frames:
+        for _, stack, written in self.now.guarded():
             if memory is stack:
                 written[at:at + len(data)] = b"\1" * len(data)
 
@@ -213,10 +229,17 @@ class Machine:
             return PID_TGID
         if number in (9, 26):
             return self._packet_copy(number, r)
-        if number not in (1, 2, 3):
+        if number in (132, 133):
+            return self._release(number, r)
+        if number not in (1, 2, 3, 130, 131):
             raise Fault("helper %d is not modelled" % number)
         if not MAPS <= self._set(r, 1) < MAPS + len(self.names):
             raise Fault("helper %d without a map in r1" % number)
+        ring = self.names[r[1] - MAPS] in self.rings
+        if ring != (number in (130, 131)):
+            raise Fault("helper %d with the wrong kind of map" % number)
+        if ring:
+            return self._ring_operation(number, r)
         result = self._map_operation(number, r)
         if self.forget_operands:
             _, key_size, value_size, _ = self.facts[self.names[r[1] - MAPS]]
@@ -230,7 +253,7 @@ class Machine:
         if self._set(r, 1) != CONTEXT:
             raise Fault("helper %d without the context in r1" % number)
         offset, size = self._set(r, 2) & 0xFFFFFFFF, self._set(r, 4)
-        packet, memory = self.now.packet, self._set(r, 3)
+        packet, memory = self.now.packet, self._address(r, 3)
         if not 0 < size <= STACK_SIZE:
             raise Fault("helper %d with a length of %d" % (number, size))
         inside = offset + size <= len(packet)
@@ -247,9 +270,44 @@ class Machine:
         packet[offset:offset + size] = data
         return 0
 
+    def _ring_operation(self, number, r):
+        """ringbuf_output (130) and ringbuf_reserve (131)."""
+        name = self.names[r[1] - MAPS]
+        size, flags = self._set(r, 3 if number == 130 else 2), self._set(
+            r, 4 if number == 130 else 3)
+        data = self._read(self._address(r, 2), size) if number == 130 else b""
+        used = sum(8 + (len(row) + 7 & -8) for row in self.rings[name])
+        if flags & ~(3 if number == 130 else 0) or not size:
+            return -EINVAL & U64 if number == 130 else 0
+        if self.room == 0 or used + 8 + size > self.facts[name][3]:
+            return -EAGAIN & U64 if number == 130 else 0
+        if self.room is not None:
+            self.room -= 1
+        if number == 130:
+            self.rings[name].append(data)
+            return 0
+        address = RECORDS + RECORD_STRIDE * self.reserved
+        self.reserved += 1
+        old = struct.pack("<Q", OLD_STACK) * (size // 8 + 1)
+        self.now.records[address] = (
+            name, address, bytearray(old[:size]), bytearray(size))
+        return address
+
+    def _release(self, number, r):
+        """ringbuf_submit (132) and ringbuf_discard (133) return nothing."""
+        address, _ = self._address(r, 1), self._set(r, 2)
+        if address not in self.now.records:
+            raise Fault("helper %d without a reserved record" % number)
+        name, _, memory, written = self.now.records.pop(address)
+        if number == 132:
+            if not all(written):
+                raise Fault("a record with bytes that were never written")
+            self.rings[name].append(bytes(memory))
+        return None
+
     def _forget(self, address, size):
         memory, at = self._region(address, size)
-        for _, stack, written in self.now.frames:
+        for _, stack, written in self.now.guarded():
             if memory is stack:
                 written[at:at + size] = bytes(size)
 
@@ -335,6 +393,8 @@ class Machine:
                     r = [r[0]] + [None] * 5 + saved
                     continue
                 self.steps += steps
+                if self.now.records:
+                    raise Fault("exit with a reserved record")
                 return self._set(r, 0) & 0xFFFFFFFF
             if op == 0x85 and src:
                 callers.append((at, r[6:]))
@@ -344,6 +404,8 @@ class Machine:
                 result = self._helper(immediate, r)
                 if immediate == 1:
                     result = Pointer(result, "lookup")  # it may be null
+                elif immediate == 131 and result:
+                    result = Pointer(result, "record")
                 r[:6] = [result] + [None] * 5
             elif op == 0x18:
                 if at - 1 in self.map_loads:
