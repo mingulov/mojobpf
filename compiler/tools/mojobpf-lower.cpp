@@ -118,12 +118,12 @@ int main(int argc, char **argv) {
 
   // Capture both inputs before opening any owned output. Parsing never
   // reopens user paths, including after symlink or hard-link alias checks.
-  auto InputBytes = llvm::MemoryBuffer::getFile(Input, false, false);
+  auto InputBytes = llvm::MemoryBuffer::getFile(Input);
   std::optional<mojobpf::LoweringSpec> Spec;
   mojobpf::GeneralSpec GeneralSpec;
   std::string SpecDigest;
   if (!RoundTrip) {
-    auto SpecBytes = llvm::MemoryBuffer::getFile(SpecPath, false, false);
+    auto SpecBytes = llvm::MemoryBuffer::getFile(SpecPath);
     if (!SpecBytes) {
       llvm::errs() << "mojobpf-lower: cannot read spec: " << SpecBytes.getError().message() << '\n';
       return 2;
@@ -298,7 +298,7 @@ int main(int argc, char **argv) {
   if (Lower || General) {
     // Reparse the exact closed output bytes. A successful in-memory audit is
     // insufficient if serialization or the owned staging write failed.
-    auto Written = llvm::MemoryBuffer::getFile(Output, false, false);
+    auto Written = llvm::MemoryBuffer::getFile(Output);
     if (!Written) return Reject(mojobpf::compilerError("MBPF106", "adapter.write", "cannot read back owned output", Output));
     llvm::LLVMContext OutputContext;
     llvm::SMDiagnostic OutputDiagnostic;
