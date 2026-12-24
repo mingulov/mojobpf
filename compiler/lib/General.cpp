@@ -1305,6 +1305,7 @@ public:
     expandSignedMinMax(F);
     compareUnsigned(F);
     addressWhereUsed(F);
+    hideDivisions(F);
     if (HasLocals) hideStackOffsets(F);
     putLoopHeadsFirst(F);
   }
@@ -1520,6 +1521,23 @@ private:
       const SimplifyQuery Here(M.getDataLayout(), C);
       if (isKnownNonNegative(C->getOperand(0), Here) && isKnownNonNegative(C->getOperand(1), Here))
         C->setPredicate(C->getUnsignedPredicate());
+    }
+  }
+
+  // llc drops a limit that changes nothing, such as the mask in "n % 10 & 15".
+  // Up to Linux 6.18 the kernel knows nothing about the result of a division
+  // and needs the limit. An empty template hides from llc what it knows.
+  void hideDivisions(Function &F) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      if (I.getOpcode() != Instruction::UDiv && I.getOpcode() != Instruction::URem) continue;
+      IRBuilder<> B(I.getNextNode());
+      Type *Wide = I.getType()->getIntegerBitWidth() > 32 ? B.getInt64Ty() : B.getInt32Ty();
+      auto *Same = FunctionType::get(Wide, {Wide}, false);
+      SmallVector<Use *, 8> Uses(make_pointer_range(I.uses()));
+      Value *Hidden = B.CreateCall(InlineAsm::get(Same, "", "=r,0", /*hasSideEffects=*/false),
+                                   B.CreateZExt(&I, Wide));
+      Hidden = B.CreateTrunc(Hidden, I.getType());
+      for (Use *U : Uses) U->set(Hidden);
     }
   }
 
