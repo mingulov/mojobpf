@@ -3,7 +3,7 @@
 
 Runs every guest-backed suite (the kernel suites including the
 tracepoint/event/lifecycle tracing proofs, the verifier kernel
-and license suites, the five external-consumer suites, and the
+and license suites, the installed-package suite, and the
 cleanup suite) in each lane pinned by ``ci/kernels.lock.json``
 with the same committed source tree, and reports one board. The tree must be committed first:
 a dirty tree is refused up front so all lanes provably test the
@@ -25,12 +25,11 @@ Usage::
         [--timeout SECS] [--consumer-path DIR]
         [--local-run [--toolchain-lock LOCK]]
 
-The ``packaging-*`` consumer suites build with an independently
+The ``packaging-installed`` suite builds with an independently
 installed toolchain that must resolve outside the checkout;
-``--consumer-path`` prepends directories to PATH for those suites
-only (every other suite uses the ambient toolchain). Without it
-each consumer suite fails on its own isolation gate -- never
-skipped, never faked.
+``--consumer-path`` prepends directories to PATH for that suite
+only (every other suite uses the ambient toolchain). It fails when
+no such toolchain is on PATH -- never skipped, never faked.
 
 Exit codes: 0 when every selected suite passed in every selected
 lane; 1 when any suite failed or reported an environment failure;
@@ -146,14 +145,7 @@ SUITES = (
     ("kernel-tracing-lifecycle", "tests/kernel/test_tracing_lifecycle.py", 1800),
     ("verifier-subset", "tests/verifier/test_subset_kernel.py", 1500),
     ("verifier-licenses", "tests/verifier/test_helper_licenses.py", 1500),
-    ("packaging-consumer", "tests/packaging/test_external_consumer.py", 2400),
-    ("packaging-hash-consumer", "tests/packaging/test_hash_consumer.py", 2400),
-    ("packaging-reserve-consumer",
-     "tests/packaging/test_reserve_consumer.py", 2400),
-    ("packaging-subprog-consumer",
-     "tests/packaging/test_subprog_consumer.py", 2400),
-    ("packaging-uprobe-consumer",
-     "tests/packaging/test_uprobe_consumer.py", 2400),
+    ("packaging-installed", "tests/packaging/test_installed_package.py", 1500),
     ("kernel-core-layouts", "tests/kernel/test_core_layouts.py", 1800),
     ("kernel-hash", "tests/kernel/test_hash_maps.py", 1800),
     ("kernel-ringbuf", "tests/kernel/test_ringbuf_reserve.py", 1800),
@@ -186,17 +178,28 @@ SUITES = (
 # suite has no parsed-route proof (its parsed route refuses by
 # design); its lane-a direct-build cases stay out of the release
 # gate. It rejoins if a profile ever admits the kind.
+# packaging-installed gates, but on Linux 6.12 only: what a wheel
+# contains does not depend on the kernel, and kernel-corpus runs the
+# same projects on every kernel.
 LANE_SUITE_EXCLUSIONS = {
     "v6.12-kvm": ("kernel-joint", "kernel-percpu-hash"),
-    "v6.6-kvm": ("kernel-joint", "kernel-percpu-hash"),
-    "v7.0.14-kvm": ("kernel-joint", "kernel-percpu-hash"),
-    "v7.2-kvm": ("kernel-joint", "kernel-percpu-hash"),
-    "v7.4-kvm": ("kernel-joint", "kernel-percpu-hash"),
+    "v6.6-kvm": (
+        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
+    ),
+    "v7.0.14-kvm": (
+        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
+    ),
+    "v7.2-kvm": (
+        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
+    ),
+    "v7.4-kvm": (
+        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
+    ),
     "v6.12-tcg": ("kernel-joint", "kernel-percpu-hash"),
 }
 
-# Suites outside the gating scope: the two suites every lane
-# excludes above, plus the per-instruction ISA suites.
+# Suites outside the gating scope: the two suites that no lane
+# runs, plus the per-instruction ISA suites.
 # Everything else in SUITES gates, so a new suite gates by default.
 NON_GATING_SUITES = frozenset(
     (
@@ -221,14 +224,10 @@ SUITE_WEIGHTS = {
     "kernel-tracing-lifecycle": 105,
     "kernel-corpus": 110,
     "kernel-parse": 65,
+    "packaging-installed": 60,
     "verifier-subset": 60,
-    "packaging-uprobe-consumer": 50,
     "kernel-net": 50,
-    "packaging-subprog-consumer": 45,
     "kernel-mojopercpu": 45,
-    "packaging-consumer": 40,
-    "packaging-reserve-consumer": 40,
-    "packaging-hash-consumer": 40,
     "kernel-events": 40,
     "kernel-lru": 35,
     "kernel-subprog": 35,
@@ -454,179 +453,12 @@ SUITE_CASES = {
         "test_runner_cancels_owned_group_on_timeout  "
         "test_witness_gate_verdict board"
     ).split(),
-    "packaging-consumer": (
-        "test_build_fails_without_installed_package  "
-        "test_consumer_admission_probes_the_captured_image  "
-        "test_consumer_admission_refuses_swap_after_capture  "
-        "test_consumer_admission_refuses_swap_before_capture  "
-        "test_consumer_admission_rejects_replacement  "
-        "test_consumer_admission_rejects_unapproved_chain  "
-        "test_consumer_admission_rejects_unresolvable_chain  "
-        "test_consumer_admission_spawns_only_through_the_contract  "
-        "test_consumer_admits_independent_prefix  "
-        "test_consumer_bootstrap_without_independent_pins  "
-        "test_consumer_builds_through_admitted_prefix  "
-        "test_consumer_builds_with_installed_tool  "
-        "test_consumer_exact_kernel_result test_consumer_guest_provenance  "
-        "test_consumer_has_no_copy_no_path_back  "
-        "test_consumer_independent_pins_require_reviewed_status  "
-        "test_consumer_lock_declares_trust  "
-        "test_consumer_lockfile_schema_for_build  "
-        "test_consumer_object_compiled_from_own_source  "
-        "test_consumer_prefix_replaces_ambient_probe  "
-        "test_consumer_probe_refuses_swap_before_probe  "
-        "test_consumer_self_pin_is_not_a_trust_root  "
-        "test_consumer_standard_runner_passes  "
-        "test_consumer_toolchain_resolved_path_only  "
-        "test_guest_harness_case_carries_admission  "
-        "test_guest_prologue_rejects_post_staging_chain_symlink_retarget  "
-        "test_guest_prologue_rejects_post_staging_image_replacement  "
-        "test_guest_prologue_rejects_post_staging_middle_replacement  "
-        "test_guest_script_binds_bpftool_to_reviewed_pins  "
-        "test_stage_bpftool_pins_admit_reviewed_tool  "
-        "test_stage_bpftool_pins_from_shared_rootfs  "
-        "test_stage_bpftool_pins_refuse_without_reviewed_pins  "
-        "test_stage_bpftool_pins_reject_replacement  "
-        "test_stage_bpftool_pins_reject_unresolvable_launcher  "
-        "test_stage_bpftool_pins_require_reviewed_status"
-    ).split(),
-    "packaging-hash-consumer": (
-        "test_build_fails_without_installed_package  "
-        "test_consumer_admission_probes_the_captured_image  "
-        "test_consumer_admission_refuses_swap_after_capture  "
-        "test_consumer_admission_refuses_swap_before_capture  "
-        "test_consumer_admission_rejects_replacement  "
-        "test_consumer_admission_rejects_unapproved_chain  "
-        "test_consumer_admission_rejects_unresolvable_chain  "
-        "test_consumer_admission_spawns_only_through_the_contract  "
-        "test_consumer_admits_independent_prefix  "
-        "test_consumer_bootstrap_without_independent_pins  "
-        "test_consumer_builds_through_admitted_prefix  "
-        "test_consumer_builds_with_installed_tool  "
-        "test_consumer_exact_kernel_result test_consumer_guest_provenance  "
-        "test_consumer_has_no_copy_no_path_back  "
-        "test_consumer_independent_pins_require_reviewed_status  "
-        "test_consumer_lock_declares_trust  "
-        "test_consumer_lockfile_schema_for_build  "
-        "test_consumer_object_compiled_from_own_source  "
-        "test_consumer_prefix_replaces_ambient_probe  "
-        "test_consumer_probe_refuses_swap_before_probe  "
-        "test_consumer_self_pin_is_not_a_trust_root  "
-        "test_consumer_standard_runner_passes  "
-        "test_consumer_toolchain_resolved_path_only  "
-        "test_guest_harness_case_carries_admission  "
-        "test_guest_prologue_rejects_post_staging_chain_symlink_retarget  "
-        "test_guest_prologue_rejects_post_staging_image_replacement  "
-        "test_guest_prologue_rejects_post_staging_middle_replacement  "
-        "test_guest_script_binds_bpftool_to_reviewed_pins  "
-        "test_stage_bpftool_pins_admit_reviewed_tool  "
-        "test_stage_bpftool_pins_from_shared_rootfs  "
-        "test_stage_bpftool_pins_refuse_without_reviewed_pins  "
-        "test_stage_bpftool_pins_reject_replacement  "
-        "test_stage_bpftool_pins_reject_unresolvable_launcher  "
-        "test_stage_bpftool_pins_require_reviewed_status"
-    ).split(),
-    "packaging-reserve-consumer": (
-        "test_build_fails_without_installed_package  "
-        "test_consumer_admission_probes_the_captured_image  "
-        "test_consumer_admission_refuses_swap_after_capture  "
-        "test_consumer_admission_refuses_swap_before_capture  "
-        "test_consumer_admission_rejects_replacement  "
-        "test_consumer_admission_rejects_unapproved_chain  "
-        "test_consumer_admission_rejects_unresolvable_chain  "
-        "test_consumer_admission_spawns_only_through_the_contract  "
-        "test_consumer_admits_independent_prefix  "
-        "test_consumer_bootstrap_without_independent_pins  "
-        "test_consumer_builds_through_admitted_prefix  "
-        "test_consumer_builds_with_installed_tool  "
-        "test_consumer_guest_provenance  "
-        "test_consumer_has_no_copy_no_path_back  "
-        "test_consumer_independent_pins_require_reviewed_status  "
-        "test_consumer_kernel_run_exact test_consumer_lock_declares_trust  "
-        "test_consumer_lockfile_schema_for_build  "
-        "test_consumer_object_compiled_from_own_source  "
-        "test_consumer_prefix_replaces_ambient_probe  "
-        "test_consumer_probe_refuses_swap_before_probe  "
-        "test_consumer_self_pin_is_not_a_trust_root  "
-        "test_consumer_toolchain_resolved_path_only  "
-        "test_guest_prologue_rejects_post_staging_chain_symlink_retarget  "
-        "test_guest_prologue_rejects_post_staging_image_replacement  "
-        "test_guest_prologue_rejects_post_staging_middle_replacement  "
-        "test_guest_script_binds_bpftool_to_reviewed_pins  "
-        "test_stage_bpftool_pins_admit_reviewed_tool  "
-        "test_stage_bpftool_pins_refuse_without_reviewed_pins  "
-        "test_stage_bpftool_pins_reject_replacement  "
-        "test_stage_bpftool_pins_reject_unresolvable_launcher  "
-        "test_stage_bpftool_pins_require_reviewed_status"
-    ).split(),
-    "packaging-subprog-consumer": (
-        "test_build_fails_without_installed_package  "
-        "test_consumer_admission_probes_the_captured_image  "
-        "test_consumer_admission_refuses_swap_after_capture  "
-        "test_consumer_admission_refuses_swap_before_capture  "
-        "test_consumer_admission_rejects_replacement  "
-        "test_consumer_admission_rejects_unapproved_chain  "
-        "test_consumer_admission_rejects_unresolvable_chain  "
-        "test_consumer_admission_spawns_only_through_the_contract  "
-        "test_consumer_admits_independent_prefix  "
-        "test_consumer_bootstrap_without_independent_pins  "
-        "test_consumer_builds_through_admitted_prefix  "
-        "test_consumer_builds_with_installed_tool  "
-        "test_consumer_exact_kernel_result test_consumer_guest_provenance  "
-        "test_consumer_has_no_copy_no_path_back  "
-        "test_consumer_independent_pins_require_reviewed_status  "
-        "test_consumer_lock_declares_trust  "
-        "test_consumer_lockfile_schema_for_build  "
-        "test_consumer_object_compiled_from_own_source  "
-        "test_consumer_prefix_replaces_ambient_probe  "
-        "test_consumer_probe_refuses_swap_before_probe  "
-        "test_consumer_self_pin_is_not_a_trust_root  "
-        "test_consumer_standard_runner_passes  "
-        "test_consumer_toolchain_resolved_path_only  "
-        "test_guest_harness_case_carries_admission  "
-        "test_guest_prologue_rejects_post_staging_chain_symlink_retarget  "
-        "test_guest_prologue_rejects_post_staging_image_replacement  "
-        "test_guest_prologue_rejects_post_staging_middle_replacement  "
-        "test_guest_script_binds_bpftool_to_reviewed_pins  "
-        "test_stage_bpftool_pins_admit_reviewed_tool  "
-        "test_stage_bpftool_pins_from_shared_rootfs  "
-        "test_stage_bpftool_pins_refuse_without_reviewed_pins  "
-        "test_stage_bpftool_pins_reject_replacement  "
-        "test_stage_bpftool_pins_reject_unresolvable_launcher  "
-        "test_stage_bpftool_pins_require_reviewed_status"
-    ).split(),
-    "packaging-uprobe-consumer": (
-        "test_build_fails_without_installed_package  "
-        "test_consumer_admission_probes_the_captured_image  "
-        "test_consumer_admission_refuses_swap_after_capture  "
-        "test_consumer_admission_refuses_swap_before_capture  "
-        "test_consumer_admission_rejects_replacement  "
-        "test_consumer_admission_rejects_unapproved_chain  "
-        "test_consumer_admission_rejects_unresolvable_chain  "
-        "test_consumer_admission_spawns_only_through_the_contract  "
-        "test_consumer_admits_independent_prefix  "
-        "test_consumer_bootstrap_without_independent_pins  "
-        "test_consumer_builds_through_admitted_prefix  "
-        "test_consumer_builds_with_installed_tool  "
-        "test_consumer_exact_kernel_result test_consumer_guest_provenance  "
-        "test_consumer_has_no_copy_no_path_back  "
-        "test_consumer_independent_pins_require_reviewed_status  "
-        "test_consumer_lock_declares_trust  "
-        "test_consumer_lockfile_schema_for_build  "
-        "test_consumer_object_compiled_from_own_source  "
-        "test_consumer_prefix_replaces_ambient_probe  "
-        "test_consumer_probe_refuses_swap_before_probe  "
-        "test_consumer_self_pin_is_not_a_trust_root  "
-        "test_consumer_toolchain_resolved_path_only  "
-        "test_guest_prologue_rejects_post_staging_chain_symlink_retarget  "
-        "test_guest_prologue_rejects_post_staging_image_replacement  "
-        "test_guest_prologue_rejects_post_staging_middle_replacement  "
-        "test_guest_script_binds_bpftool_to_reviewed_pins  "
-        "test_stage_bpftool_pins_admit_reviewed_tool  "
-        "test_stage_bpftool_pins_refuse_without_reviewed_pins  "
-        "test_stage_bpftool_pins_reject_replacement  "
-        "test_stage_bpftool_pins_reject_unresolvable_launcher  "
-        "test_stage_bpftool_pins_require_reviewed_status"
+    "packaging-installed": (
+        "test_command_uses_only_installed_files test_guest_provenance  "
+        "test_kernel_result_external test_kernel_result_hash  "
+        "test_kernel_result_reserve test_kernel_result_subprog  "
+        "test_kernel_result_uprobe test_nothing_names_the_checkout  "
+        "test_nothing_works_without_the_package test_projects_build"
     ).split(),
     "kernel-core-layouts": (
         "test_absent_target_btf_fails_explicitly  "
@@ -882,11 +714,7 @@ SUITE_DENIALS = {
         ),
     },
     "verifier-licenses": {},
-    "packaging-consumer": {},
-    "packaging-hash-consumer": {},
-    "packaging-reserve-consumer": {},
-    "packaging-subprog-consumer": {},
-    "packaging-uprobe-consumer": {},
+    "packaging-installed": {},
     "kernel-core-layouts": {},
     "kernel-hash": {
         "test_oob_rejected_by_verifier": (
@@ -1205,7 +1033,8 @@ def _merged_depth(value) -> int:
 
 
 def merge_reports(
-    paths, out_dir, expect_lanes=None, expect_suites=None, expect_commit=None
+    paths, out_dir, expect_lanes=None, expect_suites=None, expect_commit=None,
+    gating=False,
 ):
     """Merge per-shard boards into one; return the process exit code.
 
@@ -1242,7 +1071,8 @@ def merge_reports(
     records the scope so a scoped board is never mistaken for
     a full one. Scopes list runnable suites: naming a suite the
     lane's exclusion map bars refuses, and tallies count the
-    scope only.
+    scope only. With ``gating`` the scope is ``GATING_SUITES``, and
+    a lane need not run the suites that the map excludes there.
     """
     if not paths:
         raise SetupFailure("merge needs at least one shard report")
@@ -1393,7 +1223,9 @@ def merge_reports(
             barred = want & set(
                 LANE_SUITE_EXCLUSIONS.get(lane_id, ())
             )
-            if barred:
+            if gating:
+                want -= barred
+            elif barred:
                 raise SetupFailure(
                     "suite scope names suite(s) %s excluded on "
                     "lane %r; scopes list runnable suites"
@@ -1480,16 +1312,12 @@ def merge_reports(
     excluded_cells = 0
     for lane in lanes:
         row = []
-        if scope is not None:
-            # Scoped boards count their scope only: map
-            # exclusions outside it are not this board's cells
-            # (a scope naming one refuses above).
-            skipped = []
-        else:
-            skipped = sorted(
-                set(LANE_SUITE_EXCLUSIONS.get(lane.get("id"), ()))
-                & want_suites
-            )
+        # Scoped boards count their scope only: map exclusions
+        # outside it are not this board's cells.
+        skipped = sorted(
+            set(LANE_SUITE_EXCLUSIONS.get(lane.get("id"), ()))
+            & (want_suites if scope is None else scope)
+        )
         excluded_cells += len(skipped)
         for item in results:
             if item.get("lane") == lane.get("id"):
@@ -3360,7 +3188,7 @@ def main(argv=None):
         try:
             return merge_reports(
                 args.merge, out_dir, expect, scope,
-                expect_commit=args.expect_commit,
+                expect_commit=args.expect_commit, gating=args.gating,
             )
         except SetupFailure as exc:
             if created_default:

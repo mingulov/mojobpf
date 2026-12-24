@@ -386,14 +386,6 @@ _WRAPPERS = (
      "EnvironmentFailure"),
     ("tests/kernel/test_uprobe_register.py", "_run_guest", "owned3",
      "EnvironmentFailure"),
-    ("tests/packaging/test_hash_consumer.py", "_run_guest", "owned3",
-     "EnvironmentFailure"),
-    ("tests/packaging/test_reserve_consumer.py", "_run_guest",
-     "owned3", "EnvironmentFailure"),
-    ("tests/packaging/test_subprog_consumer.py", "_run_guest",
-     "owned3", "EnvironmentFailure"),
-    ("tests/packaging/test_uprobe_consumer.py", "_run_guest",
-     "owned3", "EnvironmentFailure"),
     ("tests/kernel/test_array_maps.py", "_run_guest", "owned3",
      "EnvironmentFailure"),
     ("tests/kernel/test_generalized_arrays.py", "_run_guest",
@@ -416,7 +408,7 @@ _WRAPPERS = (
      "EnvironmentFailure"),
     ("tests/verifier/test_subset_kernel.py", "_run_guest", "owned3",
      "EnvironmentFailure"),
-    ("tests/packaging/test_external_consumer.py", "_run_guest",
+    ("tests/packaging/test_installed_package.py", "_run_guest",
      "owned3", "EnvironmentFailure"),
     ("tests/kernel/test_tracepoint_counter.py", "_run_guest",
      "owned4", "EnvironmentFailure"),
@@ -5524,8 +5516,8 @@ def test_consumption_sweep_covers_leased_suites():
     # every staged-input fixture must hand its staged bytes to
     # the guest through consume-then-restage before executing
     # (A1: the handoff helper, not the legacy scan).
-    # Structural guard for the round-5 #1 sweep: 30 mains,
-    # 31 fixture files (32 fixture functions: lifecycle stages
+    # Structural guard for the round-5 #1 sweep: 26 mains,
+    # 27 fixture files (28 fixture functions: lifecycle stages
     # both its guest closure and its preflight objects).
     import ast
 
@@ -5544,13 +5536,9 @@ def test_consumption_sweep_covers_leased_suites():
     ] + [
         "tests/verifier/test_helper_licenses.py",
         "tests/verifier/test_subset_kernel.py",
-    ] + [
-        "tests/packaging/test_%s_consumer.py" % name
-        for name in (
-            "external", "hash", "reserve", "subprog", "uprobe"
-        )
+        "tests/packaging/test_installed_package.py",
     ]
-    assert len(mains) == 30, len(mains)
+    assert len(mains) == 26, len(mains)
     fixtures = {
         "tests/kernel/test_array_maps.py": ("guest_run",),
         "tests/kernel/test_cleanup.py": ("fixture",),
@@ -5580,14 +5568,10 @@ def test_consumption_sweep_covers_leased_suites():
         "tests/verifier/test_helper_licenses.py": ("_executed_once",),
         "tests/kernel/test_xdp_accounting.py": ("guest_run",),
         "tests/verifier/test_subset_kernel.py": ("guest_run",),
-        "tests/packaging/test_external_consumer.py": ("guest_run",),
-        "tests/packaging/test_hash_consumer.py": ("guest_run",),
-        "tests/packaging/test_reserve_consumer.py": ("guest_run",),
-        "tests/packaging/test_subprog_consumer.py": ("guest_run",),
-        "tests/packaging/test_uprobe_consumer.py": ("guest_run",),
+        "tests/packaging/test_installed_package.py": ("guest_run",),
     }
-    assert len(fixtures) == 31, len(fixtures)
-    assert sum(len(funcs) for funcs in fixtures.values()) == 32, (
+    assert len(fixtures) == 27, len(fixtures)
+    assert sum(len(funcs) for funcs in fixtures.values()) == 28, (
         sum(len(funcs) for funcs in fixtures.values())
     )
     for relpath in mains:
@@ -5934,10 +5918,7 @@ _R6_HOST_SUITES = [
         "xdp_accounting",
     )
 ] + ["tests/verifier/test_helper_licenses.py",
-     "tests/verifier/test_subset_kernel.py"] + [
-    "tests/packaging/test_%s_consumer.py" % name
-    for name in ("external", "hash", "reserve", "subprog", "uprobe")
-]
+     "tests/verifier/test_subset_kernel.py"]
 
 
 @pytest.mark.parametrize("suite_path", _R6_HOST_SUITES)

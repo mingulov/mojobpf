@@ -166,7 +166,9 @@ def test_matrix_exclusions_are_pinned_and_valid():
     # provision the libbpf-mojo checkout plus .so) and
     # kernel-percpu-hash (no profile admits the kind) on all
     # six lanes. Layouts are recorded for every KVM lane, so
-    # kernel-core-layouts runs everywhere. Exact contents pinned:
+    # kernel-core-layouts runs everywhere. packaging-installed runs on
+    # Linux 6.12 only: a wheel does not depend on the kernel, and
+    # kernel-corpus runs the same projects on all. Exact contents pinned:
     # widening an exclusion silently shrinks the gate, and an
     # exclusion for a lane or suite that does not exist is a
     # typo that would excuse the wrong cells.
@@ -177,10 +179,18 @@ def test_matrix_exclusions_are_pinned_and_valid():
     spec.loader.exec_module(runner)
     assert runner.LANE_SUITE_EXCLUSIONS == {
         'v6.12-kvm': ('kernel-joint', 'kernel-percpu-hash'),
-        'v6.6-kvm': ('kernel-joint', 'kernel-percpu-hash'),
-        'v7.0.14-kvm': ('kernel-joint', 'kernel-percpu-hash'),
-        'v7.2-kvm': ('kernel-joint', 'kernel-percpu-hash'),
-        'v7.4-kvm': ('kernel-joint', 'kernel-percpu-hash'),
+        'v6.6-kvm': (
+            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
+        ),
+        'v7.0.14-kvm': (
+            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
+        ),
+        'v7.2-kvm': (
+            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
+        ),
+        'v7.4-kvm': (
+            'kernel-joint', 'kernel-percpu-hash', 'packaging-installed',
+        ),
         'v6.12-tcg': ('kernel-joint', 'kernel-percpu-hash'),
     }
     lock = json.loads(

@@ -226,8 +226,8 @@ gating), the uprobe kernel suite (input-dependent boards with
 oracle agreement, mismatch and never-called negatives,
 unavailability and bad-offset reports, verifier rejection of
 the out-of-bounds context mutant, residue), and the uprobe
-external-consumer proof (third-party build plus exact kernel
-result through the installed package); see
+project of the installed-package suite (third-party build plus
+exact kernel result); see
 `examples/uprobe_counter/README.md`.
 
 ## Socket and TC classifiers

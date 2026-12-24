@@ -605,8 +605,8 @@ stores cover all 32 bytes, and the program keeps no spill frame
   in where the record is staged and in the failure signal
   (null reservation vs nonzero status). Third parties build
   the reservation path through the installed package only
-  (`tests/packaging/test_reserve_consumer.py::test_consumer_builds_with_installed_tool`,
-  `tests/packaging/test_reserve_consumer.py::test_consumer_kernel_run_exact`).
+  (`tests/packaging/test_installed_package.py::test_projects_build`,
+  `tests/packaging/test_installed_package.py::test_kernel_result_reserve`).
 * `RingbufHandle.load(size)`: the ring-buffer map address tied
   to its size tag. Only `RINGBUF_SIZE_SMALL` (4096) and
   `RINGBUF_SIZE_LARGE` (131072) qualify; any other size is
@@ -761,8 +761,8 @@ uprobe profile
 `tests/kernel/test_uprobe_register.py::test_never_called_zero`,
 `tests/elf/test_uprobe_struct.py::test_uprobe_profile_gating`).
 Third parties build the shape through the installed package only
-(`tests/packaging/test_uprobe_consumer.py::test_consumer_builds_with_installed_tool`,
-`tests/packaging/test_uprobe_consumer.py::test_consumer_exact_kernel_result`).
+(`tests/packaging/test_installed_package.py::test_projects_build`,
+`tests/packaging/test_installed_package.py::test_kernel_result_uprobe`).
 
 ## Explicit non-claims
 

@@ -19,7 +19,7 @@ Requires ``pip`` with ``setuptools``/``wheel`` for the running
 interpreter. A missing builder is an environment failure, never a
 pass. The installed end-to-end proof (doctor/build/inspect from a
 clean virtual environment) lives in
-``tests/packaging/test_installed_build.py``.
+``tests/packaging/test_installed_package.py``.
 
 Runnable directly (``python3
 tests/packaging/test_wheel_contents.py``) or under any ``test_``-style
