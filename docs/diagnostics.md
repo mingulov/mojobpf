@@ -144,7 +144,7 @@ addresses.
 
 ### Audit (MBPF3xx)
 
-All at stage `adapter.audit`, severity `error` except for `MBPF340`, always with a remedy.
+All at stage `adapter.audit`, severity `error` except for the two warnings, always with a remedy.
 Through `mojobpf build`, a code below carries a source `file:line:
 excerpt` when the finding's line verifies against the re-emitted line
 tables; anything unverifiable keeps the original diagnostic untouched.
@@ -174,6 +174,7 @@ maps in the source or uses handles for the maps of the manifest
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
 | MBPF337 | Source-declared maps mixed with handles for maps of the manifest (`MapHandle`, `RingbufHandle`) in one program |
+| MBPF339 | A warning at stage `build.backend`: Linux 6.6 refuses a loop of this object, 6.12 and later accept it |
 | MBPF340 | A warning: the result of a lookup is used without a test, so the kernel will probably refuse the program. The message names the map |
 
 `MBPF310` can also come from stage `build.backend`, when a program

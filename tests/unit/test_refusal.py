@@ -15,6 +15,8 @@ The refusals are not invented. Each one names its source:
 """
 
 import os
+import pathlib
+import re
 import struct
 import sys
 
@@ -353,6 +355,18 @@ def test_the_example_in_the_documentation_is_the_output():
         assert "```text\n%s\n```\n" % (
             "\n".join(refusal.refusal_lines(found))
         ) in handle.read()
+
+
+def test_the_documentation_lists_every_code():
+    root = pathlib.Path(ROOT)
+    code = [*root.glob("src/**/*.py"), *root.glob("compiler/**/*.cpp")]
+    given = {
+        found for path in code
+        for found in re.findall(r'"(MBPF\d{3})"', path.read_text())
+    }
+    listed = re.findall(r"^\| (MBPF\d{3}) \|",
+                        (root / "docs/diagnostics.md").read_text(), re.M)
+    assert sorted(listed) == sorted(given)
 
 
 @pytest.mark.parametrize("words", [
