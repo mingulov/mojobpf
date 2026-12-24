@@ -516,7 +516,8 @@ def count_sizes(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   (`tests/compile/test_struct_maps.py::test_copies_of_arrays_take_no_stack_for_their_elements`).
 * Copy or clear an array of more than 64 elements in a loop, and also copy
   between two map values that way. A function that is not inlined cannot
-  take an array: give it the elements that it needs.
+  take an array as such: give it a pointer to the array, or the elements
+  that it needs.
 
 The rest of this section describes the handles.
 

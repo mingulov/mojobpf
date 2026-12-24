@@ -352,7 +352,9 @@ class Machine:
         """After a comparison with null, every copy of a lookup's result."""
         for held in (r, self.now.saved):
             for place in range(11) if held is r else list(held):
-                if held[place] is address and address in self.values:
+                if held[place] is address and address in self.values and (
+                    getattr(address, "region", None) == "lookup"
+                ):
                     held[place] = Pointer(address, "map value")
 
     @staticmethod
