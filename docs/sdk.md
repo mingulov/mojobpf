@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
-# MojoBPF SDK reference (surface 1.9)
+# MojoBPF SDK reference (surface 1.10)
 
 The `mojobpf` Mojo package is the only importable surface a kernel
 program may use. It ships eight modules under the packaged SDK
@@ -26,7 +26,7 @@ A claim without a citation is not a claim.
 
 ## Version and compatibility
 
-The SDK surface version is `1.9`
+The SDK surface version is `1.10`
 (`tests/unit/test_sdk_surface.py::test_sdk_version_pinned`).
 Within one major version only additive changes are allowed: new
 modules or new names may appear, but removing or renaming a module
@@ -48,7 +48,8 @@ version 1.8 adds exactly `PercpuHashHandle` and
 `MAP_TYPE_PERCPU_HASH` to the `mojobpf.maps` module, and
 version 1.9 adds exactly `Map`, `MapValue`, `ArrayMap`,
 `PercpuArrayMap`, `HashMap`, `LruHashMap`, and `PercpuHashMap`
-to the `mojobpf.maps` module; the 1.0
+to the `mojobpf.maps` module, and version 1.10 adds exactly
+`atomic_add` and `MapValue.add` to it; the 1.0
 surface is frozen and enforced as an unchanged subset of the
 current one
 (`tests/packaging/test_sdk_compat.py::test_additive_only_within_major`).
@@ -314,9 +315,8 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   `LruHashMap[...]` and `PercpuHashMap[...]` name the key type too.
   All are spellings of `Map[name, kind, K, V, max_entries]`.
 * The name is a C identifier of at most 15 characters. Keys and
-  values are integers of 8 to 64 bits; other types are refused by
-  the compiler, naming the line
-  (`tests/compile/test_general_programs.py::test_only_integer_keys_and_values`).
+  values are integers of 8 to 64 bits, or [structs of
+  them](#struct-keys-and-values).
 * `lookup(key)` returns a `MapValue`. Test it (`if value:`), then
   read or change the stored value with `value[]`. The build accepts a
   program without the test; the kernel does not.
@@ -329,8 +329,13 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   is still there when the program runs gives 0, as BPF defines it
   (`tests/compile/test_general_programs.py::test_division_by_zero_is_defined`),
   but do not rely on it.
-* `value[] += 1` is not atomic. Use a per-CPU map when several CPUs
-  count at once and the total must be exact.
+* `value[] += 1` is not atomic: when several CPUs change one entry at
+  the same time, counts get lost. `value.add(n)` adds in one step and
+  loses nothing
+  (`tests/compile/test_struct_maps.py::test_no_count_is_lost_when_cpus_hit_the_same_entry`).
+  It takes integers of 32 and 64 bits, also negative amounts for signed
+  ones. The kernel has no atomic add for 8 and 16 bits; there, and for
+  other calculations, use a per-CPU map.
 * Many short loops with a constant number of rounds are unrolled, but not
   all: LLVM decides by the size of the body, and a range with a step, such
   as `range(0, 12, 3)`, stays a loop. Write `range(4)` and multiply by 3
@@ -357,7 +362,93 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
 
 [Diagnostics](diagnostics.md#programs-with-source-declared-maps) lists
-what is refused. The rest of this section describes the handles.
+what is refused.
+
+### Struct keys and values
+
+This program counts the packets and bytes of every flow. Several CPUs may
+run it at once without losing a count.
+
+```mojo
+from mojobpf.maps import BPF_NOEXIST, HashMap, atomic_add
+from mojobpf.packet import (
+    XdpCtx, load_u16_le, load_u32_le, load_u8, packet_addr, packet_base,
+    packet_len, packet_short,
+)
+
+
+@fieldwise_init
+struct Flow(TrivialRegisterPassable):
+    var source: UInt32
+    var destination: UInt32
+    var source_port: UInt16
+    var destination_port: UInt16
+    var protocol: UInt32
+
+
+@fieldwise_init
+struct Stats(TrivialRegisterPassable):
+    var packets: UInt64
+    var bytes: UInt64
+
+
+comptime flows = HashMap["flows", Flow, Stats, 4096]
+
+
+@export
+def count_flows(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
+    var frame = XdpCtx.from_ctx(ctx)
+    if packet_short(frame, 38):
+        return 2
+    var data = packet_base(packet_addr(frame, 0))
+    var flow = Flow(
+        load_u32_le(data, 26), load_u32_le(data, 30),
+        load_u16_le(data, 34), load_u16_le(data, 36),
+        UInt32(load_u8(data, 23)),
+    )
+    var stats = flows.lookup(flow)
+    if not stats:
+        _ = flows.update(flow, Stats(0, 0), BPF_NOEXIST)
+        stats = flows.lookup(flow)
+    if stats:
+        atomic_add(stats[].packets, 1)
+        atomic_add(stats[].bytes, packet_len(frame))
+    return 2
+```
+
+(`tests/compile/test_struct_maps.py::test_documented_flow_counter`)
+
+* A struct is passed like an integer: `lookup(flow)`, `update(flow,
+  stats)`, `delete(flow)`. It must be `TrivialRegisterPassable`. Its
+  fields are integers, fixed arrays of integers and further structs, for
+  example `StaticTuple[UInt8, 16]` from `std.utils` for an IPv6 address
+  (`tests/compile/test_struct_maps.py::test_nested_structs_and_address_arrays`).
+  `Bool`, floating point, pointers and other library types are refused.
+* `value[].field += 1` changes one field in the map, and `value[] =
+  Stats(1, 2)` all of them
+  (`tests/compile/test_struct_maps.py::test_struct_value_changed_in_place_and_by_update`).
+  Neither is atomic.
+* `atomic_add(value[].field, n)` adds to one field in one step.
+  `value.add(n)` is the same for a value that is itself an integer. Adding
+  to a local copy of the struct is refused, because it would not change
+  the map.
+* A struct may not have padding: unused bytes that align a wide field
+  after a narrow one, or that fill up the end. The kernel compares keys
+  byte by byte, and would copy such bytes to userspace. The message names
+  the struct and the place. Order the fields from wide to narrow, and
+  add an explicit field for what is left at the end, such as
+  `var reserved: UInt16`
+  (`tests/compile/test_struct_maps.py::test_refused_program_names_code_line_and_remedy`).
+* Every operation keeps its own copy of a struct on the 512-byte stack.
+  A key takes at most 512 bytes. A value that is only changed through
+  `lookup` takes no stack and may be larger
+  (`tests/compile/test_struct_maps.py::test_large_struct_value_stays_in_the_map`).
+* The object describes struct keys and values by size only. Their names
+  and fields are not in the map's BTF, so `bpftool map dump` prints raw
+  bytes, or one number if both the key and the value have 1, 2, 4 or 8
+  bytes.
+
+The rest of this section describes the handles.
 
 ### Map handles
 

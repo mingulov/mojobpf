@@ -69,6 +69,7 @@ namespace {
 // Kernel limits: BPF_OBJ_NAME_LEN minus the NUL, MAX_USED_MAPS and
 // MAX_BPF_STACK.
 constexpr unsigned MaxMapName = 15, MaxMaps = 64, MaxFrame = 512;
+constexpr unsigned MaxValueBytes = INT32_MAX;
 // The largest struct or array, in scalars, that is split into values.
 constexpr unsigned MaxLeaves = 64;
 constexpr StringLiteral MapPrefix = "__mojobpf_map_";
@@ -155,17 +156,61 @@ Expected<MapOperation> parseMapSymbol(StringRef Symbol, const Instruction *At) {
   if (Fields[3].getAsInteger(10, M.MaxEntries) || !M.MaxEntries || M.MaxEntries > UINT32_MAX)
     return refuse("MBPF335", "map '" + Name + "' has max_entries " + Fields[3],
                   "set max_entries to a number from 1 to 4294967295", At);
-  auto IntegerSize = [](StringRef Text, uint64_t &Bytes) {
-    return !Text.getAsInteger(10, Bytes) && isPowerOf2_64(Bytes) && Bytes <= 8;
+  // A key has to fit the stack, from which the kernel reads it.
+  auto Size = [](StringRef Text, uint64_t &Bytes, uint64_t Largest) {
+    return !Text.getAsInteger(10, Bytes) && Bytes && Bytes <= Largest;
   };
-  if (!IntegerSize(Fields[1], M.KeyBytes) || !IntegerSize(Fields[2], M.ValueBytes))
+  if (!Size(Fields[1], M.KeyBytes, MaxFrame) || !Size(Fields[2], M.ValueBytes, MaxValueBytes))
     return refuse("MBPF335", "map '" + Name + "' has a key of " + Fields[1] +
                   " bytes and a value of " + Fields[2] + " bytes",
-                  "use integer keys and values of 1, 2, 4 or 8 bytes", At);
+                  "use a key of 1 to 512 bytes and a value of at least 1 byte", At);
   if (Kind->Array && M.KeyBytes != 4)
     return refuse("MBPF335", "map '" + Name + "' is an array with a key of " +
                   Fields[1] + " bytes", "use UInt32 keys for array maps", At);
   return MapOperation{Helper, M};
+}
+
+// The SDK looks at the fields of a key or value type, which are gone here, and
+// calls "refuse_v2.<role>|<reason>|<field>|<bytes>|<type>|...|<map>" for a type
+// that cannot be one, or "refuse_v2.add|<reason>|<type>" for an addition.
+constexpr StringLiteral RefusePrefix = "__mojobpf_map_refuse_v2.";
+
+// Mojo spells UInt32 as SIMD[DType.uint32, 1].
+std::string typeName(StringRef Name) {
+  StringRef Scalar = Name;
+  if (!Scalar.consume_front("SIMD[DType.") || !Scalar.consume_back(", 1]")) return Name.str();
+  const size_t Capitals = Scalar.starts_with("uint") ? 2 : 1;
+  return Scalar.take_front(Capitals).upper() + Scalar.drop_front(Capitals).str();
+}
+
+Error refuseDeclaredType(StringRef Symbol, const Instruction *At) {
+  SmallVector<StringRef, 8> Part;
+  Symbol.drop_front(RefusePrefix.size()).split(Part, '|');
+  Part.resize(std::max<size_t>(Part.size(), 6));
+  if (Part[0] == "add") {
+    const std::string Type = typeName(Part[2]);
+    if (Part[1] == "narrow")
+      return refuse("MBPF322", "an atomic add to a value of type " + Type +
+                    "; the kernel has atomic adds for 32 and 64 bits only",
+                    "use a 32-bit or 64-bit integer, or a per-CPU map with value[] += amount", At);
+    return refuse("MBPF322", "an atomic add to the whole of '" + Type +
+                  "', which is not an integer",
+                  "add to one of its integer fields: atomic_add(value[].field, amount)", At);
+  }
+  const std::string Whole = ("the " + Part[0] + " type of map '" + Part.back() + "'").str();
+  const std::string Type = typeName(Part[4]);
+  if (Part[1] == "padding")
+    return refuse("MBPF335", Whole + " has padding: '" + Type + "' has " + Part[3] +
+                  (Part[3] == "1" ? " unused byte" : " unused bytes") + " after '" + Part[2] + "'",
+                  "order the fields from wide to narrow, and add an explicit field for "
+                  "bytes that are left at the end", At);
+  if (Part[1] == "field")
+    return refuse("MBPF335", Whole + " cannot hold '" + Part[2] + "' of '" + Type +
+                  "', which has the type " + typeName(Part[5]),
+                  "use integers, fixed arrays of integers and structs of them; "
+                  "UInt8 can stand for Bool", At);
+  return refuse("MBPF335", Whole + " cannot be " + Type,
+                "use an integer or a struct of integers; UInt8 can stand for Bool", At);
 }
 
 // --- helpers without a map -----------------------------------------------
@@ -241,6 +286,27 @@ bool makesPromise(const Constant *C) {
   return E && (cast<Operator>(E)->hasPoisonGeneratingFlags() ||
                any_of(E->operands(), [](const Use &U) { return makesPromise(cast<Constant>(U)); }));
 }
+// Whether every byte of the type belongs to an integer.
+bool isPlainData(Type *T, const DataLayout &DL) {
+  if (auto *A = dyn_cast<ArrayType>(T)) return isPlainData(A->getElementType(), DL);
+  if (auto *S = dyn_cast<StructType>(T)) {
+    uint64_t Bytes = 0;
+    for (Type *Field : S->elements()) {
+      if (!isPlainData(Field, DL)) return false;
+      Bytes += DL.getTypeAllocSize(Field);
+    }
+    return Bytes == DL.getTypeAllocSize(S);
+  }
+  return T->isIntegerTy() && isScalar(T) &&
+         DL.getTypeSizeInBits(T) == DL.getTypeAllocSizeInBits(T);
+}
+// Whether V is a variable of this size without a byte outside its fields. If
+// that holds for two targets, every field has the same place on both.
+bool isExactVariable(const Value *V, uint64_t Bytes, const DataLayout &DL) {
+  auto *A = dyn_cast<AllocaInst>(V);
+  return A && A->isStaticAlloca() && A->getAllocationSize(DL) == TypeSize::getFixed(Bytes) &&
+         isPlainData(A->getAllocatedType(), DL);
+}
 Error refuseType(const Type *T, const Instruction &At) {
   T = T->getScalarType();
   if (T->isFloatingPointTy())
@@ -300,6 +366,40 @@ void collectLeaves(Type *T, SmallVector<unsigned, 4> &Path,
     Path.push_back(I);
     collectLeaves(ExtractValueInst::getIndexedType(T, I), Path, Leaves);
     Path.pop_back();
+  }
+}
+
+// SROA reads and writes the structs in local variables field by field. Do the
+// same for the structs in a map, which are not local.
+void splitAggregateAccess(Function &F) {
+  const DataLayout &DL = F.getParent()->getDataLayout();
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    auto *L = dyn_cast<LoadInst>(&I);
+    auto *S = dyn_cast<StoreInst>(&I);
+    if (!(L && L->isSimple()) && !(S && S->isSimple())) continue;
+    Type *T = getLoadStoreType(&I);
+    if (!T->isAggregateType() || !isMemoryType(T)) continue;
+    SmallVector<unsigned, 4> Path;
+    SmallVector<SmallVector<unsigned, 4>, 8> Leaves;
+    collectLeaves(T, Path, Leaves);
+    if (Leaves.size() > MaxLeaves) continue;
+    IRBuilder<> B(&I);
+    Value *Whole = PoisonValue::get(T);
+    for (ArrayRef<unsigned> Leaf : Leaves) {
+      SmallVector<Value *, 4> Index{B.getInt32(0)};
+      for (unsigned N : Leaf) Index.push_back(B.getInt32(N));
+      const uint64_t Offset = DL.getIndexedOffsetInType(T, Index);
+      const Align Known = commonAlignment(getLoadStoreAlignment(&I), Offset);
+      Value *At = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), getLoadStorePointerOperand(&I),
+                                               Offset);
+      if (L)
+        Whole = B.CreateInsertValue(
+            Whole, B.CreateAlignedLoad(ExtractValueInst::getIndexedType(T, Leaf), At, Known), Leaf);
+      else
+        B.CreateAlignedStore(B.CreateExtractValue(S->getValueOperand(), Leaf), At, Known);
+    }
+    if (L) L->replaceAllUsesWith(Whole);
+    I.eraseFromParent();
   }
 }
 
@@ -435,6 +535,7 @@ void simplify(Module &M) {
     splitOneLaneCasts(F);
     hoistFixedAllocas(F);
     runPasses(F, FPM);
+    splitAggregateAccess(F);
     splitAggregateChoices(F);
     foldAggregates(F);
   }
@@ -844,18 +945,24 @@ private:
       HelperCalls.push_back({&Call, Helper->ID});
       return Error::success();
     }
+    if (Name.starts_with(RefusePrefix)) return refuseDeclaredType(Name, &Call);
     auto Operation = parseMapSymbol(Name, &Call);
     if (!Operation) return Operation.takeError();
     const MapFacts &Facts = Operation->Facts;
+    // An integer arrives as it is, a struct as the address of a variable.
     auto Holds = [&](unsigned Argument, uint64_t Bytes) {
-      return Call.getArgOperand(Argument)->getType()->isIntegerTy(Bytes * 8);
+      const Value *V = Call.getArgOperand(Argument);
+      return V->getType()->isPointerTy() ? isExactVariable(V, Bytes, M.getDataLayout())
+                                         : Bytes <= 8 && V->getType()->isIntegerTy(Bytes * 8);
     };
     bool Update = Operation->Helper == MapUpdate;
     if (!Call.getType()->isIntegerTy(64) || Call.arg_size() != (Update ? 3 : 1) ||
-        !Holds(0, Facts.KeyBytes) || (Update && (!Holds(1, Facts.ValueBytes) || !Holds(2, 8))))
+        !Holds(0, Facts.KeyBytes) ||
+        (Update && (!Holds(1, Facts.ValueBytes) ||
+                    !Call.getArgOperand(2)->getType()->isIntegerTy(64))))
       return refuse("MBPF313", "an operation on map '" + Facts.Name +
                     "' does not pass the declared key and value types",
-                    "use the map types of mojobpf.maps with integer keys and values", &Call);
+                    "use the lookup, update and delete of the map types of mojobpf.maps", &Call);
     auto Index = registerMap(Facts, Call);
     if (!Index) return Index.takeError();
     MapCalls.push_back({&Call, Operation->Helper, *Index});
@@ -903,8 +1010,8 @@ private:
       return cast<LoadInst>(I).isSimple() ? Error::success() : refuseOrdering(I);
     case Instruction::Store:
       return cast<StoreInst>(I).isSimple() ? Error::success() : refuseOrdering(I);
-    case Instruction::AtomicRMW: case Instruction::AtomicCmpXchg: case Instruction::Fence:
-      return refuseOrdering(I);
+    case Instruction::AtomicRMW: return checkAtomic(cast<AtomicRMWInst>(I));
+    case Instruction::AtomicCmpXchg: case Instruction::Fence: return refuseOrdering(I);
     case Instruction::GetElementPtr: {
       Type *T = cast<GetElementPtrInst>(I).getSourceElementType();
       return isMemoryType(T) ? Error::success() : refuseType(T, I);
@@ -931,8 +1038,22 @@ private:
   }
 
   Error refuseOrdering(const Instruction &I) {
-    return refuse("MBPF322", "atomic and volatile memory access is not supported",
-                  "use ordinary loads and stores, or a per-CPU map for exact counts", &I);
+    return refuse("MBPF322", "atomic and volatile memory access is not supported, "
+                  "except for adding to a map value",
+                  "use value.add or atomic_add of mojobpf.maps for exact counts, and ordinary "
+                  "loads and stores otherwise", &I);
+  }
+
+  Error checkAtomic(const AtomicRMWInst &I) {
+    const Type *T = I.getType();
+    if (I.getOperation() != AtomicRMWInst::Add || I.isVolatile() ||
+        !(T->isIntegerTy(32) || T->isIntegerTy(64)) ||
+        I.getAlign().value() * 8 < T->getIntegerBitWidth())
+      return refuseOrdering(I);
+    if (isa<AllocaInst>(getUnderlyingObject(I.getPointerOperand())))
+      return refuse("MBPF322", "an atomic add to a local variable does not change the map",
+                    "add to the value in the map: atomic_add(value[].field, amount)", &I);
+    return Error::success();
   }
 
   Error checkIntrinsic(const IntrinsicInst &I) {
@@ -1026,6 +1147,7 @@ private:
         const Value *Written = nullptr;
         if (auto *S = dyn_cast<StoreInst>(&I)) Written = S->getValueOperand();
         if (auto *S = dyn_cast<MemSetInst>(&I)) Written = S->getValue();
+        if (auto *A = dyn_cast<AtomicRMWInst>(&I)) Written = A->getValOperand();
         if (Written && Flow.mayBeAddress(Written)) return Refuse("stored as data", Written, &I);
         // A copy out of the context could carry its packet pointers.
         if (auto *T = dyn_cast<MemTransferInst>(&I); T && Flow.mayBeContext(T->getRawSource()))
@@ -1034,9 +1156,11 @@ private:
             R && F == Entry && Flow.mayBeAddress(R->getReturnValue()))
           return Refuse("returned by the program", R->getReturnValue(), &I);
       }
+    // A pointer is a struct in a local variable, and only the stores checked
+    // above write to those.
     for (const MapCall &C : MapCalls)
       for (const Use &U : C.Call->args())
-        if (Flow.mayBeAddress(U))
+        if (!U->getType()->isPointerTy() && Flow.mayBeAddress(U))
           return Refuse("used as a key, value or flag of map '" + Maps[C.Map].Name + "'", U,
                         C.Call);
     // Helpers need the context and pointers to data. A number must be one, and
@@ -1053,6 +1177,11 @@ private:
 
   Error lower() {
     if (auto E = retarget()) return E;
+    for (const MapCall &C : MapCalls)
+      for (const Use &U : C.Call->args())
+        if (const MapFacts &X = Maps[C.Map]; U->getType()->isPointerTy() &&
+            !isExactVariable(U, U.getOperandNo() ? X.ValueBytes : X.KeyBytes, M.getDataLayout()))
+          return internal("a struct of map '" + X.Name + "' changes its layout on BPF");
     defineOperations();
     // The author's variables, not the cells the map operations will add.
     DenseMap<Function *, SmallVector<AllocaInst *, 4>> Locals;
@@ -1218,12 +1347,14 @@ private:
     I.replaceUsesWithIf(Result, [&](Use &U) { return U.getUser() != Result; });
   }
 
-  // Give every value that is stored or returned some number, whatever LLVM
-  // later concludes about it. This includes the cells for keys and values.
+  // Give every value that is stored, added or returned some number, whatever
+  // LLVM later concludes about it. This includes the cells for keys and values
+  // and each field of a struct, which is always stored by itself.
   void freezeResults(Function &F) {
     for (Instruction &I : instructions(F)) {
-      if (!isa<StoreInst, ReturnInst, MemSetInst>(I) || !I.getNumOperands()) continue;
-      Use &Written = I.getOperandUse(isa<MemSetInst>(I) ? 1 : 0);
+      if (!isa<StoreInst, ReturnInst, MemSetInst, AtomicRMWInst>(I) || !I.getNumOperands())
+        continue;
+      Use &Written = I.getOperandUse(isa<MemSetInst, AtomicRMWInst>(I) ? 1 : 0);
       if (!isa<Constant>(Written)) Written.set(IRBuilder<>(&I).CreateFreeze(Written));
     }
   }
@@ -1323,14 +1454,16 @@ private:
                                      PointerType::getUnqual(C));
   }
 
-  // The kernel takes keys and values by address. Each is stored immediately
-  // before its call into a stack cell that LLVM places, so one cell for each
-  // role and width is enough and no spill can overlap it.
+  // The kernel takes keys and values by address. A struct already has one. An
+  // integer is stored immediately before its call into a stack cell that LLVM
+  // places, so one cell for each role and width is enough and no spill can
+  // overlap it.
   void lowerMapCalls() {
     std::map<std::pair<StringRef, unsigned>, AllocaInst *> Cells;
     for (const MapCall &C : MapCalls) {
       IRBuilder<> B(C.Call);
-      auto InCell = [&](StringRef Role, Value *V) {
+      auto InCell = [&](StringRef Role, Value *V) -> Value * {
+        if (V->getType()->isPointerTy()) return V;
         const Align Natural(V->getType()->getIntegerBitWidth() / 8);
         AllocaInst *&Cell = Cells[{Role, V->getType()->getIntegerBitWidth()}];
         if (!Cell) {

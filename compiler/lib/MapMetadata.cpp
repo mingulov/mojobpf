@@ -182,8 +182,16 @@ void describeMaps(Module &M, ArrayRef<MapDescription> Maps) {
     SmallVector<std::pair<StringRef, DIType *>, 4> Fields{
         {"type", Number(Map.Type)}, {"max_entries", Number(Map.MaxEntries)}};
     // Ring buffers bind no key and no value.
-    if (Map.KeyBytes) Fields.push_back({"key", Integer(Map.KeyBytes)});
-    if (Map.ValueBytes) Fields.push_back({"value", Integer(Map.ValueBytes)});
+    auto IsInteger = [](unsigned Bytes) { return isPowerOf2_32(Bytes) && Bytes <= 8; };
+    if (Map.KeyBytes && IsInteger(Map.KeyBytes) && IsInteger(Map.ValueBytes)) {
+      Fields.push_back({"key", Integer(Map.KeyBytes)});
+      Fields.push_back({"value", Integer(Map.ValueBytes)});
+    } else if (Map.KeyBytes) {
+      // The loader takes types for both or for neither. A size says all that
+      // is known about a struct.
+      Fields.push_back({"key_size", Number(Map.KeyBytes)});
+      Fields.push_back({"value_size", Number(Map.ValueBytes)});
+    }
     SmallVector<Metadata *, 4> Members;
     for (auto [Index, Field] : enumerate(Fields))
       Members.push_back(Builder.createMemberType(CU, Field.first, File, 0, PointerBits,
