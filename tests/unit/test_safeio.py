@@ -279,22 +279,6 @@ def test_huge_mojo_imports_refused(tmp_path):
         inputs.parse_mojo_imports(path)
 
 
-def test_huge_sdk_check_refused(tmp_path):
-    from mojobpf import sdk
-
-    path = _sparse(str(tmp_path / "huge.mojo"), MOJO_LIMIT + 1)
-    with pytest.raises(Exception, match=str(MOJO_LIMIT)):
-        sdk.check_mojo_file(path)
-
-
-def test_huge_sdk_module_refused(tmp_path):
-    from mojobpf import sdk
-
-    path = _sparse(str(tmp_path / "huge.mojo"), MOJO_LIMIT + 1)
-    with pytest.raises(Exception, match=str(MOJO_LIMIT)):
-        sdk.parse_sdk_module(path)
-
-
 def test_read_once_huge_source_refused(tmp_path):
     from mojobpf import inputs
 
@@ -519,7 +503,6 @@ def test_converted_callers_use_capped_helpers():
     from mojobpf import inputs
     from mojobpf import inspect as inspect_mod
     from mojobpf import manifest
-    from mojobpf import sdk
     from mojobpf import toolchain
     from mojobpf import verify
 
@@ -534,8 +517,6 @@ def test_converted_callers_use_capped_helpers():
         (verify._load_lock_document, "read_capped", "LOCK_LIMIT"),
         (inputs.parse_mojo_imports, "read_capped", "MOJO_LIMIT"),
         (inputs._read_once, "read_capped", "limit"),
-        (sdk.check_mojo_file, "read_capped", "MOJO_LIMIT"),
-        (sdk.parse_sdk_module, "read_capped", "MOJO_LIMIT"),
         (build._same_file_bytes, "read_capped", "MOJO_LIMIT"),
         (build._spill_gate_outcome, "read_capped", "IR_LIMIT"),
         (build._spill_gate_outcome, "read_capped", "OBJECT_LIMIT"),

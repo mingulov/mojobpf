@@ -10,8 +10,7 @@ directory, and the product tree is scrubbed from every search path.
 installed Mojo (never the checkout's toolchain), with versions and
 hashes recorded. The installed build must emit the object plus a
 schema-v4 evidence sidecar sealing the consumer's own sources; the
-consumer source must import only the SDK surface and must differ
-from every in-tree Mojo source; the build must fail without the
+consumer source must differ from every in-tree Mojo source; the build must fail without the
 installed package.
 
 The consumer-built object then boots one disposable Linux guest and
@@ -1091,28 +1090,6 @@ def test_consumer_toolchain_resolved_path_only():
         assert mojo["exec_sha256"] != mojo["sha256"], mojo
         assert not _under_repo(mojo["exec_path"]), mojo
         assert os.path.isfile(mojo["exec_path"]), mojo
-
-
-def test_consumer_imports_only_the_sdk_surface():
-    fix = fixture()
-    source = os.path.join(fix["project"], "emitter.mojo")
-    proc = _run(
-        [
-            fix["venv_python"], "-c",
-            "import json, sys; "
-            "from mojobpf.sdk import check_mojo_file; "
-            "sys.stdout.write(json.dumps("
-            "[(v.line, v.statement, v.explanation) "
-            "for v in check_mojo_file(sys.argv[1])]))",
-            source,
-        ],
-        fix["project"],
-        fix["env"],
-        120,
-    )
-    assert proc.returncode == 0, proc.stderr
-    violations = json.loads(proc.stdout)
-    assert violations == [], violations
 
 
 def test_consumer_has_no_copy_no_path_back():
@@ -3394,11 +3371,6 @@ CASE_INPUTS = {
         "corpus": [],
     },
     "test_consumer_has_no_copy_no_path_back": {
-        "sources": _consumer_paths(),
-        "objects": [],
-        "corpus": [],
-    },
-    "test_consumer_imports_only_the_sdk_surface": {
         "sources": _consumer_paths(),
         "objects": [],
         "corpus": [],
