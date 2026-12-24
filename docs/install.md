@@ -455,8 +455,8 @@ sh quickstart/counter
 With that lock, `check` and `build` admit the pinned Mojo frontend, LLVM
 backend and adapter, produce the usual evidence, and never search for or
 probe a loader. If the lock *does* name `bpftool`, its pin must match.
-Omitting the purpose does not opt in. Locks with a VM record, native
-candidate locks and `doctor --strict` retain their full requirements.
+Omitting the purpose does not opt in. Locks with a VM record and
+`doctor --strict` retain their full requirements.
 Do not edit a reviewed release lock to make a local build pass. Compiling
 and inspecting a file does not establish that a kernel accepts it.
 

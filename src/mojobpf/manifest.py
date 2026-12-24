@@ -160,11 +160,10 @@ _MAP_KEYS = frozenset(
 SUPPORTED_MAP_NAMES = ("mojobpf_map0", "mojobpf_map1")
 """Map declarations the build routes emit.
 
-Route-independent (every route emits a subset of these), so the
-name gate lives at parse (``MBPF214``). Entry roots are NOT
-listed here: they differ per route (the native route accepts
-any entry symbol), so ``MBPF213``/``MBPF217`` stay at
-``build.setup`` where the route is known.
+Every route emits a subset of these, so the name gate lives at
+parse (``MBPF214``). Entry roots are NOT listed here: programs
+whose source declares its own maps may use any entry name, so
+``MBPF213``/``MBPF217`` stay at ``build.setup``.
 """
 
 

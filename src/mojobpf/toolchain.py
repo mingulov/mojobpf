@@ -88,7 +88,6 @@ from .safeio import (
 
 TOOLCHAIN_SCHEMA_VERSION = 1
 LOCKFILE_SCHEMA_VERSION = 1
-NATIVE_LOCKFILE_SCHEMA_VERSION = 2
 
 REQUIRED_TOOLS = ("mojo", "llc", "bpftool", "python")
 
@@ -107,8 +106,7 @@ LOWERER_ENV = "MOJOBPF_LOWER"
 
 def _build_tools(document: dict | None) -> tuple[str, ...]:
     """Only an explicitly local compilation lock can omit an unpinned loader."""
-    if (document is not None and document["schema_version"] == 1
-            and document.get("purpose") == "compile-only"
+    if (document is not None and document.get("purpose") == "compile-only"
             and "vm" not in document and "bpftool" not in document["tools"]):
         return tuple(name for name in GATED_TOOLS if name != "bpftool")
     return GATED_TOOLS
@@ -513,11 +511,6 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
         dist_diag = check_toolchain_distribution(config.lockfile_path)
         if dist_diag is not None:
             lock_diagnostics.append(dist_diag)
-            dist_ok = False
-        if document is not None and document.get("schema_version") == NATIVE_LOCKFILE_SCHEMA_VERSION:
-            lock_diagnostics.append(Diagnostic(code="MBPF102", stage=STAGE_TOOLCHAIN_MATCH,
-                severity=SEVERITY_ERROR, explanation="native candidate probing requires explicit admitted adapter selection",
-                location=config.lockfile_path, remedy="use the explicitly selected pinned native build route"))
             dist_ok = False
     examined: list[ToolInfo] = []
     matched = tools_table is not None
@@ -1117,7 +1110,7 @@ def load_toolchain_lock(
         )
         return None, LOCKFILE_UNREADABLE, tuple(diagnostics)
     try:
-        data = _parse_lock_document(raw)
+        data = json.loads(raw)
     except (ValueError, RecursionError) as exc:
         diagnostics.append(
             Diagnostic(
@@ -1131,7 +1124,7 @@ def load_toolchain_lock(
         )
         return None, LOCKFILE_UNREADABLE, tuple(diagnostics)
     version = data.get("schema_version") if isinstance(data, dict) else None
-    if not is_int(version) or version not in (LOCKFILE_SCHEMA_VERSION, NATIVE_LOCKFILE_SCHEMA_VERSION):
+    if not is_int(version) or version != LOCKFILE_SCHEMA_VERSION:
         diagnostics.append(
             Diagnostic(
                 code="MBPF104",
@@ -1161,34 +1154,6 @@ def load_toolchain_lock(
     return data if entire_document else entries, LOCKFILE_MATCHED, tuple(diagnostics)
 
 
-def _parse_lock_document(raw: str) -> dict:
-    """Preserve schema1 semantics; schema2 is a closed candidate contract."""
-    duplicates = []
-
-    def pairs(items):
-        result = {}
-        for name, value in items:
-            if name in result:
-                duplicates.append(name)
-            result[name] = value
-        return result
-
-    data = json.loads(raw, object_pairs_hook=pairs)
-    if not isinstance(data, dict):
-        return data
-    if is_int(data.get("schema_version")) and data["schema_version"] == NATIVE_LOCKFILE_SCHEMA_VERSION:
-        from .native_adapter import strict_json, validate_candidate_record
-        if duplicates:
-            raise ValueError("duplicate candidate lock fields")
-        data = strict_json(raw.encode("utf-8"))
-        allowed = {"schema_version", "tools", "native_adapter", "adapter", "distribution",
-                   "generated_by", "license", "status", "vm"}
-        if set(data) - allowed or not {"schema_version", "tools", "native_adapter"} <= set(data):
-            raise ValueError("missing/unknown candidate lock fields")
-        validate_candidate_record(data["native_adapter"])
-    return data
-
-
 def load_toolchain_document(lockfile_path: str) -> dict | None:
     """Return the parsed lockfile document, or None when unreadable.
 
@@ -1200,13 +1165,13 @@ def load_toolchain_document(lockfile_path: str) -> dict | None:
         raw = read_capped(
             lockfile_path, limit=LOCK_LIMIT, kind="lockfile"
         ).decode("utf-8")
-        data = _parse_lock_document(raw)
+        data = json.loads(raw)
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
     if not is_int(data.get("schema_version")) or (
-        data.get("schema_version") not in (LOCKFILE_SCHEMA_VERSION, NATIVE_LOCKFILE_SCHEMA_VERSION)
+        data["schema_version"] != LOCKFILE_SCHEMA_VERSION
     ):
         return None
     return data
@@ -1341,7 +1306,6 @@ def admit_tools(
     lockfile_path: str | None,
     search_paths: tuple[str, ...] = (),
     names: tuple[str, ...] = ("mojo", "llc", "bpftool"),
-    native_bundle=None,
     for_build: bool = False,
 ) -> tuple[dict[str, ToolInfo], tuple[Diagnostic, ...]]:
     """Admit named build tools against a lockfile for one build.
@@ -1401,20 +1365,6 @@ def admit_tools(
     tools_table = document["tools"]
     if for_build:
         names = _build_tools(document)
-    if document is not None and document.get("schema_version") == NATIVE_LOCKFILE_SCHEMA_VERSION:
-        from .native_adapter import AdmittedNativeBundle, NativeAdapterError, canonical_json
-        if not isinstance(native_bundle, AdmittedNativeBundle) or native_bundle.pins_bytes != canonical_json(document["native_adapter"]):
-            diagnostics.append(Diagnostic(code="MBPF102", stage=STAGE_TOOLCHAIN_MATCH,
-                severity=SEVERITY_ERROR, explanation="native candidates require explicit admitted adapter selection before tool probes",
-                location=lockfile_path, remedy="select and admit the pinned native bundle explicitly"))
-            return {}, tuple(diagnostics)
-        try:
-            native_bundle.verify()
-        except NativeAdapterError as exc:
-            diagnostics.append(Diagnostic(code="MBPF102", stage=STAGE_TOOLCHAIN_MATCH,
-                severity=SEVERITY_ERROR, explanation=str(exc), location=lockfile_path,
-                remedy="restore the independently admitted native runtime closure"))
-            return {}, tuple(diagnostics)
     dist_diag = check_toolchain_distribution(lockfile_path)
     if dist_diag is not None:
         diagnostics.append(dist_diag)

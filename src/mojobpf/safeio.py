@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Capped regular-file reads and streamed hashing for untrusted inputs.
 
-The core lives in :mod:`mojobpf.execution` (stdlib only: that module is
-mirrored standalone into native bundles and must stay free of
-``mojobpf`` imports) and is re-exported here as the stable home the
+The core lives in :mod:`mojobpf.execution` (stdlib only: that module
+stays free of ``mojobpf`` imports) and is re-exported here as the stable home the
 other readers import.
 """
 
