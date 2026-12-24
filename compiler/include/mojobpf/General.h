@@ -34,5 +34,10 @@ void recordInputLines(llvm::Module &Module, const llvm::AsmParserContext &Contex
 llvm::Error lowerGeneral(llvm::Module &Module, const GeneralSpec &Spec,
                          llvm::json::Object &Report);
 
+// Only the optimizations and what follows them, on BPF functions that no check
+// has seen. For the tests: it shows what happens to a value that LLVM makes
+// undefined, which the lowering prevents earlier.
+llvm::Error optimizeForTest(llvm::Module &Module);
+
 } // namespace mojobpf
 #endif
