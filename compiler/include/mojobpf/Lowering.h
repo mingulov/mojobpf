@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #ifndef MOJOBPF_LOWERING_H
 #define MOJOBPF_LOWERING_H
-#include "mojobpf/Audit.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Module.h"
 
 namespace mojobpf {
 // One map definition as its BTF states it. Ring buffers have no key or value.
@@ -21,10 +24,5 @@ void describeFields(llvm::Module &Module, llvm::Function &Entry);
 // relocation and the path to the field: structure 0, member 1 or 4.
 constexpr llvm::StringLiteral PidOffset = "llvm.task_struct:0:32$0:1";
 constexpr llvm::StringLiteral ScxExists = "llvm.task_struct:2:1$0:4";
-
-// These transitions consume the exact factory-bound source proof. The caller
-// retains the module's lifetime and owns its staging/output paths.
-llvm::Error lowerPrimitivesAndHelpers(ValidatedProgram &Program);
-llvm::Error emitMapMetadata(ValidatedProgram &Program);
 } // namespace mojobpf
 #endif

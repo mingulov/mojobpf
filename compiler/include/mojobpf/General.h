@@ -2,10 +2,15 @@
 #ifndef MOJOBPF_GENERAL_H
 #define MOJOBPF_GENERAL_H
 
-#include "mojobpf/TargetModel.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/AsmParser/AsmParserContext.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
+#include <string>
+#include <vector>
 
 // The lowering for Mojo programs.
 //
@@ -17,6 +22,26 @@
 // the kernel verifier. Stack memory starts as zeros, because the kernel lets
 // privileged programs read what was left there.
 namespace mojobpf {
+
+// A refusal as the report states it: a code of the diagnostic catalog, the
+// stage, the reason, the place and what to do.
+class CompilerError : public llvm::ErrorInfo<CompilerError> {
+public:
+  static char ID;
+  std::string Code, Stage, Severity, Explanation, Location, Remedy;
+  CompilerError(llvm::StringRef Code, llvm::StringRef Stage,
+                llvm::StringRef Explanation, llvm::StringRef Location,
+                llvm::StringRef Remedy);
+  void log(llvm::raw_ostream &OS) const override;
+  std::error_code convertToErrorCode() const override;
+  llvm::json::Object diagnostic() const;
+};
+
+llvm::Error compilerError(llvm::StringRef Code, llvm::StringRef Stage,
+                          llvm::StringRef Explanation,
+                          llvm::StringRef Location = "module",
+                          llvm::StringRef Remedy = "use the documented candidate subset");
+llvm::json::Array takeDiagnostics(llvm::Error Error);
 
 struct MapFacts {
   std::string Name;

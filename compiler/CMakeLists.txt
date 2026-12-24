@@ -29,9 +29,7 @@ endif()
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/mojobpf-llvm.txt"
      CONTENT "${LLVM_PACKAGE_VERSION}\n${LLVM_DIR}\n${LLVM_TOOLS_BINARY_DIR}\n$<TARGET_FILE:LLVM>\n${LLVM_INCLUDE_DIRS}\n")
 
-add_library(mojobpf-compiler STATIC lib/TargetModel.cpp lib/Audit.cpp
-    lib/HelperLowering.cpp lib/MapMetadata.cpp lib/IsaLowering.cpp
-    lib/General.cpp)
+add_library(mojobpf-compiler STATIC lib/General.cpp lib/MapMetadata.cpp)
 target_compile_features(mojobpf-compiler PUBLIC cxx_std_17)
 target_include_directories(mojobpf-compiler PUBLIC include)
 target_include_directories(mojobpf-compiler SYSTEM PUBLIC ${LLVM_INCLUDE_DIRS})
@@ -40,9 +38,6 @@ target_compile_options(mojobpf-compiler PUBLIC ${MOJOBPF_LLVM_DEFINITIONS})
 target_link_libraries(mojobpf-compiler PUBLIC LLVM)
 add_executable(mojobpf-lower tools/mojobpf-lower.cpp)
 target_link_libraries(mojobpf-lower PRIVATE mojobpf-compiler)
-# Analysis-only executable: not an emission API or an installed product tool.
-add_executable(mojobpf-audit-driver tests/audit_driver.cpp)
-target_link_libraries(mojobpf-audit-driver PRIVATE mojobpf-compiler)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -56,10 +51,10 @@ if(BUILD_TESTING)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ir_roundtrip.py)
     set_tests_properties(ir-roundtrip PROPERTIES
         ENVIRONMENT "MOJOBPF_LOWER=$<TARGET_FILE:mojobpf-lower>;MOJOBPF_LLVM_CONFIG=${LLVM_TOOLS_BINARY_DIR}/llvm-config")
-    foreach(SUITE IN ITEMS target_model parsed_audit parsed_lowering parsed_elf general_lowering)
+    foreach(SUITE IN ITEMS general_lowering manifest_maps)
         add_test(NAME ${SUITE}
             COMMAND ${Python3_EXECUTABLE} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${SUITE}.py -q)
         set_tests_properties(${SUITE} PROPERTIES
-            ENVIRONMENT "MOJOBPF_LOWER=$<TARGET_FILE:mojobpf-lower>;MOJOBPF_AUDIT_DRIVER=$<TARGET_FILE:mojobpf-audit-driver>;MOJOBPF_LLVM_CONFIG=${LLVM_TOOLS_BINARY_DIR}/llvm-config")
+            ENVIRONMENT "MOJOBPF_LOWER=$<TARGET_FILE:mojobpf-lower>;MOJOBPF_LLVM_CONFIG=${LLVM_TOOLS_BINARY_DIR}/llvm-config")
     endforeach()
 endif()

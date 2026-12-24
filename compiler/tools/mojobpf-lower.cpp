@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-// Internal parse/verify/write and target-admission tool.
+// Internal tool: lower a program, or read, verify and write a module.
 
-#include "mojobpf/Audit.h"
 #include "mojobpf/General.h"
-#include "mojobpf/Lowering.h"
-#include "mojobpf/TargetModel.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
@@ -12,7 +9,6 @@
 #include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/ModuleSlotTracker.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/CommandLine.h"
@@ -31,24 +27,20 @@
 namespace {
 enum class EmitKind { Text, Bitcode };
 
-llvm::cl::OptionCategory Options("MojoBPF IR round-trip options");
-llvm::cl::opt<std::string> Mode("mode", llvm::cl::desc("roundtrip, check-target, lower or general"),
+llvm::cl::OptionCategory Options("MojoBPF lowering options");
+llvm::cl::opt<std::string> Mode("mode", llvm::cl::desc("roundtrip or general"),
                               llvm::cl::init("roundtrip"), llvm::cl::cat(Options));
 llvm::cl::opt<std::string> Input("input", llvm::cl::desc("Input LLVM IR or bitcode path"),
                                llvm::cl::Required, llvm::cl::cat(Options));
 llvm::cl::opt<std::string> Output("output", llvm::cl::desc("Output file path"),
                                 llvm::cl::cat(Options));
-llvm::cl::opt<std::string> SpecPath("spec", llvm::cl::desc("Strict lowering specification JSON"), llvm::cl::cat(Options));
+llvm::cl::opt<std::string> SpecPath("spec", llvm::cl::desc("Lowering specification JSON"), llvm::cl::cat(Options));
 llvm::cl::opt<std::string> Report("report", llvm::cl::desc("Owned report JSON path"), llvm::cl::cat(Options));
 llvm::cl::opt<EmitKind> Emit(
     "emit", llvm::cl::desc("Output format"), llvm::cl::init(EmitKind::Text),
     llvm::cl::values(clEnumValN(EmitKind::Text, "llvm", "Textual LLVM IR"),
                      clEnumValN(EmitKind::Bitcode, "bitcode", "LLVM bitcode")),
     llvm::cl::cat(Options));
-llvm::cl::opt<bool> PermissiveProof(
-    "permissive-proof",
-    llvm::cl::desc("Lowering only: record unproved properties as obligations instead of refusing"),
-    llvm::cl::init(false), llvm::cl::cat(Options));
 bool aliases(const std::string &Left, const std::string &Right) {
   if (Left.empty() || Right.empty()) return false;
   std::error_code E;
@@ -93,14 +85,12 @@ int main(int argc, char **argv) {
           &llvm::errs()))
     return 2;
   bool RoundTrip = Mode == "roundtrip";
-  bool Check = Mode == "check-target", Lower = Mode == "lower";
-  // Programs with source-declared maps have their own specification, checks
-  // and lowering; reading, verifying and writing modules is shared.
+  // General is the lowering of programs; reading, verifying and writing
+  // modules is all that a round trip does.
   bool General = Mode == "general";
-  if ((!RoundTrip && !Check && !Lower && !General) || Input.empty() || Input == "-" || Output == "-" ||
-      SpecPath == "-" || Report == "-" || (RoundTrip && (Output.empty() || !SpecPath.empty() || !Report.empty())) ||
-      (Check && (!Output.empty() || Emit.getNumOccurrences())) ||
-      (!RoundTrip && (SpecPath.empty() || Report.empty())) || ((Lower || General) && Output.empty())) {
+  if ((!RoundTrip && !General) || Input.empty() || Input == "-" || Output.empty() || Output == "-" ||
+      SpecPath == "-" || Report == "-" || (RoundTrip && (!SpecPath.empty() || !Report.empty())) ||
+      (General && (SpecPath.empty() || Report.empty()))) {
     llvm::errs() << "mojobpf-lower: invalid mode/options; input, output, spec and report require appropriate file paths\n";
     return 2;
   }
@@ -109,18 +99,11 @@ int main(int argc, char **argv) {
     llvm::errs() << "mojobpf-lower: output/report aliases input/spec or each other\n";
     return 2;
   }
-  if (!Lower && !RoundTrip && PermissiveProof) {
-    printDiagnostics(mojobpf::takeDiagnostics(mojobpf::compilerError(
-        "MBPF202", "adapter.request", "permissive proof applies to lowering only",
-        "--permissive-proof", "drop the flag for this mode")));
-    return 2;
-  }
 
   // Capture both inputs before opening any owned output. Parsing never
   // reopens user paths, including after symlink or hard-link alias checks.
   auto InputBytes = llvm::MemoryBuffer::getFile(Input);
-  std::optional<mojobpf::LoweringSpec> Spec;
-  mojobpf::GeneralSpec GeneralSpec;
+  mojobpf::GeneralSpec Spec;
   std::string SpecDigest;
   if (!RoundTrip) {
     auto SpecBytes = llvm::MemoryBuffer::getFile(SpecPath);
@@ -129,15 +112,12 @@ int main(int argc, char **argv) {
       return 2;
     }
     SpecDigest = llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef((*SpecBytes)->getBuffer())), true);
-    auto Accept = [](auto Parsed, auto &Target) {
-      if (Parsed) Target = std::move(*Parsed);
-      else printDiagnostics(mojobpf::takeDiagnostics(Parsed.takeError()));
-      return bool(Parsed);
-    };
-    llvm::StringRef Text = (*SpecBytes)->getBuffer();
-    if (General ? !Accept(mojobpf::readGeneralSpec(Text), GeneralSpec)
-                : !Accept(mojobpf::readLoweringSpec(Text), Spec))
+    auto Parsed = mojobpf::readGeneralSpec((*SpecBytes)->getBuffer());
+    if (!Parsed) {
+      printDiagnostics(mojobpf::takeDiagnostics(Parsed.takeError()));
       return 2;
+    }
+    Spec = std::move(*Parsed);
   }
   llvm::json::Object ReportData;
   if (!RoundTrip) {
@@ -147,14 +127,6 @@ int main(int argc, char **argv) {
     ReportData = llvm::json::Object{{"schema_version", 1}, {"mode", Mode.getValue()},
                   {"input_digest", std::move(InputDigest)}, {"spec_digest", SpecDigest},
                   {"diagnostics", llvm::json::Array{}}, {"runtime_qualified", false}, {"ok", false}};
-  }
-  if (Check || Lower) {
-    ReportData["model_id"] = Spec->ModelID;
-    ReportData["target_facts"] = nullptr;
-    for (const char *Field : {"proof_obligations", "transformations", "unproved"})
-      ReportData[Field] = llvm::json::Array{};
-    ReportData["unproved_total"] = 0;
-    ReportData["unproved_truncated"] = false;
   }
   auto Reject = [&](llvm::Error E) {
     auto Diagnostics = mojobpf::takeDiagnostics(std::move(E));
@@ -211,56 +183,7 @@ int main(int argc, char **argv) {
 
   if (General) {
     mojobpf::recordInputLines(*Module, InputLines);
-    if (auto E = mojobpf::lowerGeneral(*Module, GeneralSpec, ReportData)) return Reject(std::move(E));
-  }
-  if (Check || Lower) {
-    auto Facts = mojobpf::inspectTargetModel(*Module, *Spec);
-    if (!Facts) return Reject(Facts.takeError());
-    ReportData["target_facts"] = Facts->json();
-    auto Program = mojobpf::auditSource(*Module, *Spec, *Facts, Lower && PermissiveProof);
-    if (!Program) return Reject(Program.takeError());
-    if (auto E = Program->requireUnchangedSource()) return Reject(std::move(E));
-    llvm::ModuleSlotTracker Slots(Module.get());
-    Slots.incorporateFunction(Program->entry());
-    auto ValueName = [&](const llvm::Value &V) {
-      std::string Name;
-      llvm::raw_string_ostream OS(Name);
-      V.printAsOperand(OS, false, Slots);
-      return Name;
-    };
-    llvm::json::Array Scratch, Consumers;
-    for (const auto &P : Program->primitives()) {
-      auto Cell = Program->scratch().Cells.find(P.Call);
-      if (Cell == Program->scratch().Cells.end()) continue;
-      const auto &C = Cell->second;
-      Scratch.push_back(llvm::json::Object{{"value", ValueName(*P.Call)},
-                        {"origin", C.Kind == mojobpf::CellKind::Disjoint ? "independent lookup" : "shared r10 frame"},
-                        {"offset", C.Offset}, {"size", int64_t(C.Size)},
-                        {"preparation", C.Preparation}, {"literal", int64_t(C.Literal)}});
-    }
-    for (const auto &Use : Program->keyUses())
-      Consumers.push_back(llvm::json::Object{{"call", ValueName(*Use.Call)},
-                          {"buffer", ValueName(*Use.Buffer)}, {"preparation", ValueName(*Use.Preparation)},
-                          {"literal", int64_t(Use.ExpectedLiteral)}, {"freshness", "proved"}});
-    Facts->Measured["source_audit"] = llvm::json::Object{{"scratch_cells", std::move(Scratch)},
-                    {"key_consumers", std::move(Consumers)}, {"helper_calls", int64_t(Program->helpers().size())},
-                    {"module_flag", Module->getNamedMetadata("llvm.module.flags") ? llvm::json::Value(3) : llvm::json::Value(nullptr)},
-                    {"source_mutated", false}, {"address_control_taint", "retained"}};
-    ReportData["target_facts"] = Facts->json();
-    ReportData["proof_obligations"] = std::move(Facts->ProofObligations);
-    ReportData["unproved"] = llvm::json::Array(Program->unproved());
-    ReportData["unproved_total"] = int64_t(Program->unprovedTotal());
-    ReportData["unproved_truncated"] = Program->unprovedTotal() > Program->unproved().size();
-    if (Check) {
-      ReportData["ok"] = true;
-      return writeReport(ReportData) ? 0 : 4;
-    }
-    if (auto E = mojobpf::lowerPrimitivesAndHelpers(*Program)) return Reject(std::move(E));
-    if (auto E = mojobpf::emitMapMetadata(*Program)) return Reject(std::move(E));
-    ReportData["transformations"] = llvm::json::Array(Program->transformations());
-    for (auto &Row : *ReportData["proof_obligations"].getAsArray())
-      if (auto *O = Row.getAsObject(); O->getString("id") == "target_transition")
-        (*O)["status"] = "lowered-verified-host-only";
+    if (auto E = mojobpf::lowerGeneral(*Module, Spec, ReportData)) return Reject(std::move(E));
   }
 
   // Validation precedes opening output. Use an owned staging path: this
@@ -270,10 +193,10 @@ int main(int argc, char **argv) {
   if (Error) {
     llvm::errs() << "mojobpf-lower: cannot open output '" << Output << "': "
                  << Error.message() << '\n';
-    if (Lower || General) return Reject(mojobpf::compilerError("MBPF106", "adapter.write", "cannot open owned output", Output));
+    if (General) return Reject(mojobpf::compilerError("MBPF106", "adapter.write", "cannot open owned output", Output));
     return 4;
   }
-  if (Lower || General) {
+  if (General) {
     // Pinned output must not embed the caller's absolute input path.
     // Identify the module by its source file name instead, matching
     // the hand-written fixture convention (`; ModuleID = '<src>.mojo'`).
@@ -292,10 +215,10 @@ int main(int argc, char **argv) {
     llvm::errs() << "mojobpf-lower: cannot write output '" << Output << "': "
                  << File.os().error().message() << '\n';
     File.os().clear_error();
-    if (Lower || General) return Reject(mojobpf::compilerError("MBPF106", "adapter.write", "cannot write owned output", Output));
+    if (General) return Reject(mojobpf::compilerError("MBPF106", "adapter.write", "cannot write owned output", Output));
     return 4;
   }
-  if (Lower || General) {
+  if (General) {
     // Reparse the exact closed output bytes. A successful in-memory audit is
     // insufficient if serialization or the owned staging write failed.
     auto Written = llvm::MemoryBuffer::getFile(Output);

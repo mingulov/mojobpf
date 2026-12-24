@@ -18,8 +18,8 @@ import sys
 
 import pytest
 
-from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
-                               lower_tool, run)
+from lowering_tools import (ATTRS, LAYOUT, checked, digest, llvm_tool,
+                            lower_tool, run)
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
@@ -1539,6 +1539,25 @@ def test_a_relocation_call_with_wrong_operands(tmp_path, call):
         "MBPF313", "wrong operands")
 
 
+@pytest.mark.parametrize("old, new, extra, word", [
+    ("@entry(ptr %ctx)", "@other(ptr %ctx)", "", "does not export"),
+    ("@entry(ptr %ctx)", "@entry(ptr %ctx, i64 %more)", "",
+     "one context pointer"),
+    ("define dso_local i32 @entry", "define dso_local i64 @entry", "",
+     "one context pointer"),
+    ("", "", "define dso_local i32 @also(ptr %ctx) {\n  ret i32 2\n}\n",
+     "also exports"),
+], ids=["missing", "arguments", "result", "second"])
+def test_the_entry_of_the_manifest(tmp_path, old, new, extra, word):
+    text = module("  ret i32 2", extra=extra)
+    if old:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    if "i64 @entry" in text:
+        text = text.replace("ret i32 2", "ret i64 2")
+    refused(tmp_path, text, "MBPF302", word)
+
+
 # --- random calculations -----------------------------------------------------
 
 def signed(value, bits):
@@ -2813,13 +2832,6 @@ def test_specification_is_strict(tmp_path, change):
     )
     assert result.returncode == 2 and "MBPF202" in result.stderr
     assert report is None and not output.exists()
-
-
-def test_permissive_proof_does_not_apply(tmp_path):
-    result, report, _ = lower(
-        tmp_path, module("  ret i32 2"), None, "--permissive-proof"
-    )
-    assert result.returncode == 2 and "MBPF202" in result.stderr
 
 
 def test_other_input_targets(tmp_path):

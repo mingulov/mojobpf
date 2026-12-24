@@ -75,12 +75,8 @@ OWNERS = {
         'compiler/tests/test_general_lowering.py',
         'compiler/tests/test_ir_roundtrip.py',
         'compiler/tests/test_manifest_maps.py',
-        'compiler/tests/test_parsed_audit.py',
-        'compiler/tests/test_parsed_elf.py',
-        'compiler/tests/test_parsed_lowering.py',
         'compiler/tests/test_pseudo_func.py',
         'compiler/tests/test_static_call.py',
-        'compiler/tests/test_target_model.py',
         'compiler/tests/test_target_proof_table.py',
         'tests/codegen_cost/test_collect.py',
         'tests/compile/subset/test_subset_audit.py',
@@ -222,9 +218,6 @@ SERIAL_MODULES = (
 # balance shards and start long modules first. They never decide
 # whether a module runs.
 MODULE_SECONDS = {
-    'compiler/tests/test_parsed_elf.py': 227,
-    'compiler/tests/test_parsed_lowering.py': 340,
-    'compiler/tests/test_target_model.py': 37,
     'tests/codegen_cost/test_collect.py': 37,
     'tests/compile/subset/test_subset_audit.py': 49,
     'tests/compile/test_build_pipeline.py': 351,

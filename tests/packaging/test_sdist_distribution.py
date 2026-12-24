@@ -184,11 +184,11 @@ def test_all_archive_markdown_links_resolve(distribution):
 def assert_native_fixture_inventory(source):
     required = ["tests/harness/packaging_source.py",
                 "tests/compile/probe.mojo", "tests/compile/map_roundtrip.mojo",
-                "tests/compile/map_roundtrip_mutated.mojo", "tests/ir/test_audit.py",
+                "tests/compile/map_roundtrip_mutated.mojo",
+                "examples/xdp_pass/xdp_pass.mojo",
+                "examples/xdp_pass/xdp_pass_mutated.mojo",
                 "tests/reference_c/xdp_classifier_ref.bpf.c",
                 "tests/reference_c/map_roundtrip_ref.bpf.c"]
-    ledger = source / "compiler/tests/target_model_cases.json"
-    required += json.loads(ledger.read_text())["lowering"]["source_fixtures"]
     for name in required:
         assert (source / name).is_file(), "missing native fixture: " + name
         assert (source / name).read_bytes() == (ROOT / name).read_bytes(), name
@@ -307,7 +307,7 @@ def test_archive_python_tests_collect_without_checkout(distribution):
                                  "tests", "compiler/tests"])
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "test_build_commands.py::" in result.stdout
-    assert "test_parsed_elf.py::" in result.stdout
+    assert "test_general_lowering.py::" in result.stdout
 
 
 def test_archive_lock_regeneration_inputs_runnable_without_checkout(distribution):
