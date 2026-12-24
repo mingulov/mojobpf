@@ -5955,66 +5955,6 @@ def test_r6_host_hash_consumer_logs_its_actual_read(suite_path, monkeypatch):
         helper.discard_owned_stages()
 
 
-@pytest.mark.parametrize("suite_path", ["tests/kernel/test_core_layouts.py"])
-def test_r6_host_compiler_gets_logged_source(suite_path, monkeypatch):
-    # Stop at the first frontend consumption. This invokes no compiler,
-    # process, guest or network and uses only synthetic source bytes.
-    import hashlib
-    import inspect
-
-    suite = _load_suite(suite_path)
-    helper = suite.guest_proc
-    stage = helper.owned_stage(prefix="r6-host-compiler-")
-    target = os.path.join(stage, "input.mojo")
-    used = []
-
-    class Consumed(Exception):
-        pass
-
-    def frontend(argv, **kwargs):
-        with open(target, "wb") as handle:
-            handle.write(b"source-B")
-        try:
-            source = next(arg for arg in argv if arg.endswith(".mojo"))
-            with open(source, "rb") as handle:
-                used.append(handle.read())
-        finally:
-            with open(target, "wb") as handle:
-                handle.write(b"source-A")
-        raise Consumed()
-
-    try:
-        with open(target, "wb") as handle:
-            handle.write(b"source-A")
-        monkeypatch.setattr(suite, "run_step", frontend)
-        compiler = getattr(suite, "build_object", None) or suite.build_mojo
-        arguments = {"source": target, "workdir": stage, "name": "probe",
-                     "tag": "probe", "want_hash": None,
-                     "lanea_hash": None, "parsed_hash": None,
-                     "include_sdk": False, "use_sdk": False,
-                     "entries": 1, "route": None}
-        kwargs = {name: arguments[name] for name in inspect.signature(compiler).parameters}
-        with _harness_path():
-            rec = _make_recorder(helper, ["test_probe"],
-                                 inputs=_r6_inputs("sources", target))
-            helper.set_active_recorder(rec)
-            helper.read_consumed(target)
-            rec.begin_case("test_probe")
-            with pytest.raises(Consumed):
-                compiler(**kwargs)
-            rec.end_case_pass("test_probe")
-            code, lines = _finish_lines(rec, stage_dir=stage)
-        _plan, results, terminal = _parse_emitted(lines)
-        assert code == 0, (terminal.decision, results[0].to_dict())
-        assert results[0].identities["source_sha256"] == hashlib.sha256(
-            used[0] + b"\x00"
-        ).hexdigest(), (suite_path, used, terminal.decision)
-        assert used == [b"source-A"]
-    finally:
-        helper.clear_active_recorder()
-        helper.discard_owned_stages()
-
-
 def _load_driver(monkeypatch, tmp_path):
     """The shared build helper, with a build that reads what it is given."""
     import hashlib

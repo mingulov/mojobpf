@@ -21,8 +21,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
+sys.path.insert(0, str(ROOT / "tests" / "core"))
 
 from bpf_interp import KTIME, PID_TGID, Fault, Machine  # noqa: E402
+from btfext_reader import read_relocations  # noqa: E402
 from mojobpf.build import BuildRequest, build_project  # noqa: E402
 from mojobpf.inspect import (  # noqa: E402
     object_map_key_sizes,
@@ -71,14 +73,14 @@ var data = packet_base(packet_addr(frame, 0))
 """
 
 
-def manifest(entry, *, profile, program_type, section, maps=""):
+def manifest(entry, *, profile, program_type, section, maps="", core=False):
     return f"""\
 schema_version = 1
 [project]
 name = "general"
 [target]
 profile = "{profile}"
-core = false
+core = {str(core).lower()}
 [artifact]
 name = "general"
 source_license = "Apache-2.0 WITH LLVM-exception"
@@ -100,7 +102,8 @@ def map_table(name, kind="array", key="u32", value="u64", entries=4):
 
 
 def build(tmp_path, source, *, entry="program", profile="linux-bpfel-v3",
-          program_type="xdp", section="xdp", maps="", modules=None):
+          program_type="xdp", section="xdp", maps="", modules=None,
+          core=False):
     project = tmp_path / "project"
     project.mkdir()
     (project / "prog.mojo").write_text(source)
@@ -109,7 +112,7 @@ def build(tmp_path, source, *, entry="program", profile="linux-bpfel-v3",
     path = project / "mojobpf.toml"
     path.write_text(manifest(
         entry, profile=profile, program_type=program_type,
-        section=section, maps=maps,
+        section=section, maps=maps, core=core,
     ))
     return build_project(BuildRequest(
         manifest_path=str(path),
@@ -181,6 +184,42 @@ def compare(path, model, names, *, count=400):
 
 
 # --- accepted programs --------------------------------------------------
+
+
+def test_a_kernel_field_with_a_map_declared_in_the_source(tmp_path):
+    # The statements of tests/core/core_read.mojo: the object check accepts
+    # these two records, at the places where this shape has them, and no
+    # other. The value is too small for the read on a real kernel; this
+    # only builds.
+    source = program(
+        'comptime seen = ArrayMap["seen", UInt64, 1]',
+        """\
+var found = seen.lookup(UInt32(0))
+if not found:
+    return 0
+var v = core_read_task_pid(Pointer(to=found[]))
+var ex = core_exists_task_scx()
+if ex != 0:
+    return Int32((v & 0xFFFF) | 0x10000)
+return Int32(v & 0xFFFF)
+""",
+    ).replace(
+        "from mojobpf.maps",
+        "from mojobpf.core import core_exists_task_scx, core_read_task_pid\n"
+        "from mojobpf.maps",
+    )
+    result = build(tmp_path, source, profile="linux-bpfel-v3-core",
+                   core=True)
+    assert result.success, [
+        (d.code, d.explanation) for d in result.diagnostics
+    ]
+    path = tmp_path / "out" / "general.bpf.o"
+    assert facts(path) == {"seen": (2, 4, 8, 1)}
+    found = read_relocations(path.read_bytes())["relocations"]
+    assert [(r["type"], r["kind_name"], r["member"]) for r in found] == [
+        ("task_struct", "FIELD_BYTE_OFFSET", "pid"),
+        ("task_struct", "FIELD_EXISTS", "scx"),
+    ]
 
 PROTOCOLS = program(
     """
