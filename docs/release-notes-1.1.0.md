@@ -1,4 +1,3 @@
-<!-- DRAFT: 1.1.0 is not released. Complete these notes and remove this line before the release. -->
 <!-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
 
 # MojoBPF 1.1.0
@@ -48,7 +47,7 @@ statements and loops, and check them against your own kernel.
 * **`mojobpf doctor --strict`** now also fails when `mojobpf-lower` or `opt`
   is missing or broken, because a build needs both.
 * **Build records** now name `mojobpf-lower` and `opt` too, with version and
-  hash.
+  hash. The step between them is `ir-adapter`, without the name of a route.
 
 ## Fixed
 
