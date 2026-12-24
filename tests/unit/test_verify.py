@@ -46,6 +46,14 @@ sys.path.insert(
     ),
 )
 
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "harness"
+    ),
+)
+
+from guest_proc import pid_dead  # noqa: E402
 from mojobpf import verify as verify_module  # noqa: E402
 from mojobpf.execution import (  # noqa: E402
     ExecutionPins,
@@ -5956,15 +5964,9 @@ def test_r2_item2c_decode_error_kills_surviving_descendant():
             assert kill_calls, "decode path made zero group-kill calls"
             assert descendants, "descendant pid never recorded"
             for descendant in descendants:
-                try:
-                    os.kill(descendant, 0)
-                except ProcessLookupError:
-                    pass
-                else:
-                    raise AssertionError(
-                        "surviving descendant %d left alive"
-                        % (descendant,)
-                    )
+                assert pid_dead(descendant), (
+                    "surviving descendant %d left alive" % (descendant,)
+                )
             assert leftovers == [], leftovers
         finally:
             for descendant in descendants:

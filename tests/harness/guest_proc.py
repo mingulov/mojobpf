@@ -105,6 +105,26 @@ def decode_timeout_partial(value):
     return value
 
 
+def pid_dead(pid):
+    """Return True when the process no longer runs.
+
+    A killed orphan stays a zombie until init collects it. It holds
+    nothing by then, but ``kill(pid, 0)`` alone still finds it.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    try:
+        with open("/proc/%d/stat" % pid, "r", encoding="utf-8") as handle:
+            state = handle.read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return True
+    return state in ("Z", "X")
+
+
 def _scan_processes():
     """Snapshot the process table into ``{pid: (ppid, pgid, state)}``.
 

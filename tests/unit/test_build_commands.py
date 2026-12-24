@@ -35,7 +35,14 @@ sys.path.insert(
         os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"
     ),
 )
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "harness"
+    ),
+)
 
+from guest_proc import pid_dead  # noqa: E402
 import mojobpf  # noqa: E402
 from mojobpf import build as build_module  # noqa: E402
 from mojobpf import cli as cli_module  # noqa: E402
@@ -2361,11 +2368,7 @@ def test_run_step_drain_bounded_by_deadline():
     with open(pidfile, encoding="utf-8") as handle:
         orphan = int(handle.read())
     deadline = time.monotonic() + 10
-    while True:
-        try:
-            os.kill(orphan, 0)
-        except OSError:
-            break
+    while not pid_dead(orphan):
         assert time.monotonic() < deadline, "pipe holder survived"
         time.sleep(0.05)
 
