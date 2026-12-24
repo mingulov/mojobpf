@@ -102,6 +102,10 @@ names, map names, helper counts, loops and arithmetic are free:
 4. Every map has one set of facts, valid for its kind.
 5. No kernel address reaches a map, any other memory or the return
    value. Differences of packet pointers are lengths and are allowed.
+   A value counts as an address unless a rule shows that it is a number:
+   part of a packet pointer, a context field that is not listed for the
+   program type, and memory of unknown origin are all refused. Comparisons
+   are not tracked, so a program can still learn an address bit by bit.
 6. Allocations have constant sizes and the frame fits 512 bytes. All
    stack slots are placed by LLVM.
 

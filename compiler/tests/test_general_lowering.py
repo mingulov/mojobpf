@@ -18,6 +18,7 @@ from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
                                lower_tool, run)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from mojobpf.capabilities import SUPPORTED_PROFILES  # noqa: E402
 from mojobpf.inspect import object_map_specs  # noqa: E402
 
 MAP = "__mojobpf_map_%s_v2.m.hash.8.8.4"
@@ -117,6 +118,10 @@ def value(expression):
     "  %v = sub i64 %end, %data",
     "  %n = xor i64 %data, -1\n  %v = add i64 %end, %n",
     "  %a = add i64 %data, 14\n  %v = sub i64 %a, %data",
+    "  %l = sub i32 %end32, %data32\n  %v = zext i32 %l to i64",
+    "  %a = trunc i64 %data to i32\n  %b = trunc i64 %end to i32\n"
+    "  %l = sub i32 %b, %a\n  %t = trunc i32 %l to i16\n"
+    "  %v = sext i16 %t to i64",
     "  %c = icmp ugt i64 %end, %data\n  %v = zext i1 %c to i64",
     "  %p = call ptr asm \"\", \"=r,0\"(i64 %data)\n"
     "  %b = load i8, ptr %p\n  %v = zext i8 %b to i64",
@@ -125,7 +130,8 @@ def value(expression):
     f"  %h = call i64 @{LOOKUP}(i64 1)\n"
     "  %p = call ptr asm \"\", \"=r,0\"(i64 %h)\n"
     "  %v = load i64, ptr %p",
-], ids=["length", "length-by-complement", "offset", "comparison",
+], ids=["length", "length-by-complement", "offset", "length-32",
+        "length-of-low-halves", "comparison",
         "packet-byte", "context-number", "map-value"])
 def test_numbers_may_be_stored(tmp_path, expression):
     accepted(tmp_path, value(expression))
@@ -150,11 +156,30 @@ def test_numbers_may_be_stored(tmp_path, expression):
     "  %q = inttoptr i64 %m to ptr\n  %i = load i32, ptr %q\n"
     "  %v = zext i32 %i to i64",
     "  %v = load i64, ptr %ctx",
+    "  %t = trunc i64 %data to i16\n  %z = zext i16 %t to i64\n"
+    "  %v = sub i64 %data, %z",
+    "  %t = trunc i64 %data to i48\n  %z = zext i48 %t to i64\n"
+    "  %v = sub i64 %data, %z",
+    "  %o = add i32 %data32, 14\n  %z = zext i32 %o to i64\n"
+    "  %v = sub i64 %data, %z",
+    "  %s = sext i32 %data32 to i64\n  %v = sub i64 %data, %s",
+    "  %b = load i8, ptr %ctx\n  %z = zext i8 %b to i64\n"
+    "  %v = sub i64 %data, %z",
+    "  %w = load i64, ptr %ctx\n  %v = sub i64 %w, %data",
+    "  %q = getelementptr i8, ptr %ctx, i64 2\n"
+    "  %w = load i32, ptr %q\n  %z = zext i32 %w to i64\n"
+    "  %v = sub i64 %data, %z",
+    "  %q = getelementptr i8, ptr %ctx, i64 24\n  %v = load i64, ptr %q",
+    "  %q = inttoptr i64 4096 to ptr\n  %v = load i64, ptr %q",
     "  %v = call i64 @llvm.umax.i64(i64 %data, i64 1)",
     "  %v = call i64 @llvm.fshl.i64(i64 %data, i64 %data, i64 7)",
 ], ids=["packet", "negated", "sum", "masked", "shifted", "truncated",
         "selected", "context", "stack", "map-value", "function",
-        "context-at-variable-offset", "context-realigned", "both-words", "maximum", "rotated"])
+        "context-at-variable-offset", "context-realigned", "both-words",
+        "low-16-difference", "low-48-difference", "low-32-difference",
+        "sign-extended-difference", "context-byte-difference",
+        "both-words-difference", "unaligned-word-difference",
+        "past-the-context", "unknown-memory", "maximum", "rotated"])
 def test_addresses_may_not_be_stored(tmp_path, expression):
     refused(tmp_path, value(expression), "MBPF316", "kernel address",
             line=f"@{UPDATE}(i64 1, i64 %v")
@@ -205,19 +230,120 @@ def test_copy_out_of_the_context(tmp_path):
   ret i32 2"""), "MBPF316", "stored", line="@llvm.memcpy")
 
 
-@pytest.mark.parametrize("offset,address", [
-    (0, False), (76, True), (80, True), (140, True), (168, True),
+CONTEXTS = [
+    ("xdp", "xdp"), ("tc", "classifier"), ("socket", "socket"),
+    ("tracepoint", "tracepoint/syscalls/sys_enter_getpid"),
+    ("uprobe", "uprobe"),
+]
+SK_BUFF = ("tc", "socket")
+
+
+@pytest.mark.parametrize("kind,offset,width,address", [
+    ("xdp", 0, 32, True), ("xdp", 8, 32, True), ("xdp", 12, 32, False),
+    ("xdp", 20, 32, False), ("xdp", 20, 64, True),
+    *((kind, *row) for kind in SK_BUFF for row in (
+        (0, 32, False), (72, 32, False), (72, 64, True), (76, 32, True),
+        (80, 32, True), (84, 32, False), (140, 32, True), (144, 64, True),
+        (152, 64, False), (168, 64, True), (172, 32, True),
+        (176, 32, False), (184, 64, False), (192, 32, True),
+    )),
+    ("tracepoint", 0, 64, True), ("tracepoint", 4, 32, True),
+    ("tracepoint", 8, 32, False), ("tracepoint", 16, 64, True),
+    ("uprobe", 0, 64, False), ("uprobe", 112, 64, False),
+    ("uprobe", 160, 64, False), ("uprobe", 168, 64, True),
 ])
-def test_context_layout_of_tc_programs(tmp_path, offset, address):
+def test_what_each_context_exposes(tmp_path, kind, offset, width, address):
     text = module(f"""\
   %q = getelementptr i8, ptr %ctx, i64 {offset}
-  %i = load i32, ptr %q
-  %v = zext i32 %i to i64""" + STORE)
-    request = spec(program_type="tc", section="classifier")
+  %i = load i{width}, ptr %q
+  %v = {"zext i32 %i to i64" if width == 32 else "add i64 %i, 0"}""" + STORE)
+    request = spec(program_type=kind, section=dict(CONTEXTS)[kind])
     if address:
         refused(tmp_path, text, "MBPF316", request=request)
     else:
         accepted(tmp_path, text, request)
+
+
+def test_every_program_type_of_the_manifest_is_known():
+    pairs = {pair for profile in SUPPORTED_PROFILES.values()
+             for pair in profile.allowed_pairs}
+    assert pairs == set(CONTEXTS)
+
+
+@pytest.mark.parametrize("change", [
+    {"program_type": "kprobe", "section": "kprobe"},
+    {"program_type": "tracepoint", "section": "tracepoint/skb/kfree_skb"},
+])
+def test_unknown_program_types_are_refused(tmp_path, change):
+    result, report, output = lower(
+        tmp_path, module("  %v = add i64 1, 1" + STORE), spec(**change))
+    assert result.returncode == 2 and "MBPF202" in result.stderr
+    assert change["section"] in result.stderr
+    assert report is None and not output.exists()
+
+
+VOID = """\
+define internal void @put(ptr %p, i64 %v) #1 {
+  store i64 %v, ptr %p
+  ret void
+}
+attributes #1 = { noinline }
+"""
+
+
+@pytest.mark.parametrize("argument,address", [
+    ("%data", True), ("%length", False),
+])
+def test_arguments_of_a_void_function(tmp_path, argument, address):
+    text = module(BOUNDS + f"""\
+  %length = sub i64 %end, %data
+  %h = call i64 @{LOOKUP}(i64 1)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  call void @put(ptr %p, i64 {argument})
+  ret i32 2""", extra=VOID)
+    request = spec(subprograms=True)
+    if address:
+        refused(tmp_path, text, "MBPF316", "stored", line="store i64 %v",
+                request=request)
+    else:
+        accepted(tmp_path, text, request)
+
+
+def test_context_copied_by_a_void_function(tmp_path):
+    refused(tmp_path, module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  call void @copy(ptr %p, ptr %ctx)
+  ret i32 2""", extra="""\
+define internal void @copy(ptr %p, ptr %q) #1 {
+  call void @llvm.memcpy.p0.p0.i64(ptr %p, ptr %q, i64 8, i1 false)
+  ret void
+}
+attributes #1 = { noinline }
+"""), "MBPF316", "stored", line="@llvm.memcpy",
+            request=spec(subprograms=True))
+
+
+STORE_BYTES = "__mojobpf_skb_store_bytes_v1"
+
+
+@pytest.mark.parametrize("arguments", [
+    "ptr %ctx, i32 0, ptr %ctx, i32 8, i64 0",
+    "ptr %ctx, i32 %data32, ptr %cell, i32 8, i64 0",
+    "ptr %ctx, i32 0, ptr %cell, i32 8, i64 %data",
+], ids=["context-as-data", "offset", "flags"])
+def test_addresses_as_helper_arguments(tmp_path, arguments):
+    data = ("  %q = getelementptr i8, ptr %ctx, i64 76\n"
+            "  %data32 = load i32, ptr %q\n"
+            "  %data = zext i32 %data32 to i64\n"
+            "  %cell = alloca i64\n  store i64 1, ptr %cell\n")
+    refused(tmp_path, module(
+        data + f"  %s = call i64 @{STORE_BYTES}({arguments})\n"
+        "  %v = add i64 %s, 0" + STORE,
+        declarations=DECLARATIONS
+        + f"declare i64 @{STORE_BYTES}(ptr, i32, ptr, i32, i64)\n",
+    ), "MBPF316", "helper", line="@" + STORE_BYTES,
+        request=spec(program_type="tc", section="classifier"))
 
 
 # --- functions and calls -------------------------------------------------
