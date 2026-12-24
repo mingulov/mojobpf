@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Versioned JSON file interface around the exact-match IR adapter.
+"""Versioned JSON file interface around ``mojobpf-lower``.
 
 The build driver invokes this service once per program as a plain
 subprocess (file interface, never a long-lived compiler service)::
@@ -20,20 +20,16 @@ maps of the manifest to ``mojobpf-lower --mode general`` (route
 ``general``), and reports the outcome. Refusals are propagated
 unchanged. This file must never grow its own IR rewriting.
 
-Programs with CO-RE relocations go to :mod:`mojo_ir_adapter`
-(``validate`` then ``adapt``, the sibling file in this directory)
-instead.
-
-The service emits ``MBPF212`` for its own failures (malformed JSON,
+The service emits ``MBPF212`` for a bad request (malformed JSON,
 unknown field, unsupported version, mode or profile, unreadable
-input, unwritable output, unloadable adapter, internal transform
-failure), ``MBPF106`` at ``adapter.verify`` when the LLVM verifier
-rejects the input, ``MBPF103`` when no usable verifier resolves, and
-propagates the audit's exact ``MBPF3xx`` diagnostics unchanged for
-rejected input IR.
+input, unwritable output), ``MBPF219`` when the lowering cannot run or
+answers with something else than a report, ``MBPF106`` at
+``adapter.verify`` when the LLVM verifier rejects the input,
+``MBPF103`` when no usable verifier resolves, and propagates the
+lowering's exact diagnostics unchanged for rejected input IR.
 
 Stages: ``adapter.request`` (request validation),
-``adapter.transform`` (shape validation, adaptation, output writing),
+``adapter.transform`` (running the lowering),
 ``adapter.verify`` (in-lane LLVM verification), and
 ``toolchain.discovery`` (verifier resolution).
 
@@ -60,8 +56,8 @@ is 0.
 
 The service reads and writes regular files only. Its only
 subprocesses are the verifier resolution (``llvm-config --bindir``,
-skipped when ``MOJOBPF_OPT`` names the verifier directly) and the
-verifier itself (``opt -passes=verify -disable-output`` over the
+skipped when ``MOJOBPF_OPT`` names the verifier directly), the
+lowering, and the verifier itself (``opt -passes=verify -disable-output`` over the
 input IR, never over edited output); it needs no privilege and never
 loads BPF programs.
 
@@ -72,7 +68,6 @@ package: admission comes solely from the sibling descriptor.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -324,11 +319,6 @@ def _request_failure(explanation, location=None, remedy=None):
 LOWER_ENV = "MOJOBPF_LOWER"
 LOWER_TIMEOUT_S = 300
 
-# Producer model the parsed lowering is qualified against (mirrors
-# the lowering's frozen ModelID; a new producer needs its own
-# compatibility check, never a silent substitution here).
-LOWER_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
-
 # Bound the manifest re-read for spec authoring; the driver seals
 # the manifest separately, this is only the service's input cap.
 MANIFEST_LIMIT = 1024 * 1024
@@ -351,547 +341,6 @@ class RouteRefused(ValueError):
             location=location,
             remedy=self.remedy,
         )
-
-
-def select_route(mode, audit_module, *, map_kind="array",
-                 core_profile=False):
-    """Dispatch a validated mode to its transform route.
-
-    Qualified modes go ``parsed``; admitted-but-unqualified modes
-    stay ``lane-a``; anything outside the audit's admitted modes
-    refuses with MBPF219 (a new mode earns its route explicitly,
-    it never inherits one). All four single-map kinds flip
-    per kind commit (array, then hash, then LRU, then percpu);
-    every other kind (per-CPU hash, mixed) stays ``lane-a``;
-    the caller reports the kind from the audit scan. Mixed kinds stay
-    routed (never refused): Lane-A owns the two-kinds
-    diagnostic. Non-core modes on core profiles stay
-    ``lane-a``: only the core mode's relocation proof is
-    parsed, so other core-profile requests keep their Lane-A
-    checks instead of meeting a parsed route refusal.
-    Combined flips per kind: array and percpu route ``parsed``
-    (each has combined fixtures with full equivalence); hash,
-    lru, and mixed stay ``lane-a`` until their own combined
-    equivalence exists. Tracepoint flips array-only (the
-    tracepoint proof has no kind-tag rules). Event flips
-    array-only (the event proof has no kind-tag rules).
-    Uprobe flips array-only (the uprobe proof has no
-    kind-tag rules). Reserve flips array-only (the
-    reserve proof has no kind-tag rules). Core flips
-    array-only (the relocation proof has no kind-tag
-    rules); the core-profile pin below exempts the core
-    mode itself, which is proven parsed. Skb flips
-    array-only (the net proof has no kind-tag rules).
-    """
-    if mode not in audit_module.ADMITTED_MODES:
-        raise RouteRefused(
-            "unknown program mode %r has no route" % (mode,),
-            "admit the mode in the audit with its route before building",
-        )
-    if map_kind not in ("array", "hash", "lru", "percpu"):
-        return "lane-a"
-    if mode == "combined" and map_kind not in ("array", "percpu"):
-        return "lane-a"
-    if mode == "tracepoint" and map_kind != "array":
-        return "lane-a"
-    if mode == "event" and map_kind != "array":
-        return "lane-a"
-    if mode == "uprobe" and map_kind != "array":
-        return "lane-a"
-    if mode == "reserve" and map_kind != "array":
-        return "lane-a"
-    if mode == "core" and map_kind != "array":
-        return "lane-a"
-    if mode == "skb" and map_kind != "array":
-        return "lane-a"
-    if core_profile and mode != "core":
-        return "lane-a"
-    if audit_module.parsed_qualified(mode):
-        return "parsed"
-    return "lane-a"
-
-
-# Manifest map_type spellings to canonical kinds. All four
-# single-map kinds flip (array, then hash, then LRU, then
-# percpu, one kind per commit); the rest refuse so each kind
-# flip stays explicit.
-MAP_TYPE_KINDS = {
-    "array": "array",
-    "hash": "hash",
-    "lru_hash": "lru",
-    "percpu_array": "percpu",
-    "ringbuf": "ringbuf",
-}
-FLIPPED_MAP_TYPES = {"array": 2, "hash": 1, "lru": 9, "percpu": 6}
-
-
-def _author_map_contract(maps, entries, map_kind):
-    """Author the spec map block; return (block, None) or (None, refusal).
-
-    The declared contract (symbol, kind, key/value types) comes
-    from the manifest; the entry count comes from the audited IR
-    scan (the emitted map must serve the dense keys the lowering
-    verified). The declared kind must be flipped and must agree
-    with the scanned kind in both directions: a mismatch is a
-    contract refusal, never a silent cross-kind lowering.
-    Manifest/emitted reconciliation stays with the driver's
-    verify gate.
-    """
-    if (
-        not isinstance(entries, int)
-        or isinstance(entries, bool)
-        or entries < 1
-    ):
-        return (
-            None,
-            RouteRefused(
-                "map shape needs its audited entry count, got %r"
-                % (entries,),
-                "route map shapes through the audited scan",
-            ),
-        )
-    if not isinstance(maps, list) or len(maps) != 1:
-        return (
-            None,
-            RouteRefused(
-                "map shape needs exactly one manifest map, got %d"
-                % (len(maps) if isinstance(maps, list) else -1),
-                "declare the single map in the manifest",
-            ),
-        )
-    declared = maps[0]
-    if not isinstance(declared, dict):
-        return (
-            None,
-            RouteRefused(
-                "manifest map is not a [[maps]] table",
-                "declare the single map in the manifest",
-            ),
-        )
-    claimed_kind = MAP_TYPE_KINDS.get(declared.get("map_type"))
-    if claimed_kind not in FLIPPED_MAP_TYPES:
-        return (
-            None,
-            RouteRefused(
-                "parsed route lowers array, hash, lru, and percpu maps only, got %r"
-                % (declared.get("map_type"),),
-                "migrate the map kind before building it parsed",
-            ),
-        )
-    if claimed_kind != map_kind:
-        return (
-            None,
-            RouteRefused(
-                "manifest declares %s but the IR scans as %s"
-                % (claimed_kind, map_kind),
-                "declare the scanned kind in the manifest",
-            ),
-        )
-    if (
-        declared.get("name") != "mojobpf_map0"
-        or declared.get("key_type") != "u32"
-        or declared.get("value_type") != "u64"
-    ):
-        return (
-            None,
-            RouteRefused(
-                "manifest map is not the admitted mojobpf_map0 u32->u64 map",
-                "declare name mojobpf_map0 with key_type u32, value_type u64",
-            ),
-        )
-    claimed = declared.get("max_entries")
-    if (
-        not isinstance(claimed, int)
-        or isinstance(claimed, bool)
-        or claimed < 1
-    ):
-        return (
-            None,
-            RouteRefused(
-                "manifest map names no positive max_entries",
-                "declare max_entries in the manifest",
-            ),
-        )
-    return (
-        {
-            "symbol": "mojobpf_map0",
-            "type": FLIPPED_MAP_TYPES[claimed_kind],
-            "key_bits": 32,
-            "value_bits": 64,
-            "max_entries": entries,
-            "flags": 0,
-        },
-        None,
-    )
-
-
-def _author_core_map_contract(maps, entries, map_kind):
-    """Author the core spec map block; return (block, None) or (None, refusal).
-
-    The relocation probe reads exactly one 4096-byte array
-    slot, so the audited entry count is pinned to one and the
-    declared value type to ``bytes4096``; anything else is a
-    contract refusal, never a silent cross-shape lowering.
-    """
-    if (
-        not isinstance(entries, int)
-        or isinstance(entries, bool)
-        or entries != 1
-    ):
-        return (
-            None,
-            RouteRefused(
-                "core shape needs its single audited entry, got %r"
-                % (entries,),
-                "route core shapes through the audited scan",
-            ),
-        )
-    if not isinstance(maps, list) or len(maps) != 1:
-        return (
-            None,
-            RouteRefused(
-                "core shape needs exactly one manifest map, got %d"
-                % (len(maps) if isinstance(maps, list) else -1),
-                "declare the single map in the manifest",
-            ),
-        )
-    declared = maps[0]
-    if not isinstance(declared, dict):
-        return (
-            None,
-            RouteRefused(
-                "manifest map is not a [[maps]] table",
-                "declare the single map in the manifest",
-            ),
-        )
-    claimed_kind = MAP_TYPE_KINDS.get(declared.get("map_type"))
-    if claimed_kind != "array" or claimed_kind != map_kind:
-        return (
-            None,
-            RouteRefused(
-                "core shape needs the scanned array map, got %r/%r"
-                % (declared.get("map_type"), map_kind),
-                "declare the scanned array map in the manifest",
-            ),
-        )
-    if (
-        declared.get("name") != "mojobpf_map0"
-        or declared.get("key_type") != "u32"
-        or declared.get("value_type") != "bytes4096"
-    ):
-        return (
-            None,
-            RouteRefused(
-                "manifest map is not the admitted mojobpf_map0 u32->bytes4096 map",
-                "declare name mojobpf_map0 with key_type u32, value_type bytes4096",
-            ),
-        )
-    claimed = declared.get("max_entries")
-    if (
-        not isinstance(claimed, int)
-        or isinstance(claimed, bool)
-        or claimed < 1
-    ):
-        return (
-            None,
-            RouteRefused(
-                "manifest map names no positive max_entries",
-                "declare max_entries in the manifest",
-            ),
-        )
-    return (
-        {
-            "symbol": "mojobpf_map0",
-            "type": FLIPPED_MAP_TYPES["array"],
-            "key_bits": 32,
-            "value_bits": 32768,
-            "max_entries": entries,
-            "flags": 0,
-        },
-        None,
-    )
-
-
-def _author_ringbuf_pair_contract(maps, entries, map_kind, ring_size, shape):
-    """Author the ringbuf-pair spec map block; return (block, None) or (None, refusal).
-
-    The event and reservation shapes share the pair: the
-    manifest must declare exactly the array state map plus
-    the ring-buffer companion (in either order). The state map
-    takes the single-map arm (declared contract from the
-    manifest, entry count from the audited scan); the companion
-    must name the scanned size tag exactly (the lowering stamps
-    the tag into the emitted companion, so a manifest/tag
-    disagreement refuses here instead of at the object gate).
-    The spec map block stays the single array map: the
-    companion rides the manifest/scan agreement here plus the
-    object/manifest reconciliation in the driver's verify gate.
-    Size membership stays with the lowering (tag admission)
-    and the driver (object attributes); this arm proves
-    agreement, not membership.
-    """
-    if not isinstance(maps, list) or len(maps) != 2:
-        return (
-            None,
-            RouteRefused(
-                "%s shape needs the array state map plus the "
-                "ring-buffer companion, got %d manifest maps"
-                % (shape, len(maps) if isinstance(maps, list) else -1),
-                "declare mojobpf_map0 and mojobpf_map1 in the manifest",
-            ),
-        )
-    by_name = {}
-    for declared in maps:
-        if isinstance(declared, dict) and isinstance(
-            declared.get("name"), str
-        ):
-            by_name[declared["name"]] = declared
-    state = by_name.get("mojobpf_map0")
-    ring = by_name.get("mojobpf_map1")
-    if state is None or ring is None:
-        return (
-            None,
-            RouteRefused(
-                "%s shape needs mojobpf_map0 plus mojobpf_map1, "
-                "got %s" % (shape, sorted(by_name)),
-                "declare mojobpf_map0 and mojobpf_map1 in the manifest",
-            ),
-        )
-    block, refusal = _author_map_contract([state], entries, map_kind)
-    if refusal is not None:
-        return None, refusal
-    if (
-        not isinstance(ring_size, int)
-        or isinstance(ring_size, bool)
-    ):
-        return (
-            None,
-            RouteRefused(
-                "%s shape needs its audited ring-buffer size, "
-                "got %r" % (shape, ring_size,),
-                "route %s shapes through the audited scan" % (shape,),
-            ),
-        )
-    if ring.get("map_type") != "ringbuf":
-        return (
-            None,
-            RouteRefused(
-                "event companion mojobpf_map1 must be a ringbuf map, "
-                "got %r" % (ring.get("map_type"),),
-                "declare mojobpf_map1 as a ringbuf map",
-            ),
-        )
-    claimed = ring.get("max_entries")
-    if claimed != ring_size:
-        return (
-            None,
-            RouteRefused(
-                "manifest ring-buffer size %r disagrees with the "
-                "audited size tag %r"
-                % (claimed, ring_size),
-                "declare the audited ring-buffer size in the manifest",
-            ),
-        )
-    return block, None
-
-
-def _author_spec(mode, entry, manifest_path, profile_id, entries=None,
-                map_kind="array", ring_size=None):
-    """Author the lowering spec; return (spec, None) or (None, refusal).
-
-    The entry (and, for map shapes, the entry count) comes from
-    the audited IR (the caller's scan), the program contract from
-    the request manifest: exactly one program must declare the
-    entry; map, combined, tracepoint, and uprobe shapes
-    additionally need the single declared map, the event and
-    reserve shapes the state map plus
-    the ring-buffer companion (with the scanned size tag),
-    the core shape the single 4096-byte array map under the
-    core capability profile, the skb shape no map for its
-    mapless legs or the single array map for its 2-entry
-    loadmap leg, while other shapes carry none. Anything
-    else refuses with MBPF219.
-    """
-    if mode not in ("classifier", "subprog", "map", "combined", "tracepoint",
-                    "event", "uprobe", "reserve", "core", "skb"):
-        return (
-            None,
-            RouteRefused(
-                "parsed route has no lowering for mode %r yet" % (mode,),
-                "migrate the mode before qualifying it",
-            ),
-        )
-    try:
-        with open(manifest_path, "rb") as handle:
-            raw = handle.read(MANIFEST_LIMIT + 1)
-    except OSError as exc:
-        return (
-            None,
-            RouteRefused(
-                "cannot read manifest for lowering spec: %s" % exc,
-                "point manifest_path at the project manifest",
-            ),
-        )
-    if len(raw) > MANIFEST_LIMIT:
-        return (
-            None,
-            RouteRefused(
-                "manifest exceeds %d bytes" % MANIFEST_LIMIT,
-                "point manifest_path at the project manifest",
-            ),
-        )
-    try:
-        manifest = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        return (
-            None,
-            RouteRefused(
-                "manifest is not valid TOML: %s" % exc,
-                "point manifest_path at the project manifest",
-            ),
-        )
-    if not isinstance(manifest, dict):
-        return (
-            None,
-            RouteRefused(
-                "manifest is not a TOML table",
-                "point manifest_path at the project manifest",
-            ),
-        )
-    artifact = manifest.get("artifact")
-    if not isinstance(artifact, dict):
-        return (
-            None,
-            RouteRefused(
-                "manifest has no [artifact] table",
-                "declare the artifact licenses in the manifest",
-            ),
-        )
-    kernel_license = artifact.get("kernel_license")
-    if not isinstance(kernel_license, str) or not kernel_license:
-        return (
-            None,
-            RouteRefused(
-                "manifest artifact names no kernel_license",
-                "declare kernel_license in the manifest",
-            ),
-        )
-    programs = manifest.get("programs")
-    if not isinstance(programs, list):
-        return (
-            None,
-            RouteRefused(
-                "manifest has no [[programs]] list",
-                "declare the entry program in the manifest",
-            ),
-        )
-    matches = [
-        program for program in programs
-        if isinstance(program, dict) and program.get("entry") == entry
-    ]
-    if len(matches) != 1:
-        return (
-            None,
-            RouteRefused(
-                "manifest declares %d programs with entry %r; want 1"
-                % (len(matches), entry),
-                "declare the entry program exactly once",
-            ),
-        )
-    program = matches[0]
-    contract = {}
-    for key in ("program_type", "section"):
-        value = program.get(key)
-        if not isinstance(value, str) or not value:
-            return (
-                None,
-                RouteRefused(
-                    "manifest program %r names no %s" % (entry, key),
-                    "declare %s for the entry program" % key,
-                ),
-            )
-        contract[key] = value
-    maps = manifest.get("maps", [])
-    if mode in ("event", "reserve"):
-        contract_map, refusal = _author_ringbuf_pair_contract(
-            maps, entries, map_kind, ring_size, mode,
-        )
-        if refusal is not None:
-            return None, refusal
-    elif mode in ("map", "combined", "tracepoint", "uprobe"):
-        contract_map, refusal = _author_map_contract(
-            maps, entries, map_kind,
-        )
-        if refusal is not None:
-            return None, refusal
-    elif mode == "core":
-        if profile_id != "linux-bpfel-v3-core":
-            return (
-                None,
-                RouteRefused(
-                    "core mode needs the core capability profile, got %r"
-                    % (profile_id,),
-                    "build core programs under linux-bpfel-v3-core",
-                ),
-            )
-        contract_map, refusal = _author_core_map_contract(
-            maps, entries, map_kind,
-        )
-        if refusal is not None:
-            return None, refusal
-    elif mode == "skb":
-        if entries == 0:
-            if maps:
-                return (
-                    None,
-                    RouteRefused(
-                        "manifest declares maps but the mapless skb "
-                        "shape carries none",
-                        "migrate the map shape before building it parsed",
-                    ),
-                )
-            contract_map = None
-        elif entries == 2:
-            contract_map, refusal = _author_map_contract(
-                maps, entries, map_kind,
-            )
-            if refusal is not None:
-                return None, refusal
-        else:
-            return (
-                None,
-                RouteRefused(
-                    "skb shape needs zero or two audited entries, got %r"
-                    % (entries,),
-                    "route skb shapes through the audited scan",
-                ),
-            )
-    else:
-        if maps:
-            return (
-                None,
-                RouteRefused(
-                    "manifest declares maps but the classifier shape "
-                    "carries none",
-                    "migrate the map shape before building it parsed",
-                ),
-            )
-        contract_map = None
-    return (
-        {
-            "schema_version": 1,
-            "model_id": LOWER_MODEL_ID,
-            "profile_id": profile_id,
-            "entry": entry,
-            "program_type": contract["program_type"],
-            "section": contract["section"],
-            "kernel_license": kernel_license,
-            "cpu": "v3",
-            "features": "",
-            "map": contract_map,
-        },
-        None,
-    )
 
 
 def _resolve_lower():
@@ -918,86 +367,6 @@ def _resolve_lower():
             % LOWER_ENV,
             "build the lowering (compiler/CMakeLists.txt) and set %s" % LOWER_ENV,
         ),
-    )
-
-
-def _unproved_warnings(report, input_ir):
-    """Validate the report's unproved section; return (warnings, None) or (None, refusal).
-
-    Unproved obligations surface as one MBPF220 warning naming the
-    count and the proof codes; they never fail the build. A
-    section the service cannot account for refuses with MBPF219.
-    """
-    if (
-        "unproved" not in report
-        and "unproved_total" not in report
-        and "unproved_truncated" not in report
-    ):
-        return ([], None)
-    unproved = report.get("unproved")
-    total = report.get("unproved_total")
-    truncated = report.get("unproved_truncated")
-    malformed = (
-        not isinstance(unproved, list)
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or not isinstance(truncated, bool)
-    )
-    if not malformed:
-        for entry in unproved:
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(entry.get("code"), str)
-                or not isinstance(entry.get("explanation"), str)
-                or not isinstance(entry.get("location"), str)
-            ):
-                malformed = True
-                break
-    if not malformed and (
-        total < len(unproved) or bool(total) != bool(unproved)
-    ):
-        malformed = True
-    if malformed:
-        return (
-            None,
-            RouteRefused(
-                "parsed lowering report has a malformed unproved section",
-                "check the mojobpf-lower binary",
-            ),
-        )
-    if not unproved:
-        return ([], None)
-    parts = [
-        "%s at %s" % (entry["code"], entry["location"])
-        for entry in unproved
-    ]
-    if total > len(unproved):
-        explanation = (
-            "parsed lowering left %d properties unproved, "
-            "showing first %d: %s" % (total, len(unproved), "; ".join(parts))
-        )
-    else:
-        explanation = "parsed lowering left %d %s unproved: %s" % (
-            total,
-            "property" if total == 1 else "properties",
-            "; ".join(parts),
-        )
-    return (
-        [
-            _diagnostic(
-                "MBPF220",
-                STAGE_ADAPTER_TRANSFORM,
-                _bounded(explanation),
-                location=input_ir,
-                remedy=(
-                    "review each unproved property; rewrite the "
-                    "flagged guard into the proved form to clear "
-                    "the warning"
-                ),
-                severity="warning",
-            )
-        ],
-        None,
     )
 
 
@@ -1099,19 +468,13 @@ def _author_general_spec(text, manifest_path, profile_id):
         )
 
 
-def _run_parsed_lowering(lower, spec, input_ir, output_dir, mode="lower"):
-    """Run the parsed lowering; return (adapted_path, warnings, refusal).
+def _run_lowering(lower, spec, input_ir, output_dir):
+    """Run ``mojobpf-lower``; return (adapted_path, refusal).
 
-    The binary contract mirrors the parsed test harness: ``--mode
-    lower --input <ll> --spec <json> --output <ll> --report
-    <json> --permissive-proof`` with exit 0 and a ``mode ==
-    "lower"`` report. Anything else refuses with MBPF219 (never
-    a silent Lane-A fallback). Unproved obligations become
-    warnings, never failures.
-
-    ``mode="general"`` runs the general lowering instead. It proves
-    nothing permissively, and its refusals are about the user's
-    program, so they are returned as reported.
+    ``--mode general --input <ll> --spec <json> --output <ll> --report
+    <json>`` with exit 0 and a report of that mode. A refusal of the
+    program (exit 4) is returned as reported; anything else refuses with
+    MBPF219.
     """
     spec_path = os.path.join(output_dir, "lower-spec.json")
     output_path = os.path.join(output_dir, ADAPTED_FILENAME)
@@ -1123,10 +486,9 @@ def _run_parsed_lowering(lower, spec, input_ir, output_dir, mode="lower"):
         handle.write("\n")
     try:
         proc = subprocess.run(
-            [lower, "--mode", mode, "--input", input_ir,
+            [lower, "--mode", "general", "--input", input_ir,
              "--spec", spec_path, "--output", output_path,
-             "--report", report_path]
-            + (["--permissive-proof"] if mode == "lower" else []),
+             "--report", report_path],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1135,72 +497,45 @@ def _run_parsed_lowering(lower, spec, input_ir, output_dir, mode="lower"):
             env=_spawn_env(),
         )
     except subprocess.TimeoutExpired:
-        return (
-            None,
-            [],
-            RouteRefused(
-                "parsed lowering timed out after %ds" % LOWER_TIMEOUT_S,
-                "retry with a responsive lowering binary",
-            ),
+        return None, RouteRefused(
+            "the lowering timed out after %ds" % LOWER_TIMEOUT_S,
+            "retry with a responsive lowering binary",
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return (
-            None,
-            [],
-            RouteRefused(
-                "parsed lowering failed to run: %s" % exc,
-                "check the mojobpf-lower binary",
-            ),
+        return None, RouteRefused(
+            "the lowering failed to run: %s" % exc,
+            "check the mojobpf-lower binary",
         )
-    if proc.returncode == 4 and mode == "general":
+    if proc.returncode == 4:
         reported = _reported_refusal(report_path)
         if reported is not None:
-            return (None, [], reported)
+            return None, reported
     if proc.returncode != 0:
-        return (
-            None,
-            [],
-            RouteRefused(
-                "parsed lowering refused %s (exit %d): %s"
-                % (spec.get("entry"), proc.returncode,
-                   _bounded((proc.stderr or proc.stdout or "").strip())),
-                "fix the reported lowering error; the log excerpt names it",
-            ),
+        return None, RouteRefused(
+            "the lowering refused %s (exit %d): %s"
+            % (spec.get("entry"), proc.returncode,
+               _bounded((proc.stderr or proc.stdout or "").strip())),
+            "fix the reported lowering error; the log excerpt names it",
         )
     try:
         with open(report_path, encoding="utf-8") as handle:
             report = json.load(handle)
     except (OSError, ValueError, RecursionError) as exc:
-        return (
-            None,
-            [],
-            RouteRefused(
-                "parsed lowering emitted no report: %s" % exc,
-                "check the mojobpf-lower binary",
-            ),
+        return None, RouteRefused(
+            "the lowering emitted no report: %s" % exc,
+            "check the mojobpf-lower binary",
         )
-    if not isinstance(report, dict) or report.get("mode") != mode:
-        return (
-            None,
-            [],
-            RouteRefused(
-                "parsed lowering report is not a %s report" % mode,
-                "check the mojobpf-lower binary",
-            ),
+    if not isinstance(report, dict) or report.get("mode") != "general":
+        return None, RouteRefused(
+            "the lowering's report is not a general report",
+            "check the mojobpf-lower binary",
         )
     if not os.path.isfile(output_path):
-        return (
-            None,
-            [],
-            RouteRefused(
-                "parsed lowering produced no output IR",
-                "check the mojobpf-lower binary",
-            ),
+        return None, RouteRefused(
+            "the lowering produced no output IR",
+            "check the mojobpf-lower binary",
         )
-    warnings, refusal = _unproved_warnings(report, input_ir)
-    if refusal is not None:
-        return (None, [], refusal)
-    return (output_path, warnings, None)
+    return output_path, None
 
 
 def _reported_refusal(report_path):
@@ -1219,7 +554,7 @@ def _reported_refusal(report_path):
 
 
 def _general_response(text, request):
-    """Serve every program without CO-RE relocations."""
+    """Lower one program."""
     def failed(diagnostic):
         return _response(False, {}, [diagnostic])
 
@@ -1233,13 +568,13 @@ def _general_response(text, request):
     if refusal is None:
         lower, refusal = _resolve_lower()
     if refusal is None:
-        adapted_path, warnings, refusal = _run_parsed_lowering(
-            lower, spec, input_ir, request["output_dir"], mode="general"
+        adapted_path, refusal = _run_lowering(
+            lower, spec, input_ir, request["output_dir"]
         )
     if refusal is not None:
         return failed(refusal.to_diagnostic(location=input_ir))
     return _response(
-        True, {"adapted_ir": adapted_path, "route": "general"}, warnings
+        True, {"adapted_ir": adapted_path, "route": "general"}, []
     )
 
 
@@ -1256,28 +591,13 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _load_adapter():
-    """Import the sibling exact-match adapter from this directory."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    sibling = os.path.join(here, "mojo_ir_adapter.py")
-    spec = importlib.util.spec_from_file_location(
-        "mojo_ir_adapter", sibling
-    )
-    if spec is None or spec.loader is None:
-        raise OSError("cannot load sibling adapter: %s" % sibling)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _bounded(text):
     if len(text) > EXPLANATION_LIMIT:
         return text[:EXPLANATION_LIMIT] + "...[truncated]"
     return text
 
 
-# In-lane LLVM verification. After the audit admits the input IR and
-# before exact-match editing, the service runs the LLVM verifier over
+# In-lane LLVM verification. Before the lowering, the service runs the LLVM verifier over
 # the input file so malformed IR fails here with MBPF106 instead of
 # deferring to llc. The verifier resolves like the test-owned
 # llvm_tool helper: an explicit MOJOBPF_OPT path wins, otherwise
