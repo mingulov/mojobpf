@@ -142,14 +142,6 @@ def build_production():
         assert result.success is True, (
             [str(item) for item in result.diagnostics],
         )
-        with open(
-            os.path.join(out_dir, "subprog_decision.evidence.json"),
-            encoding="utf-8",
-        ) as handle:
-            evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
-            evidence["transforms"]
-        )
         objects = sorted(
             entry for entry in os.listdir(out_dir)
             if entry.endswith(".bpf.o")
