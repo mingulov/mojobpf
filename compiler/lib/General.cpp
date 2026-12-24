@@ -1294,6 +1294,8 @@ public:
     unrollLoops(F);
     if (HasLocals) removeDeadStores(F);
     zeroUndefined(F);
+    expandSignedMinMax(F);
+    compareUnsigned(F);
     if (HasLocals) hideStackOffsets(F);
     putLoopHeadsFirst(F);
   }
@@ -1439,6 +1441,37 @@ private:
     for (Instruction &I : instructions(F))
       for (Use &U : I.operands())
         if (isa<UndefValue>(U)) U.set(Constant::getNullValue(U->getType()));
+  }
+
+  // Work around a fault of LLVM 22.1.8: sinkMinMax() in BPFCheckAndAdjustIR.cpp,
+  // which llc runs, splits "min(a, b) <= x" in a loop into "a <= x || b <= x" if
+  // the minimum is outside the loop. It does so for a signed minimum or maximum
+  // that is compared as an unsigned number or after a zero extension, which is
+  // wrong if a or b is negative. It knows only the intrinsics, not a select.
+  void expandSignedMinMax(Function &F) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *Call = dyn_cast<MinMaxIntrinsic>(&I);
+      if (!Call || !Call->isSigned()) continue;
+      IRBuilder<> B(Call);
+      Value *X = Call->getLHS(), *Y = Call->getRHS();
+      Call->replaceAllUsesWith(B.CreateSelect(B.CreateICmp(Call->getPredicate(), X, Y), X, Y));
+      Call->eraseFromParent();
+    }
+  }
+
+  // Mojo's Int is signed, so "if i < 16" is a signed comparison. The kernel then
+  // learns only the upper bound, and after a division it knows no lower one. If
+  // LLVM knows that no side is negative, the unsigned comparison has the same
+  // result and gives the kernel both bounds. This has to follow
+  // expandSignedMinMax: max(a, 0) is not negative, but a can be.
+  void compareUnsigned(Function &F) {
+    for (Instruction &I : instructions(F)) {
+      auto *C = dyn_cast<ICmpInst>(&I);
+      if (!C || !C->isSigned()) continue;
+      const SimplifyQuery Here(M.getDataLayout(), C);
+      if (isKnownNonNegative(C->getOperand(0), Here) && isKnownNonNegative(C->getOperand(1), Here))
+        C->setPredicate(C->getUnsignedPredicate());
+    }
   }
 
   // The backend adds with an "or" where the bits of an offset and of an aligned

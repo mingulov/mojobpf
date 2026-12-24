@@ -1313,6 +1313,117 @@ def test_module_data(tmp_path, extra):
         "  %v = load i64, ptr %p" + STORE, extra=extra), "MBPF309")
 
 
+# %n is a negative number, and more rounds than are unrolled count how often
+# the comparison holds.
+COUNTED = """
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %n = sub i64 5, %t
+  %n32 = trunc i64 %n to i32
+  MINIMUM
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %loop ]
+  %count = phi i64 [ 0, %start ], [ %v, %loop ]
+  %c = icmp COMPARISON
+  %one = zext i1 %c to i64
+  %v = add i64 %count, %one
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 60
+  br i1 %more, label %loop, label %done
+done:"""
+
+
+@pytest.mark.parametrize("minimum,comparison,holds", [
+    ("%m = call i64 @llvm.smin.i64(i64 %n, i64 8)", "ule i64 %m, 8", False),
+    ("%m = call i64 @llvm.smax.i64(i64 %n, i64 0)", "ult i64 %m, 5", True),
+    ("%s = call i32 @llvm.smin.i32(i32 %n32, i32 1)\n"
+     "  %m = zext i32 %s to i64", "sgt i64 %m, 5", True),
+    # The maximum is not negative, but one of its operands is.
+    ("%m = call i64 @llvm.smax.i64(i64 %n, i64 0)", "sgt i64 %m, 100", False),
+    ("%m = call i64 @llvm.umin.i64(i64 %n, i64 8)", "slt i64 %m, 8", False),
+], ids=["minimum", "maximum", "signed-after-zext", "maximum-with-zero",
+        "unsigned-minimum"])
+def test_minimum_compared_in_a_loop(tmp_path, minimum, comparison, holds):
+    # llc 22.1.8 splits "min(a, b) <= x" in a loop into "a <= x || b <= x",
+    # also where a signed minimum is compared as an unsigned number or after
+    # a zero extension. Both are wrong for a negative number.
+    text = module(COUNTED.replace("MINIMUM", minimum)
+                  .replace("COMPARISON", comparison) + STORE)
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    assert machine.run(bytes(64)) == 2
+    assert machine.read_map("m") == {1: 60 if holds else 0}
+
+
+def signed_comparisons(machine):
+    return [
+        at for at, (op, _, _, _) in enumerate(machine.code)
+        if op & 7 in (5, 6) and op >> 4 in (6, 7, 12, 13)
+    ]
+
+
+@pytest.mark.parametrize("number,known", [
+    ("%x = udiv i64 %t, 40", True),
+    ("%x = udiv i64 %t, 40\n  %y = add i64 %x, 1", True),
+    ("%x = lshr i64 %t, 1", True), ("%x = urem i64 %t, 100", True),
+    ("%s = trunc i64 %t to i32\n  %x = zext i32 %s to i64", True),
+    ("%s = trunc i64 %t to i32\n  %d = udiv i32 %s, 40\n"
+     "  %x = zext i32 %d to i64", True),
+    ("%d = udiv i64 %t, 40\n"
+     "  %x = call i64 @llvm.smin.i64(i64 %d, i64 1000)", True),
+    ("%n = sub i64 5, %t\n"
+     "  %x = call i64 @llvm.smax.i64(i64 %n, i64 0)", None),
+    ("%x = sub i64 5, %t", False), ("%x = ashr i64 %t, 3", False),
+])
+@pytest.mark.parametrize("use", ["branch", "select", "loop"])
+def test_signed_comparison_of_numbers_that_are_not_negative(
+        tmp_path, number, known, use):
+    # After a division the kernel knows no bounds. A signed comparison then
+    # gives it only the upper one, and it refuses the index.
+    x = "%y" if "%y" in number else "%x"
+    text = "\n  %t = call i64 @__mojobpf_ktime_get_ns_v1()\n  " + number
+    if use == "branch":
+        text += f"""
+  %c = icmp slt i64 {x}, 16
+  br i1 %c, label %in, label %end
+in:
+  br label %end
+end:
+  %v = phi i64 [ {x}, %in ], [ 77, %start ]"""
+    elif use == "select":
+        text += f"""
+  %c = icmp slt i64 {x}, 16
+  %v = select i1 %c, i64 {x}, i64 77"""
+    else:
+        text += f"""
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %loop ]
+  %v = phi i64 [ 77, %start ], [ %w, %loop ]
+  %a = lshr i64 {x}, %i
+  %c = icmp slt i64 {x}, 16
+  %w = select i1 %c, i64 {x}, i64 %v
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 60
+  br i1 %more, label %loop, label %done
+done:"""
+    _, built = accepted(tmp_path, module(text + STORE))
+    machine = Machine(built)
+    assert machine.run(bytes(64)) == 2
+    n = KTIME
+    expected = {
+        "udiv i64 %t, 40": n // 40, "lshr": n >> 1, "urem": n % 100,
+        "zext i32 %s": n, "udiv i32": n // 40, "smin": 1000,
+        "sub i64 5, %t": 5 - n, "smax": 0, "ashr": n >> 3,
+    }
+    value = next(v for k, v in reversed(expected.items()) if k in number)
+    assert machine.read_map("m") == {
+        1: (value if value < 16 else 77) & (1 << 64) - 1
+    }
+    if known is not None:
+        assert bool(signed_comparisons(machine)) is not known
+
+
 @pytest.mark.parametrize("count,width", [
     (8, 8), (4, 16), (2, 32), (16, 8), (4, 64),
 ])
