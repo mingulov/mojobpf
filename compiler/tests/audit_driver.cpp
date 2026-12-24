@@ -50,8 +50,8 @@ int main(int argc, char **argv) {
   if (Analysis != "key-freshness" && Analysis != "pointer-stores" && Analysis != "lowered" &&
       Analysis != "optimized")
     return report(bindingFailure("unknown analysis mode"), 2);
-  auto InputBytes = MemoryBuffer::getFile(Input, false, false);
-  auto BindingBytes = MemoryBuffer::getFile(BindingsPath, false, false);
+  auto InputBytes = MemoryBuffer::getFile(Input);
+  auto BindingBytes = MemoryBuffer::getFile(BindingsPath);
   if (!BindingBytes) return report(bindingFailure("cannot read test bindings"), 2);
   if (!InputBytes) return report(mojobpf::compilerError("MBPF106", "adapter.parse", "cannot read input"));
   LLVMContext Context;
