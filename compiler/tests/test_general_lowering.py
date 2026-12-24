@@ -422,6 +422,29 @@ attributes #1 = {{ noinline }}
                 *words, line=access, request=request)
 
 
+def test_such_a_function_may_test_how_much_it_got(tmp_path):
+    # The second argument says how many elements the variable has.
+    accepted(tmp_path, module("""\
+  %one = alloca i64
+  %two = alloca [2 x i64]
+  call void @last(ptr %one, i64 1)
+  call void @last(ptr %two, i64 2)
+  %v = load i64, ptr %two""" + STORE, extra="""\
+define internal void @last(ptr %p, i64 %count) #1 {
+  store i64 7, ptr %p
+  %more = icmp ugt i64 %count, 1
+  br i1 %more, label %second, label %done
+second:
+  %q = getelementptr i8, ptr %p, i64 8
+  store i64 8, ptr %q
+  br label %done
+done:
+  ret void
+}
+attributes #1 = { noinline }
+"""), spec(subprograms=True))
+
+
 def test_the_packet_pointer_stays_an_address_in_such_a_function(tmp_path):
     refused(tmp_path, module(
         "  %v = call i64 @read(ptr %ctx)" + STORE,

@@ -1149,18 +1149,7 @@ def test_sidecarless_loads():
     assert fields.get("map_entries") == "1", fields
     match = re.search(r"[Rr]eturn value:\s*(\d+)", solo_cnt)
     assert match and int(match.group(1)) == XDP_PASS
-    values = {}
-    for line in solo_cnt.splitlines():
-        pair = re.match(
-            r"key:\s*((?:[0-9a-fA-F]{2} ?)+)\s+"
-            r"value:\s*((?:[0-9a-fA-F]{2} ?)+)\s*$",
-            line,
-        )
-        if pair:
-            values[int(pair.group(1).split()[0], 16)] = int.from_bytes(
-                bytes(int(tok, 16) for tok in pair.group(2).split()),
-                byteorder="little",
-            )
+    values = dump_values(solo_cnt)
     assert values == {0: COUNTER_INIT + 1}, values
     assert "unload_ok=1" in solo_cnt
     solo_cmb = run["blocks"].get("solo_cmb")
