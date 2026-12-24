@@ -21,6 +21,16 @@ int flow_table(struct xdp_md *ctx) {
     PACKET;
     if (data + 38 > end || data[12] != 8 || data[13])
         return 1;
+    u32 zero = 0;
+    struct counts *all = lookup(&totals, &zero);
+    if (!all)
+        return 1;
+#ifdef PLANTED_BUG
+    // Loses the counts that other CPUs add before the write at the end. Most
+    // of the program lies in between, so that this does happen.
+    u64 packets = *(volatile u64 *)&all->packets;
+    u64 bytes = *(volatile u64 *)&all->bytes;
+#endif
     struct tuple key = {LOAD32(data + 26), LOAD32(data + 30),
                         LOAD16(data + 34), LOAD16(data + 36), data[23]};
     struct counts none = {}, *flow = lookup(&flows, &key);
@@ -31,13 +41,9 @@ int flow_table(struct xdp_md *ctx) {
             return 1;
     }
     COUNT(flow);
-    u32 zero = 0;
-    struct counts *all = lookup(&totals, &zero);
-    if (!all)
-        return 1;
 #ifdef PLANTED_BUG
-    all->packets += 1; // loses counts when CPUs meet
-    all->bytes += length;
+    *(volatile u64 *)&all->packets = packets + 1;
+    *(volatile u64 *)&all->bytes = bytes + length;
 #else
     COUNT(all);
 #endif
