@@ -46,10 +46,10 @@ REASONS = (
         "check the result before you use it. After bpf_ringbuf_reserve, "
         "return when `record.is_null()`.",
     ),
-    # Before the rows for the packet and the map value: Linux 6.6 says it with
-    # their words, as an access of size 0 at the start.
+    # Before the rows for the packet, the map value and other memory: Linux 6.6
+    # says it with their words, as an access of size 0 at the start.
     Reason(
-        r"invalid zero-sized read|\boff=0 size=0\b",
+        r"invalid zero-sized read|invalid access to .*\boff=0 size=0\b",
         "a helper gets a length that can be 0, and it does not accept 0.",
         "keep the length above 0, for example `max(min(length, 64), 1)`, or "
         "return before the call when it is 0.",
@@ -60,15 +60,20 @@ REASONS = (
         "the packet is that long.",
         "before the access, return when `packet_short(frame, N)`, where N "
         "counts all bytes up to the end of the access. For an address that "
-        "you compute, use `addr_short`. In the kernel's words, off is where "
-        "the access starts, size is its length, and r is how many bytes are "
-        "checked.",
+        "you compute, use `addr_short`. Inside a loop, check in every round.",
     ),
     Reason(
         r"invalid access to map value",
         "the program reads or writes outside the value of a map.",
         "keep the index or offset inside the size of the map's value: "
         "compare it with a constant just before the access.",
+    ),
+    Reason(
+        r"invalid access to memory",
+        "the program reads or writes outside the memory that it has, for "
+        "example past the end of a ring buffer record.",
+        "reserve more bytes, or keep the access inside: mem_size is the size "
+        "of the memory, off is where the access starts.",
     ),
     Reason(
         r"unbounded min value|min value is negative",
@@ -79,8 +84,7 @@ REASONS = (
         "not convert it to Int before the check.",
     ),
     Reason(
-        r"unbounded memory access|pointer be out of bounds"
-        r"|value is outside of the allowed memory range",
+        r"unbounded memory access|pointer be out of bounds",
         "the kernel knows no limit that is small enough for an index, an "
         "offset or a length, so the access could be outside the memory.",
         "use an unsigned value and compare it with a constant just before "
@@ -88,8 +92,9 @@ REASONS = (
     ),
     Reason(
         r"bitwise operator \S+ on pointer prohibited",
-        "this is a fault of MojoBPF, not of your program: the compiled code "
-        "changes an address in a way that the kernel does not allow.",
+        "this is a fault of MojoBPF, not of your program, unless you use "
+        "`&`, `|` or `^` on an address yourself: the compiled code changes "
+        "an address in a way that the kernel does not allow.",
         "please report it with the program at "
         "https://github.com/mingulov/mojobpf/issues. Until it is corrected, "
         "mask the index, for example `n & 15`, or use an unsigned variable "
@@ -98,7 +103,7 @@ REASONS = (
     Reason(
         r"back-edge from insn",
         "Linux 6.6 refuses a loop that runs on into its own start. "
-        "Linux 6.12 and later accept it.",
+        "Linux 6.12 and later accept it when the loader has the privilege.",
         "write the loop with `for` over a constant range, or use the object "
         "on Linux 6.12 or later only.",
     ),
@@ -122,7 +127,15 @@ REASONS = (
         "the reserve, also before an early return.",
     ),
     Reason(
-        r"invalid\b.*\bread from stack",
+        r"variable-offset .*\bstack|(?:read from|write to|access to) stack "
+        r"\S+ off=",
+        "the program, or a helper that it calls, reads or writes outside a "
+        "local array or variable.",
+        "compare the index, or the length for the helper, with the length of "
+        "the array just before the access.",
+    ),
+    Reason(
+        r"invalid\b.*\bread from stack (?:\S+ )?(?:off \S+\+|var_off )",
         "the program, or a helper that it calls, reads local memory that "
         "was not written before.",
         "write every byte of a variable or record before you read it or "
@@ -148,9 +161,9 @@ REASONS = (
     ),
     Reason(
         r"from non-GPL compatible program",
-        "the program calls a helper that only programs under a "
-        "GPL-compatible license may use.",
-        "use another helper. If you may license the program that way, "
+        "the program uses something of the kernel, usually a helper, that "
+        "only programs under a GPL-compatible license may use.",
+        "use another helper or do without it. If you may license the program that way, "
         "choose a GPL-compatible kernel_license in mojobpf.toml.",
     ),
 )
@@ -169,9 +182,10 @@ _WALK = re.compile(r"\d+: |; |from \d+ to|mark_precise|\[\.\.\. ")
 # The state of the registers, which can stand between the words.
 _STATE = re.compile(r"\s*(?:(?:cur|old) state:|frame\d+:|R\d+\w*=)")
 _NAMED_INSTRUCTION = re.compile(
-    r"(?:back-edge from|detected at|unreachable|out of range from) insn (\d+)"
+    r"(?:back-edge from|detected at) insn (\d+)"
 )
 _TAKEN_AT = re.compile(r"alloc_insn=(\d+)")
+LOAD_LONG = 0x18
 _BAD_OBJECT = (ElfError, IndexError, StopIteration, struct.error)
 _WORDS_LIMIT = 400
 _LAST_LINES = 8
@@ -192,7 +206,9 @@ def _function_at(image: bytes, program: str, at: int) -> str | None:
 
     libbpf puts each called function behind the program, once, in the order
     in which it meets the calls, and follows the calls of a function before
-    it goes on. Raises one of :data:`_BAD_OBJECT` for an odd object.
+    it goes on. A function whose address is taken is placed as well; then
+    only the program itself is told. Raises one of :data:`_BAD_OBJECT` for an
+    odd object.
     """
     elf = parse_elf(image, program)
     section = next(
@@ -208,6 +224,8 @@ def _function_at(image: bytes, program: str, at: int) -> str | None:
     entry = next(
         start for start, name in code.functions if name == program
     )
+    if at < ends[entry] - entry:
+        return code.function_at(entry)
     placed, walk, size = [entry], [iter(range(entry, ends[entry]))], 0
     while walk:
         here = next(walk[-1], None)
@@ -215,6 +233,10 @@ def _function_at(image: bytes, program: str, at: int) -> str | None:
             walk.pop()
             continue
         op, registers, _, immediate = code.code[here]
+        if here in code.function_addresses or (
+            op == LOAD_LONG and registers >> 4 == 4
+        ):
+            return None
         # Source register 1 marks a call to a function of the program.
         if op != CALL or registers >> 4 != 1:
             continue
@@ -229,16 +251,22 @@ def _function_at(image: bytes, program: str, at: int) -> str | None:
     return None
 
 
+def _lines_of_the_check(text: str) -> list[str]:
+    """The lines of the verifier up to and with its words."""
+    text = _BEHIND_WORDS.split(text.partition(_END)[0])[0]
+    return [_printable(line) for line in text.splitlines()]
+
+
 def read_refusal(log: str, image: bytes) -> dict:
     """Read the log of a refused load of the object ``image``.
 
-    Every field but ``last_lines`` is None when the log does not tell it.
+    A field is None when the log does not tell it. ``program`` and
+    ``function`` are the raw names; :func:`refusal_lines` makes them safe.
     """
     begin = _BEGIN.search(log)
     text = log[begin.end():].partition(_END)[0] if begin else ""
     advice = _ADVICE.search(text)
-    text = _BEHIND_WORDS.split(text)[0]
-    lines = [_printable(line) for line in text.splitlines()]
+    lines = _lines_of_the_check(text)
     words: list[str] = []
     for line in reversed(lines):
         if _WALK.match(line):
@@ -282,13 +310,19 @@ def read_refusal(log: str, image: bytes) -> dict:
         "kernel_advice": (
             _printable(" ".join(advice.group(1).split())) if advice else None
         ),
-        "last_lines": [line for line in lines if line][-_LAST_LINES:],
     }
 
 
-def refusal_lines(refusal: dict) -> list[str]:
-    """What to tell the user: the reason, the advice, then the place."""
-    words, program = refusal["words"], refusal["program"]
+def refusal_lines(refusal: dict, log: str = "") -> list[str]:
+    """What to tell the user: the reason, the advice, then the place.
+
+    ``log``, or its end, is quoted when the words are not known.
+    """
+    words = refusal["words"]
+    program, function = (
+        name and _printable(name)
+        for name in (refusal["program"], refusal["function"])
+    )
     if words is None:
         lines = [
             "The kernel refused the program, but its log gives no reason."
@@ -303,14 +337,18 @@ def refusal_lines(refusal: dict) -> list[str]:
             "  MojoBPF has no explanation for these words. The last lines "
             "of the check:"
         )
-        lines += quoted_log("\n".join(refusal["last_lines"]))
+        begin = _BEGIN.search(log)
+        check = _lines_of_the_check(log[begin.end():] if begin else log)
+        lines += quoted_log(
+            "\n".join([line for line in check if line][-_LAST_LINES:])
+        )
         if refusal["kernel_advice"]:
             lines.append(
                 "  the kernel suggests: %s" % refusal["kernel_advice"]
             )
     where = "program %s" % program if program else None
-    if where and refusal["function"] not in (None, program):
-        where = "function %s of %s" % (refusal["function"], where)
+    if where and function not in (None, program):
+        where = "function %s of %s" % (function, where)
         joint = "in"
     else:
         joint = "of"

@@ -305,12 +305,14 @@ The kernel refused the program: R0 invalid mem access 'map_value_or_null'
 
 * The first line has the words of the kernel. They are the authority.
   The advice below them covers the common reasons: a missing null check,
-  packet or map access without a limit, an index that can be negative, a
-  length that can be 0, a loop that is too long or does not end, a ring
-  buffer record that is not released, and memory that is read before it is
-  written. A fault of MojoBPF itself is named as one. For other words the
-  output says that there is no explanation, and shows the last lines of the
-  check.
+  packet or map access without a limit, an access outside a local array or a
+  ring buffer record, an index that can be negative, a length that can be 0,
+  a loop that is too long or does not end, a ring buffer record that is not
+  released, and memory that is read before it is written. A fault of MojoBPF
+  itself is named as one. For other words the output says that there is no
+  explanation, and shows the last lines of the check.
+* In the words of the kernel, `off` is where an access starts and `size` is its
+  length. `r` is how many bytes of the packet are checked.
 * `where` counts instructions as `llvm-objdump -d` does. A function that is
   not inlined is named, and its instructions count on behind the program.
   A line `source` follows only if the object has line information. Objects
@@ -318,7 +320,8 @@ The kernel refused the program: R0 invalid mem access 'map_value_or_null'
 * The log of the load stands at the end, each line behind `  | `. A log of
   more than 4000 characters goes to a file in the temporary directory
   instead, and the output shows its path. From a log of more than 1100 lines
-  the guest delivers the first 100 and the last 1000.
+  the guest delivers the first 100 and the last 1000. A line of more than
+  900 bytes is cut.
 
 With `--json` or `--output`, the object `load` of the result has these
 fields:
@@ -332,10 +335,9 @@ fields:
 
 `refusal` has `words`, `meaning`, `remedy`, `program`, `function`,
 `instruction`, `instruction_text`, `source`, `taken_at` (the instruction that
-took what is not released), `kernel_advice` (the suggestion that Linux 7.4
-prints) and the list `last_lines`. A field is null when the log does not tell
-it. Scripts should decide by the exit code, `status` and `classification`,
-not by these texts.
+took what is not released) and `kernel_advice` (the suggestion that Linux 7.4
+prints). A field is null when the log does not tell it. Scripts should decide
+by the exit code, `status` and `classification`, not by these texts.
 
 `mojobpf verify --kernel` has no code for problems with the machine.
 Its message says what to do, and none of these counts as a pass.

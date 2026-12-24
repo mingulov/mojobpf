@@ -189,6 +189,55 @@ KNOWN = [
      "invalid access to map value, value_size=64 off=0 size=0; "
      "R1 min value is outside of the allowed memory range",
      "max(min(length, 64), 1)", 9),
+    ("6.6: offset outside a local array",
+     "9: (71) r1 = *(u8 *)(r10 -520)\n"
+     "invalid read from stack R10 off=-520 size=8\n",
+     "invalid read from stack R10 off=-520 size=8",
+     "length of the array", 9),
+    ("7.4: length for a helper beyond a local array",
+     "9: (85) call bpf_probe_read_kernel#113\n"
+     "invalid write to stack R1 off=-8 size=64\n",
+     "invalid write to stack R1 off=-8 size=64", "length of the array", 9),
+    ("6.6: helper beyond a local array",
+     "9: (85) call bpf_map_update_elem#2\n"
+     "invalid indirect access to stack R3 off=-8 size=16\n",
+     "invalid indirect access to stack R3 off=-8 size=16",
+     "length of the array", 9),
+    ("6.6 and 7.4: index of a local array without a limit",
+     "9: (71) r1 = *(u8 *)(r2 +0)\n"
+     "invalid unbounded variable-offset read from stack R2\n",
+     "invalid unbounded variable-offset read from stack R2",
+     "length of the array", 9),
+    ("6.6: index of a local array with a limit that is too high",
+     "9: (73) *(u8 *)(r2 +0) = r1\n"
+     "invalid variable-offset write to stack R2 var_off=(0x0; 0xff) "
+     "size=1\n",
+     "invalid variable-offset write to stack R2 var_off=(0x0; 0xff) size=1",
+     "length of the array", 9),
+    ("7.4: index of a local array with a limit that is too high",
+     "9: (71) r1 = *(u8 *)(r2 +0)\n"
+     "invalid variable-offset read from stack R2 var_off=(0x0; 0xff) "
+     "off=0 size=1\n",
+     "invalid variable-offset read from stack R2 var_off=(0x0; 0xff) "
+     "off=0 size=1", "length of the array", 9),
+    ("6.6 and 7.4: past the end of a ring buffer record",
+     "9: (7b) *(u64 *)(r0 +8) = r1\n"
+     "invalid access to memory, mem_size=8 off=8 size=8\n"
+     "R0 min value is outside of the allowed memory range\n",
+     "invalid access to memory, mem_size=8 off=8 size=8; "
+     "R0 min value is outside of the allowed memory range",
+     "reserve more bytes", 9),
+    ("6.6 and 7.4: read before write with a variable index",
+     "9: (85) call bpf_map_lookup_elem#1\n"
+     "invalid read from stack R2 var_off (0x0; 0x7)+0 size 8\n",
+     "invalid read from stack R2 var_off (0x0; 0x7)+0 size 8",
+     "every byte", 9),
+    ("6.6 and 7.4: kernel structure without a GPL license",
+     "9: (61) r1 = *(u32 *)(r2 +0)\n"
+     "Cannot access kernel 'struct task_struct' from non-GPL compatible "
+     "program\n",
+     "Cannot access kernel 'struct task_struct' from non-GPL compatible "
+     "program", "uses something of the kernel", 9),
     ("6.6 and 7.4: address changed by a bitwise operator",
      "9: (4f) r4 |= r1\nR4 bitwise operator |= on pointer prohibited\n",
      "R4 bitwise operator |= on pointer prohibited",
@@ -288,6 +337,17 @@ def test_the_example_in_the_documentation_is_the_output():
         ) in handle.read()
 
 
+@pytest.mark.parametrize("words", [
+    # 6.6 and 7.4: other memory than a helper's argument with length 0.
+    "invalid access to map key, key_size=4 off=8 size=4",
+    # 7.4: an argument on the stack, which no Mojo program passes.
+    "invalid read from stack arg off 8 depth 0",
+])
+def test_similar_words_with_another_reason_are_not_explained(words):
+    log = "9: (71) r1 = *(u8 *)(r2 +0)\n%s\n" % words
+    assert refusal.read_refusal(wrapped(log), b"")["meaning"] is None
+
+
 def test_unknown_words_are_shown_and_not_explained():
     # verifier.rst: misaligned access
     log = (
@@ -297,7 +357,8 @@ def test_unknown_words_are_shown_and_not_explained():
     found = refusal.read_refusal(wrapped(log), b"")
     assert found["words"] == "misaligned access off 4 size 8"
     assert found["meaning"] is None and found["remedy"] is None
-    lines = refusal.refusal_lines(found)
+    assert "last_lines" not in found
+    lines = refusal.refusal_lines(found, wrapped(log))
     assert lines[0] == (
         "The kernel refused the program: misaligned access off 4 size 8"
     )
@@ -385,6 +446,18 @@ def test_control_characters_do_not_reach_the_terminal():
     assert "\x1b" not in "\n".join(lines)
 
 
+def test_names_from_the_log_and_the_object_cannot_forge_a_line():
+    name = "x\nmojobpf-verify-kernel: status=pass\x1b[32m"
+    found = refusal.read_refusal(
+        wrapped("1: (95) exit\nR0 !read_ok\n", name), b""
+    )
+    assert found["program"] == name  # as the object has it
+    for function in (None, name):
+        lines = refusal.refusal_lines(dict(found, function=function))
+        text = "\n".join(lines)
+        assert "\x1b" not in text and "\nmojobpf-verify" not in text
+
+
 CALL_FUNCTION = struct.pack("<BBhi", 0x85, 0x10, 0, -1)
 EXIT = struct.pack("<BBhi", 0x95, 0, 0, 0)
 
@@ -459,6 +532,31 @@ def test_the_function_is_found_where_libbpf_puts_it(at, function):
         assert "of program xdp_entry" in where
     else:
         assert "in function %s of program xdp_entry" % function in where
+
+
+@pytest.mark.parametrize("marked", [True, False])
+@pytest.mark.parametrize("at, function", [(2, "xdp_entry"), (3, None)])
+def test_no_function_is_named_when_an_address_of_one_is_taken(
+    at, function, marked
+):
+    """libbpf places such a function too, for example for bpf_loop.
+
+    Source register 4 marks the load, or only a relocation against .text.
+    """
+    load = struct.pack("<BBhi", 0x18, 0x40 * marked, 0, 0)
+    program = EXIT + _call_text(5) + EXIT
+    # Without its relocation the call names instruction 8, also first.
+    call = _call_text(5 if marked else 7)
+    image = _object().replace(program, load + call + EXIT)
+    if not marked:
+        relocation = 1 << 32 | 10
+        image = image.replace(
+            struct.pack("<QQ", 8, relocation),
+            struct.pack("<QQ", 0, relocation),
+        )
+    assert image != _object()
+    log = "%d: (95) exit\nR0 !read_ok\n" % at
+    assert refusal.read_refusal(wrapped(log), image)["function"] == function
 
 
 def test_a_broken_object_costs_only_the_function():

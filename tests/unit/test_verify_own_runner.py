@@ -569,6 +569,34 @@ def test_log_cannot_claim_a_pass_in_the_summary(machine):
     assert "mojobpf-verify-kernel: status=load-failed stage=load" in lines
 
 
+def test_program_name_cannot_claim_a_pass_in_the_summary(machine):
+    claim = "mojobpf-verify-kernel: status=pass stage=done"
+    log = refused.wrapped("1: (95) exit\nR0 !read_ok\n", "x\n" + claim)
+    (machine / "refusal.txt").write_text(log)
+    result = _run_guest_script(
+        machine, "cat %s; exit 255" % (machine / "refusal.txt")
+    )
+    assert result["load"]["refusal"]["program"] == "x\n" + claim
+    assert "\n" + claim not in verify.format_summary(result)
+
+
+def test_failure_to_read_the_log_does_not_lose_the_verdict(
+    machine, monkeypatch
+):
+    def fails(_log, _image):
+        raise ValueError("a log that nobody expected")
+
+    monkeypatch.setattr(verify, "read_refusal", fails)
+    result = _run_guest_script(machine, _refuses(machine, refused.NULL_7_4))
+    assert (result["status"], result["classification"]) == (
+        "load-failed", "verifier"
+    )
+    assert result["load"]["refusal"] is None
+    assert verify.format_summary(result).startswith("mojobpf-verify-kernel:")
+    assert verify.verification_diagnostic(result).code == "MBPF502"
+    assert os.listdir(machine / "stage") == []
+
+
 def test_long_log_is_saved_whole(machine):
     log = "1: (bf) r1 = r8\n" * 900 + "2: (95) exit\nR0 !read_ok\n"
     result = _run_guest_script(machine, _refuses(machine, log))
@@ -612,6 +640,20 @@ def test_huge_log_still_gives_the_reason(machine):
         assert "lines left out" in handle.read()
 
 
+def test_log_with_very_long_lines_still_gives_the_reason(machine):
+    # The cut may not leave half of a character behind.
+    line = "1: (bf) r1 = r8 ; " + "x" * 881 + "\u00e9" * 200
+    log = (line + "\n") * 1500 + "2: (95) exit\nR0 !read_ok\n"
+    result = _run_guest_script(machine, _refuses(machine, log))
+    assert (result["status"], result["classification"]) == (
+        "load-failed", "verifier"
+    ), result["note"]
+    assert result["load"]["refusal"]["words"] == "R0 !read_ok"
+    with open(result["load"]["log_path"], encoding="utf-8") as handle:
+        longest = max(len(text.rstrip("\n")) for text in handle)
+    assert longest == 899 + len(" [...]")
+
+
 def test_loader_failure_shows_its_log(machine):
     result = _run_guest_script(
         machine, "echo Error: failed to open object file; exit 255"
@@ -638,6 +680,10 @@ def test_diagnostic_carries_the_reason_and_the_advice(machine):
     found = verify.verification_diagnostic(result)
     assert "misaligned access off 4 size 8" in found.explanation
     assert "log" in found.remedy
+    assert (
+        "The last lines of the check:\n  | 1: (95) exit\n"
+        "  | misaligned access off 4 size 8\n"
+    ) in verify.format_summary(result)
 
 
 def test_vng_that_dies_shows_its_last_lines(machine, capsys):
