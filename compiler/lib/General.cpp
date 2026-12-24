@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // One lowering for every program whose maps are declared in its source.
 //
-// The order is: simplify, check, lower. Nothing the checks established is
-// invalidated by the lowering, because no optimization runs in between.
+// The order is: simplify, check, lower. No optimization runs in between. The
+// two at the end of the lowering keep the meaning of a program that has passed
+// the checks, and none of its values is undefined any more.
 //
 //   simplify    one-lane vectors and structs become scalars, locals become
 //               values
 //   check       functions, calls, map facts, instructions, module data,
 //               stack size, kernel addresses
 //   lower       target, license, maps, map operations, helpers, zeroed stack,
-//               map BTF
+//               unrolled loops, map BTF
 #include "mojobpf/General.h"
 #include "mojobpf/Lowering.h"
 #include "llvm/ADT/SmallVector.h"
@@ -33,10 +34,17 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
+#include "llvm/Transforms/Scalar/LoopInstSimplify.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Scalar/LoopRotation.h"
+#include "llvm/Transforms/Scalar/LoopSimplifyCFG.h"
+#include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/Scalarizer.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+#include "llvm/Transforms/Utils/SimplifyIndVar.h"
 #include <map>
 
 using namespace llvm;
@@ -352,12 +360,37 @@ void foldAggregates(Function &F) {
   RecursivelyDeleteTriviallyDeadInstructionsPermissive(Unused);
 }
 
-void runPasses(Function &F, FunctionPassManager &FPM) {
+// Simplify what depends on a loop's counter, such as max(7 - i, 0) where i
+// stays below 7. LLVM's own IndVarSimplify also rewrites the exit test from
+// "i < n" to "i != n", from which older kernels learn no bound.
+struct SimplifyCounters : PassInfoMixin<SimplifyCounters> {
+  PreservedAnalyses run(Loop &L, LoopAnalysisManager &, LoopStandardAnalysisResults &AR,
+                        LPMUpdater &) {
+    SmallVector<WeakTrackingVH, 8> Dead;
+    if (!simplifyLoopIVs(&L, &AR.SE, &AR.DT, &AR.LI, &AR.TTI, Dead))
+      return PreservedAnalyses::all();
+    RecursivelyDeleteTriviallyDeadInstructionsPermissive(Dead);
+    return getLoopPassPreservedAnalyses();
+  }
+};
+
+struct FullUnroll : PassInfoMixin<FullUnroll> {
+  bool &Done;
+  explicit FullUnroll(bool &Done) : Done(Done) {}
+  PreservedAnalyses run(Loop &L, LoopAnalysisManager &AM, LoopStandardAnalysisResults &AR,
+                        LPMUpdater &U) {
+    PreservedAnalyses Kept = LoopFullUnrollPass().run(L, AM, AR, U);
+    Done |= !Kept.areAllPreserved();
+    return Kept;
+  }
+};
+
+void runPasses(Function &F, FunctionPassManager &FPM, TargetMachine *Machine = nullptr) {
   LoopAnalysisManager LAM;
   FunctionAnalysisManager FAM;
   CGSCCAnalysisManager CAM;
   ModuleAnalysisManager MAM;
-  PassBuilder PB;
+  PassBuilder PB(Machine);
   PB.registerModuleAnalyses(MAM);
   PB.registerCGSCCAnalyses(CAM);
   PB.registerFunctionAnalyses(FAM);
@@ -644,6 +677,7 @@ private:
   const GeneralSpec &Spec;
   Function *Entry = nullptr, *Sub = nullptr;
   std::vector<MapFacts> Maps;
+  std::unique_ptr<TargetMachine> Machine;
   struct MapCall { CallInst *Call; unsigned Helper; size_t Map; };
   SmallVector<MapCall, 16> MapCalls;
   SmallVector<std::pair<CallInst *, unsigned>, 8> HelperCalls;
@@ -1004,8 +1038,11 @@ private:
       if (!F.use_empty()) return internal("'" + F.getName() + "' still has uses");
       F.eraseFromParent();
     }
-    for (Function *F : functions())
-      if (!Locals[F].empty()) clearStack(*F, Locals[F]);
+    for (Function *F : functions()) {
+      clearStack(*F, Locals[F]);
+      unrollLoops(*F);
+      if (!Locals[F].empty()) removeDeadStores(*F);
+    }
     if (!Maps.empty()) {
       SmallVector<MapDescription, 8> Rows;
       for (const MapFacts &X : Maps)
@@ -1027,8 +1064,7 @@ private:
     std::string Problem;
     const auto *BPF = TargetRegistry::lookupTarget(Target, Problem);
     if (!BPF) return internal("LLVM has no BPF target: " + Problem);
-    std::unique_ptr<TargetMachine> Machine(
-        BPF->createTargetMachine(Target, "v3", "", TargetOptions(), Reloc::Static));
+    Machine.reset(BPF->createTargetMachine(Target, "v3", "", TargetOptions(), Reloc::Static));
     M.setTargetTriple(Target);
     M.setDataLayout(Machine->createDataLayout());
     Entry->setSection(Spec.Section);
@@ -1062,8 +1098,7 @@ private:
   }
 
   // Old stack bytes can hold kernel addresses, and the kernel lets privileged
-  // programs read them. Zero every variable that is still in memory; the
-  // zeros that the program overwrites anyway are removed again.
+  // programs read them. Zero every variable that is still in memory.
   void clearStack(Function &F, ArrayRef<AllocaInst *> Locals) {
     // A lifetime would make the zeros undefined again where it starts.
     for (Instruction &I : make_early_inc_range(instructions(F)))
@@ -1076,6 +1111,41 @@ private:
       IRBuilder<> B(A->getNextNode());
       B.CreateMemSet(A, B.getInt8(0), Size, A->getAlign());
     }
+  }
+
+  // Unroll short loops with a constant number of rounds completely, by the
+  // same pass and limits as clang -O2. Linux 7.4 refuses some loops over
+  // packet bytes that older kernels follow round by round. This comes after
+  // the checks and the zeros, so that LLVM's limits decide neither what is
+  // refused nor what an unset array element holds.
+  void unrollLoops(Function &F) {
+    // The unroller counts the rounds and the cost of loops in clang's form,
+    // with the test at the end and without empty blocks. That form gains
+    // nothing if no loop is unrolled, so try it on a copy.
+    ValueToValueMapTy Copied;
+    Function *Copy = CloneFunction(&F, Copied);
+    bool Unrolled = false;
+    LoopPassManager Prepare, Unroll;
+    Prepare.addPass(LoopInstSimplifyPass());
+    Prepare.addPass(LoopSimplifyCFGPass());
+    Prepare.addPass(LoopRotatePass());
+    Unroll.addPass(SimplifyCounters());
+    Unroll.addPass(FullUnroll(Unrolled));
+    FunctionPassManager FPM;
+    FPM.addPass(createFunctionToLoopPassAdaptor(std::move(Prepare)));
+    FPM.addPass(createFunctionToLoopPassAdaptor(std::move(Unroll)));
+    runPasses(*Copy, FPM, Machine.get());
+    if (Unrolled) {
+      for (BasicBlock &Block : F) Block.dropAllReferences();
+      while (!F.empty()) F.begin()->eraseFromParent();
+      F.splice(F.begin(), Copy);
+      for (auto [From, To] : zip(Copy->args(), F.args())) From.replaceAllUsesWith(&To);
+    }
+    Copy->eraseFromParent();
+  }
+
+  // Remove the zeros that LLVM can show to be overwritten.
+  void removeDeadStores(Function &F) {
     FunctionPassManager FPM;
     FPM.addPass(DSEPass());
     runPasses(F, FPM);

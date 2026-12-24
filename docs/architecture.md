@@ -110,6 +110,12 @@ names, map names, helper counts, loops and arithmetic are free:
    stack slots are placed by LLVM. A local array starts as zeros, except
    where the compiler can show that the program writes it first.
 
+After these checks, short loops with a constant number of rounds are
+unrolled by LLVM's full-unroll pass with its usual limits, because
+Linux 7.4 refuses some loops over packet bytes that it accepts as
+straight code. This happens last, so it cannot change what is refused
+(`tests/compile/test_general_programs.py::test_short_search_loop_is_unrolled`).
+
 The build driver then checks the finished object without relying on the
 lowering's report: its helpers, sections, relocations and license fit
 the profile, and its map BTF equals the facts in the frontend's output

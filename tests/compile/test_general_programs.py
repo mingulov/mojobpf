@@ -40,8 +40,8 @@ from mojobpf.maps import (
     PercpuHashMap, key_slot,
 )
 from mojobpf.packet import (
-    XDP_DROP, XdpCtx, load_u8, load_u16_le, packet_addr, packet_base,
-    packet_len, packet_short,
+    XDP_DROP, XdpCtx, addr_short, load_u8, load_u16_le, packet_addr,
+    packet_base, packet_len, packet_short,
 )
 
 """
@@ -376,6 +376,126 @@ return 2
         return DROP if top > 50 else PASS
 
     compare(path, model, ("byte_seen",))
+
+
+def backward_jumps(path):
+    """Jumps to an earlier instruction, which only loops need."""
+    return sum(
+        op & 7 in (5, 6) and op not in (0x85, 0x95) and offset < 0
+        for op, _, offset, _ in Machine(path).code
+    )
+
+
+SEARCH = program(
+    'comptime listed = HashMap["listed", UInt8, UInt32, 64]',
+    GUARD.format(need=20) + """\
+for i in range(12):
+    if listed.lookup(load_u8(data, i)):
+        return Int32(10 + i)
+_ = listed.update(load_u8(data, 12) & 63, 1)
+return 2
+""",
+)
+
+
+def test_short_search_loop_is_unrolled(tmp_path):
+    path = built(tmp_path, SEARCH)
+    assert backward_jumps(path) == 0
+
+    def model(state, packet):
+        if len(packet) < 20:
+            return DROP
+        for i in range(12):
+            if packet[i] in state["listed"]:
+                return 10 + i
+        state["listed"][packet[12] & 63] = 1
+        return PASS
+
+    compare(path, model, ("listed",))
+
+
+SORT = program(
+    "from std.collections import Array\n"
+    'comptime out = ArrayMap["out", UInt64, 8]',
+    GUARD.format(need=20) + """\
+var table = Array[UInt64, 8](uninitialized=True)
+var cells = table.unsafe_ptr()
+for i in range(8):
+    cells[unsafe_offset=i] = UInt64(load_u8(data, i))
+for i in range(7):
+    for j in range(7 - i):
+        var low = cells[unsafe_offset=j]
+        var high = cells[unsafe_offset=j + 1]
+        if low > high:
+            cells[unsafe_offset=j] = high
+            cells[unsafe_offset=j + 1] = low
+for i in range(8):
+    _ = out.update(UInt32(i), cells[unsafe_offset=i])
+return Int32(cells[unsafe_offset=Int(load_u8(data, 9) & 7)])
+""",
+)
+
+
+def test_nested_sort_on_the_stack_is_unrolled(tmp_path):
+    path = built(tmp_path, SORT)
+    assert backward_jumps(path) == 0
+
+    def model(state, packet):
+        if len(packet) < 20:
+            return DROP
+        ordered = sorted(packet[:8])
+        state["out"] = dict(enumerate(ordered))
+        return ordered[packet[9] & 7]
+
+    compare(path, model, ("out",))
+
+
+def test_long_loop_stays_a_loop(tmp_path):
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 1]',
+        """\
+var value = packet_len(XdpCtx.from_ctx(ctx))
+for i in range(1000):
+    value = (value ^ (value >> 7)) * 1103515245 + UInt64(i)
+_ = out.update(0, value)
+return 2
+""",
+    ))
+    assert backward_jumps(path) > 0
+
+    def model(state, packet):
+        value = len(packet)
+        for i in range(1000):
+            value = (value ^ value >> 7) * 1103515245 + i & M64
+        state["out"][0] = value
+        return PASS
+
+    compare(path, model, ("out",), count=20)
+
+
+def test_long_loop_with_a_check_in_every_round(tmp_path):
+    # The example of docs/sdk.md.
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 1]',
+        """\
+var frame = XdpCtx.from_ctx(ctx)
+var total = UInt64(0)
+for i in range(200):
+    var byte = packet_addr(frame, UInt64(i))
+    if addr_short(byte, frame, 1):
+        break
+    total += UInt64(load_u8(packet_base(byte), 0))
+_ = out.update(0, total)
+return 2
+""",
+    ))
+    assert backward_jumps(path) > 0
+
+    def model(state, packet):
+        state["out"][0] = sum(packet[:200])
+        return PASS
+
+    compare(path, model, ("out",))
 
 
 def test_per_cpu_maps(tmp_path):
