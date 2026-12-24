@@ -491,6 +491,71 @@ return Int32(cells[unsafe_offset=Int(load_u8(data, 17) & 15)])
     compare(path, model, ("out",))
 
 
+HEADER = """
+@fieldwise_init
+struct Header(TrivialRegisterPassable):
+    var kind: UInt32
+    var size: UInt64
+
+
+@inline(.always)
+def parse(data: MutPointer[UInt8, MutAnyOrigin]) -> %s:
+    if load_u8(data, 12) == 8:
+        return %s(3, UInt64(load_u8(data, 3)))
+    return %s(1, 5)
+"""
+
+
+@pytest.mark.parametrize("result,make,kind,size", [
+    ("Header", "Header", "found.kind", "found.size"),
+    ("Tuple[UInt32, UInt64]", "Tuple[UInt32, UInt64]", "found[0]",
+     "found[1]"),
+], ids=["struct", "tuple"])
+def test_helper_returns_several_values_from_two_places(
+        tmp_path, result, make, kind, size):
+    path = built(tmp_path, program(
+        'comptime out = ArrayMap["out", UInt64, 4]\n\n'
+        + HEADER % (result, make, make),
+        GUARD.format(need=14) + "var found = parse(data)\n"
+        f"_ = out.update({kind}, {size})\nreturn 2\n",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 14:
+            return DROP
+        key, value = (3, packet[3]) if packet[12] == 8 else (1, 5)
+        state["out"][key] = value
+        return PASS
+
+    compare(path, model, ("out",))
+
+
+def test_local_array_copied_by_value(tmp_path):
+    path = built(tmp_path, program(
+        "from std.collections import Array\n"
+        'comptime out = ArrayMap["out", UInt64, 1]',
+        GUARD.format(need=14) + """\
+var first = Array[UInt64, 4](uninitialized=True)
+var cells = first.unsafe_ptr()
+for i in range(4):
+    cells[unsafe_offset=i] = UInt64(load_u8(data, i))
+var second = first.copy()
+cells[unsafe_offset=0] = 999
+_ = out.update(0, second.unsafe_ptr()[
+    unsafe_offset=Int(load_u8(data, 5) & 3)])
+return 2
+""",
+    ))
+
+    def model(state, packet):
+        if len(packet) < 14:
+            return DROP
+        state["out"][0] = packet[packet[5] & 3]
+        return PASS
+
+    compare(path, model, ("out",))
+
+
 def test_missing_null_check_still_builds(tmp_path):
     # The kernel verifier refuses this program; the build does not.
     built(tmp_path, program(
