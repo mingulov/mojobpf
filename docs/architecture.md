@@ -118,6 +118,12 @@ Its usual limits apply, and a range with a step stays a loop. Unrolling
 comes after the checks, so it changes only one refusal: an unrolled loop
 can need more stack for the values it keeps, or less.
 
+Linux 6.6 refuses a loop whose last instruction runs on into the loop's
+first one; only a jump may close a loop. The lowering therefore puts the
+head of every loop before its body, and `llc` runs with
+`-disable-block-placement` so that it keeps this order
+(`tests/compile/test_general_programs.py::test_only_jumps_close_a_loop`).
+
 LLVM may assume that an operation without a defined result never happens;
 BPF gives every operation a result. So before the first optimization, the
 lowering drops all flags and attributes that promise something about a
