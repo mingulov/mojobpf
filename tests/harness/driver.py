@@ -75,9 +75,12 @@ def manifest(source, *maps, kind="xdp", profile="linux-bpfel-v3"):
     return "\n".join(lines) + "\n"
 
 
-def _run(source, workdir, name, text, *options):
-    """Copy a project and build it; return its files and the process."""
-    project = os.path.join(workdir, name + ".project")
+def _run(source, folder, text, *options):
+    """Copy a project into ``folder`` and build it into ``folder``/out.
+
+    Return the files of the project and the process.
+    """
+    project = os.path.join(folder, "project")
     program = os.path.basename(source)
     files = {"mojobpf.toml": text.encode(), program: _read(source)}
     os.makedirs(project)
@@ -87,7 +90,7 @@ def _run(source, workdir, name, text, *options):
     return files, subprocess.run(
         [sys.executable, "-m", "mojobpf", "build",
          "--manifest", os.path.join(project, "mojobpf.toml"),
-         "--out-dir", os.path.join(workdir, name + ".out"),
+         "--out-dir", os.path.join(folder, "out"),
          "--lockfile", tool_admission.toolchain_lock(), *options],
         env=dict(os.environ, PYTHONPATH=os.path.join(REPO_ROOT, "src")),
         cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -102,41 +105,41 @@ def build(source, workdir, name, text, *, keep_ir=False):
     output and the lowered program stay beside it, as ``<name>.ll`` and
     ``<name>.bpf.ll``.
     """
-    program = os.path.basename(source)
-    files, done = _run(
-        source, workdir, name, text, *(["--save-temps"] if keep_ir else [])
-    )
-    if done.returncode != 0 or done.stderr:
-        raise AssertionError(
-            "%s does not build (exit %d):\n%s%s"
-            % (source, done.returncode, done.stdout, done.stderr)
+    # The caller's folder gets files only: suites set file permissions there.
+    with tempfile.TemporaryDirectory(prefix="mojobpf-driver-") as folder:
+        program = os.path.basename(source)
+        files, done = _run(
+            source, folder, text, *(["--save-temps"] if keep_ir else [])
         )
-    document = tomllib.loads(text)
-    artifact = os.path.join(
-        workdir, name + ".out", document["artifact"]["name"]
-    )
-    guest_proc.verify_captured_project_inputs(
-        _read(artifact + ".evidence.json"),
-        manifest=("mojobpf.toml", files["mojobpf.toml"]),
-        sources=[(program, files[program])],
-    )
-    path = os.path.join(workdir, name + ".bpf.o")
-    shutil.copyfile(artifact + ".bpf.o", path)
-    if keep_ir:
-        temps, = re.findall(r"(?m)^temps kept at (.+)$", done.stdout)
-        entry = document["programs"][0]["entry"]
-        shutil.copyfile(
-            os.path.join(temps, entry + ".raw.ll"),
-            os.path.join(workdir, name + ".ll"),
+        if done.returncode != 0 or done.stderr:
+            raise AssertionError(
+                "%s does not build (exit %d):\n%s%s"
+                % (source, done.returncode, done.stdout, done.stderr)
+            )
+        document = tomllib.loads(text)
+        artifact = os.path.join(folder, "out", document["artifact"]["name"])
+        guest_proc.verify_captured_project_inputs(
+            _read(artifact + ".evidence.json"),
+            manifest=("mojobpf.toml", files["mojobpf.toml"]),
+            sources=[(program, files[program])],
         )
-        lowered, = [
-            os.path.join(folder, file)
-            for folder, _, found in os.walk(
-                os.path.join(temps, entry + ".adapter"))
-            for file in found if file.endswith(".ll")
-        ]
-        shutil.copyfile(lowered, os.path.join(workdir, name + ".bpf.ll"))
-        shutil.rmtree(temps)
+        path = os.path.join(workdir, name + ".bpf.o")
+        shutil.copyfile(artifact + ".bpf.o", path)
+        if keep_ir:
+            temps, = re.findall(r"(?m)^temps kept at (.+)$", done.stdout)
+            entry = document["programs"][0]["entry"]
+            shutil.copyfile(
+                os.path.join(temps, entry + ".raw.ll"),
+                os.path.join(workdir, name + ".ll"),
+            )
+            lowered, = [
+                os.path.join(folder, file)
+                for folder, _, found in os.walk(
+                    os.path.join(temps, entry + ".adapter"))
+                for file in found if file.endswith(".ll")
+            ]
+            shutil.copyfile(lowered, os.path.join(workdir, name + ".bpf.ll"))
+            shutil.rmtree(temps)
     return path
 
 
@@ -198,7 +201,7 @@ def map_facts(path):
 def refusal(source, text):
     """Build a program that must be refused; return what the user reads."""
     workdir = _workdir("mojobpf-refused-")
-    _, done = _run(source, workdir, "program", text)
+    _, done = _run(source, workdir, text)
     objects = [
         file for _, _, files in os.walk(workdir) for file in files
         if file.endswith(".o")

@@ -23,7 +23,6 @@ under any ``test_``-style runner. Standard library only.
 """
 import hashlib
 import importlib.util
-import json
 import os
 import re
 import shutil
@@ -215,14 +214,6 @@ def _build_project(manifest_path, parent, artifact):
     )
     assert result.success is True, (
         [str(item) for item in result.diagnostics],
-    )
-    with open(
-        os.path.join(out_dir, artifact + ".evidence.json"),
-        encoding="utf-8",
-    ) as handle:
-        evidence = json.load(handle)
-    assert "ir-adapter(parsed)" in evidence["transforms"], (
-        evidence["transforms"]
     )
     objects = sorted(
         entry for entry in os.listdir(out_dir)

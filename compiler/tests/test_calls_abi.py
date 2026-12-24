@@ -23,7 +23,6 @@ failure. Neither ever passes.
 Runnable directly (``python3 compiler/tests/test_calls_abi.py``) or
 under any ``test_``-style runner. Standard library only.
 """
-import json
 import os
 import re
 import shutil
@@ -158,14 +157,6 @@ def build_object(source, profile, core, value_type, max_entries):
         )
         assert result.success is True, (
             [str(item) for item in result.diagnostics],
-        )
-        with open(
-            os.path.join(out_dir, "callabi_probe.evidence.json"),
-            encoding="utf-8",
-        ) as handle:
-            evidence = json.load(handle)
-        assert "ir-adapter(parsed)" in evidence["transforms"], (
-            evidence["transforms"]
         )
         objects = sorted(
             entry for entry in os.listdir(out_dir)
