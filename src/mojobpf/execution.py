@@ -701,7 +701,8 @@ def version_matches(pin: str, version: str) -> bool:
     their version. Such a lock still holds: the hash pins the tool.
     """
     return version == pin or (
-        pin.startswith(_LLVM_HEADLINE) and version.startswith(_LLVM_VERSION)
+        str(pin).startswith(_LLVM_HEADLINE)
+        and version.startswith(_LLVM_VERSION)
     )
 
 
