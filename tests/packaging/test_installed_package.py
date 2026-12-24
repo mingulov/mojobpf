@@ -259,6 +259,7 @@ def test_command_uses_only_installed_files():
     # the command reads that file from somewhere else.
     for part in ("sdk/mojobpf/helpers.mojo", "adapter/mojo_ir_adapter.py"):
         path = package / "resources" / part
+        assert path.is_file(), "the wheel has no %s" % part
         good = path.read_bytes()
         path.write_bytes(good + b"\ndamaged = = 1\n")
         try:
