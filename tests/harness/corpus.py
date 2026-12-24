@@ -240,7 +240,7 @@ def refusal(log):
     It stands behind the last instruction the verifier looked at and
     before its statistics or, on newer kernels, its long explanation.
     """
-    text = log.partition("BEGIN PROG LOAD LOG --")[2]
+    text = log.partition("BEGIN PROG LOAD LOG --")[2] or log
     lines = re.split(r"(?m)^(?:processed \d+ insns|Verification failed)",
                      text)[0].splitlines()
     reason = []

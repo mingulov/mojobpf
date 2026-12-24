@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "harness"))
 
 import corpus  # noqa: E402
+import corpus_guest  # noqa: E402
 
 PACKETS = [bytes(14), bytes(range(60))]
 
@@ -106,11 +107,21 @@ def test_idle_branches_are_reported():
      "R1 min value is outside\n\nVerification failed: Memory\n\nReason:\n"
      "  long\nprocessed 13 insns",
      "invalid access to packet, off=0; R1 min value is outside"),
-    ("", "no reason in the log"),
+    ("processed 0 insns", "no reason in the log"),
 ], ids=["control-flow", "explained", "empty"])
 def test_a_refusal_is_reported_with_the_reason(lines, reason):
     log = "libbpf: noise\nlibbpf: -- BEGIN PROG LOAD LOG --\n" + lines
     assert corpus.refusal(log) == reason
+
+
+@pytest.mark.parametrize("explanation", ["", "\nVerification failed: x\n"])
+def test_the_reason_survives_a_long_log(explanation):
+    log = "libbpf: -- BEGIN PROG LOAD LOG --\n" + "1: (bf) r1 = r8\n" * 999
+    log += "invalid access\n" + explanation
+    if explanation:
+        log += "  words\n" * 999
+    log += "processed 13 insns\n"
+    assert corpus.refusal(corpus_guest.shorten(log)) == "invalid access"
 
 
 def test_every_directory_is_listed_and_every_reference_has_a_bug():
