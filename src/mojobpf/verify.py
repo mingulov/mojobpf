@@ -134,6 +134,10 @@ RESULT_SCHEMA = 2
 DEFAULT_PIN_PATH = "/sys/fs/bpf/mojobpf_verify"
 DEFAULT_RELEASE = "v6.12"
 DEFAULT_TIMEOUT = 600
+# How often a running guest is looked at, and how long its helper processes
+# may take to close its output after the runner itself has exited.
+RUNNER_POLL_S = 5
+RUNNER_CLOSE_S = 10
 DEFAULT_KERNEL_BTF = "/sys/kernel/btf/vmlinux"
 DEFAULT_PROG_TYPE = "xdp"
 
@@ -2703,15 +2707,24 @@ def verify_bytes(
                     break
                 try:
                     stdout, stderr = proc.communicate(
-                        timeout=min(5, remaining)
+                        timeout=min(RUNNER_POLL_S, remaining)
                     )
                     break
                 except subprocess.TimeoutExpired:
                     if proc.poll() is None:
                         continue
-                    # The runner died but orphaned group members still
-                    # hold the pipes: fail closed and reap the group
-                    # rather than trusting a transcript nobody owns.
+                    # The runner may have exited just now, with its
+                    # helpers about to close the pipes.
+                    try:
+                        stdout, stderr = proc.communicate(
+                            timeout=RUNNER_CLOSE_S
+                        )
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    # Orphaned group members still hold the pipes: fail
+                    # closed and reap the group rather than trusting a
+                    # transcript nobody owns.
                     child_crashed = True
                     result["child"]["group_killed"] = True
                     result["child"]["group_reaped"] = _kill_group(

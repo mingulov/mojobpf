@@ -5844,6 +5844,64 @@ def test_r2_item2b_sigint_during_preparation_removes_stage_and_farm():
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _run_with_late_helper(hold_s):
+    """Verify with a runner that exits while a helper holds its output.
+
+    The runner prints a complete transcript and exits with 0 at once; the
+    helper keeps the pipes open for ``hold_s`` seconds more.
+    """
+    scratch = tempfile.mkdtemp(prefix="verify-late-helper-")
+    root, entry, _pkgdir, _qemu, lock_path = _runner_fixture()
+    real_spawn = verify_module.popen_admitted
+    saved = verify_module.RUNNER_POLL_S, verify_module.RUNNER_CLOSE_S
+
+    def _spawn(_execution, argv_suffix, **_kwargs):
+        said = os.path.join(scratch, "transcript")
+        with open(said, "w", encoding="utf-8") as handle:
+            handle.write(
+                _hashes_for_argv(["vng", *argv_suffix]) + _SUCCESS_TRANSCRIPT
+            )
+        return subprocess.Popen(
+            ["/bin/sh", "-c", "cat '%s'; sleep %s & exit 0" % (said, hold_s)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+
+    try:
+        runner = _admit_fixture(entry, lock_path, root)
+        lane = resolve_lane("v9.99", "tcg", lock_path)
+        verify_module.popen_admitted = _spawn
+        verify_module.RUNNER_POLL_S = 0.2
+        verify_module.RUNNER_CLOSE_S = 3
+        with _saved_tmpdir(scratch):
+            return verify_bytes(
+                _synthetic_elf()[0], lane, runner, timeout=60
+            )
+    finally:
+        verify_module.popen_admitted = real_spawn
+        verify_module.RUNNER_POLL_S, verify_module.RUNNER_CLOSE_S = saved
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_helper_that_closes_late_does_not_fail_the_run():
+    result = _run_with_late_helper(1)
+    assert result["status"] == "pass", (result["note"], result["child"])
+    assert not result["child"]["group_killed"], result["child"]
+
+
+def test_helper_that_never_closes_fails_the_run():
+    started = time.monotonic()
+    result = _run_with_late_helper(60)
+    assert time.monotonic() - started < 30
+    assert result["status"] == "fail", result
+    assert result["classification"] == "environment", result
+    assert result["child"]["group_killed"] is True, result["child"]
+    assert result["child"]["group_reaped"] is True, result["child"]
+
+
 def test_r2_item2c_decode_error_kills_surviving_descendant():
     """R2 item 2c: undecodable runner output with an exited runner
     and a surviving descendant still runs group cleanup: the
