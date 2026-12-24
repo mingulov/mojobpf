@@ -54,10 +54,6 @@ def _sha(seed):
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()
 
 
-def _sha_raw(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
 CONSUMER = {
     "name": "stock-libbpf",
     "version": "1.7.0",

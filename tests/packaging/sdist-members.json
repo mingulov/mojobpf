@@ -273,5 +273,6 @@
   "tests/reference_c/xdp_classifier_ref.bpf.c",
   "tests/unit/test_build_commands.py",
   "toolchains.lock.json",
+  "tools/generate_admission.py",
   "tools/lock_refresh.py"
 ]
