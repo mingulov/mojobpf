@@ -5956,8 +5956,13 @@ def test_main_default_out_dir_keeps_failure_board():
             "failures": 1 if failed else 0,
             "envfailures": 0,
             "elapsed_secs": 0.1,
+            "note": "suite failed",
+            "log": log_path if failed else None,
         }
 
+    log_path = os.path.join(workdir, "suite.log")
+    with open(log_path, "w", encoding="utf-8") as handle:
+        handle.write("FAIL test_load: refused\n")
     tempfile.mkdtemp = _captive_mkdtemp
     try:
         lock_path = _stubbed_direct_runner(runner, workdir)
@@ -5966,6 +5971,9 @@ def test_main_default_out_dir_keeps_failure_board():
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             code = runner.main(["--lock", lock_path])
+        # The job log says why, not only that a suite failed.
+        shown = stdout.getvalue()
+        assert "  | suite failed\n  | FAIL test_load: refused\n" in shown, shown
         assert code == 1, (code, stdout.getvalue())
         assert len(created) == 1, created
         assert os.path.isfile(
@@ -5975,6 +5983,34 @@ def test_main_default_out_dir_keeps_failure_board():
     finally:
         tempfile.mkdtemp = real_mkdtemp
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def test_the_reason_of_a_failure_is_cut_out_of_the_log(tmp_path):
+    runner = _load_runner()
+    log = tmp_path / "suite.log"
+    log.write_text(
+        "built in 59 s\n"
+        "PASS test_first\n"
+        "FAIL test_second: 1 of 47 programs failed\n"
+        "program sizes: the kernel refused our object: " + "x" * 400 + "\n"
+        "caught: program other\n"
+        "ENVFAIL test_third: no image\n"
+        "MOJOBPF_CASE_RESULT {}\n"
+    )
+    assert runner.failure_reason(str(log)) == [
+        "FAIL test_second: 1 of 47 programs failed",
+        ("program sizes: the kernel refused our object: " + "x" * 400)[:300],
+        "ENVFAIL test_third: no image",
+    ]
+    log.write_text(
+        "".join("line %d\n" % n for n in range(50))
+        + "MOJOBPF_SUITE_RESULT {}\n"
+    )
+    assert runner.failure_reason(str(log)) == [
+        "line %d" % n for n in range(30, 50)
+    ]
+    assert runner.failure_reason(str(tmp_path / "absent")) == []
+    assert runner.failure_reason(None) == []
 
 
 def test_main_refuses_undumpable_board():
