@@ -425,12 +425,12 @@ def test_archive_missing_test_import_fails_collection(distribution):
     work, exported, source, _ = distribution
     damaged = work / "missing-test-import"
     shutil.copytree(source, damaged)
-    (damaged / "tests/kernel/test_jmp_qual.py").unlink()
+    (damaged / "tests/harness/bpf_interp.py").unlink()
     result = run_archive_python(work, exported, damaged,
                                 ["-m", "pytest", "--collect-only", "-q",
-                                 "compiler/tests/test_isa_jmp.py"])
+                                 "compiler/tests/test_general_lowering.py"])
     assert result.returncode == 2, (result.stdout, result.stderr)
-    assert "ModuleNotFoundError: No module named 'test_jmp_qual'" in result.stdout
+    assert "ModuleNotFoundError: No module named 'bpf_interp'" in result.stdout
 
 
 @pytest.fixture(scope="module")

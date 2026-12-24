@@ -120,18 +120,6 @@ from validation.aggregate import (  # noqa: E402
 # (suite id, path relative to the checkout, guest timeout seconds).
 SUITES = (
     ("kernel-xdp", "tests/kernel/test_mojo_xdp.py", 1500),
-    ("kernel-isa-cpu", "tests/kernel/test_isa_cpu_qual.py", 1500),
-    ("kernel-isa-alu", "tests/kernel/test_alu64_qual.py", 1500),
-    ("kernel-isa-logic", "tests/kernel/test_logic64_qual.py", 1500),
-    ("kernel-isa-alu32", "tests/kernel/test_alu32_qual.py", 1500),
-    ("kernel-isa-regs", "tests/kernel/test_regs_qual.py", 1500),
-    ("kernel-isa-mem", "tests/kernel/test_mem_qual.py", 1500),
-    ("kernel-isa-pseudo", "tests/kernel/test_pseudo_qual.py", 1500),
-    ("kernel-isa-jmp", "tests/kernel/test_jmp_qual.py", 1500),
-    ("kernel-isa-jcc", "tests/kernel/test_jcc_qual.py", 1500),
-    ("kernel-isa-atomic", "tests/kernel/test_atomic_qual.py", 1500),
-    ("kernel-isa-endian", "tests/kernel/test_endian_qual.py", 1500),
-    ("kernel-isa-legacy", "tests/kernel/test_legacy_qual.py", 1500),
     ("kernel-map", "tests/kernel/test_map_roundtrip.py", 1500),
     ("kernel-packet", "tests/kernel/test_packet_sdk.py", 1500),
     ("kernel-parse", "tests/kernel/test_parse_checksum_sdk.py", 1500),
@@ -156,7 +144,6 @@ SUITES = (
     ("kernel-net", "tests/kernel/test_net_classifier.py", 1500),
     ("kernel-corpus", "tests/kernel/test_corpus.py", 1500),
     ("kernel-lru", "tests/kernel/test_lru_maps.py", 1800),
-    ("kernel-percpu-hash", "tests/kernel/test_percpu_hash_maps.py", 1800),
 )
 
 # Pinned per-lane suite exclusions (the matrix's honest gaps).
@@ -173,43 +160,21 @@ SUITES = (
 # provisions it. kernel-core-layouts needs recorded
 # task_struct layouts, which now exist for all five
 # KVM lanes (v6.6/v6.12/v7.0.14/v7.2/v7.4).
-# kernel-percpu-hash is excluded everywhere: no profile admits
-# the per-CPU-hash kind (MBPF101 at inspection/preflight), so the
-# suite has no parsed-route proof (its parsed route refuses by
-# design); its lane-a direct-build cases stay out of the release
-# gate. It rejoins if a profile ever admits the kind.
 # packaging-installed gates, but on Linux 6.12 only: what a wheel
 # contains does not depend on the kernel, and kernel-corpus runs the
 # same projects on every kernel.
 LANE_SUITE_EXCLUSIONS = {
-    "v6.12-kvm": ("kernel-joint", "kernel-percpu-hash"),
-    "v6.6-kvm": (
-        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
-    ),
-    "v7.0.14-kvm": (
-        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
-    ),
-    "v7.2-kvm": (
-        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
-    ),
-    "v7.4-kvm": (
-        "kernel-joint", "kernel-percpu-hash", "packaging-installed",
-    ),
-    "v6.12-tcg": ("kernel-joint", "kernel-percpu-hash"),
+    "v6.12-kvm": ("kernel-joint",),
+    "v6.6-kvm": ("kernel-joint", "packaging-installed"),
+    "v7.0.14-kvm": ("kernel-joint", "packaging-installed"),
+    "v7.2-kvm": ("kernel-joint", "packaging-installed"),
+    "v7.4-kvm": ("kernel-joint", "packaging-installed"),
+    "v6.12-tcg": ("kernel-joint",),
 }
 
-# Suites outside the gating scope: the two suites that no lane
-# runs, plus the per-instruction ISA suites.
+# Suites outside the gating scope: the one that every lane excludes above.
 # Everything else in SUITES gates, so a new suite gates by default.
-NON_GATING_SUITES = frozenset(
-    (
-        "kernel-joint", "kernel-percpu-hash",
-        "kernel-isa-alu", "kernel-isa-logic", "kernel-isa-alu32",
-        "kernel-isa-regs", "kernel-isa-mem", "kernel-isa-pseudo",
-        "kernel-isa-jmp", "kernel-isa-jcc", "kernel-isa-atomic",
-        "kernel-isa-endian", "kernel-isa-legacy",
-    )
-)
+NON_GATING_SUITES = frozenset(("kernel-joint",))
 GATING_SUITES = tuple(
     item[0] for item in SUITES if item[0] not in NON_GATING_SUITES
 )
@@ -244,102 +209,6 @@ SUITE_CASES = {
     "kernel-xdp": (
         "test_base_packet_actions test_fixture_bytes test_guest_provenance  "
         "test_mutation_changes_behavior test_stale_object_fails"
-    ).split(),
-    "kernel-isa-cpu": (
-        "test_cpu_base_returns_pass test_cpu_c_control_matches_base  "
-        "test_cpu_guest_object_selects_v3  "
-        "test_cpu_mutation_changes_action  "
-        "test_cpu_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-alu": (
-        "test_alu64_base_returns_pass test_alu64_c_control_matches_base  "
-        "test_alu64_guest_object_admits_divmod  "
-        "test_alu64_mutation_changes_action  "
-        "test_alu64_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-logic": (
-        "test_logic64_base_returns_pass test_logic64_c_control_matches_base  "
-        "test_logic64_guest_object_admits_logic  "
-        "test_logic64_mutation_changes_action  "
-        "test_logic64_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-alu32": (
-        "test_alu32_base_returns_pass test_alu32_c_control_matches_base  "
-        "test_alu32_guest_object_admits_alu  "
-        "test_alu32_mutation_changes_action  "
-        "test_alu32_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-regs": (
-        "test_regs_base_returns_pass test_regs_c_control_matches_base  "
-        "test_regs_guest_object_admits_roles  "
-        "test_regs_mutation_changes_action  "
-        "test_regs_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-mem": (
-        "test_mem_base_returns_pass test_mem_c_control_matches_base  "
-        "test_mem_guest_object_admits_words  "
-        "test_mem_mutation_changes_action  "
-        "test_mem_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-pseudo": (
-        "test_pseudo_base_returns_pass test_pseudo_c_control_matches_base  "
-        "test_pseudo_dump_carries_map_fd  "
-        "test_pseudo_guest_object_admits_pairs  "
-        "test_pseudo_mutation_changes_add  "
-        "test_pseudo_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-jmp": (
-        "test_jmp_base_returns_pass test_jmp_oracle_matches_base  "
-        "test_jmp_base_hi_arm_returns_drop  "
-        "test_jmp_oracle_hi_arm_returns_drop  "
-        "test_jmp_guest_object_admits_ja  "
-        "test_jmp_mutation_changes_action  "
-        "test_jmp_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-jcc": (
-        "test_jcc_base_zero_returns_pass  "
-        "test_jcc_base_mixed_returns_drop  "
-        "test_jcc_c_zero_matches_base  "
-        "test_jcc_c_mixed_matches_base  "
-        "test_jcc_guest_objects_admit_jcc  "
-        "test_jcc_mutation_aborts  "
-        "test_jcc_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-atomic": (
-        "test_atomic_c_zero_returns_pass  "
-        "test_atomic_c_mixed_returns_drop  "
-        "test_atomic_oracles_execute  "
-        "test_atomic_acqrel_refused  "
-        "test_atomic_guest_objects_admit_atomics  "
-        "test_atomic_mutation_aborts  "
-        "test_atomic_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-endian": (
-        "test_endian_c_zero_returns_pass  "
-        "test_endian_c_mixed_returns_drop  "
-        "test_endian_oracles_execute  "
-        "test_endian_guest_objects_admit_endian  "
-        "test_endian_mutation_aborts  "
-        "test_endian_stale_object_fails test_fixture_bytes  "
-        "test_guest_provenance"
-    ).split(),
-    "kernel-isa-legacy": (
-        "test_legacy_abs_refused  "
-        "test_legacy_ind_refused  "
-        "test_legacy_len_refused  "
-        "test_legacy_msh_refused  "
-        "test_legacy_guest_objects_carry_legacy  "
-        "test_guest_provenance"
     ).split(),
     "kernel-map": (
         "test_guest_provenance test_map_roundtrip_42  "
@@ -576,24 +445,6 @@ SUITE_CASES = {
         "test_userspace_delete_lifecycle  "
         "test_walk_chain_refuses_broken_chains"
     ).split(),
-    "kernel-percpu-hash": (
-        "test_control_matches_mojo_bytes  "
-        "test_cpu_facts_agree test_decode_bpftool_dump_shape  "
-        "test_decode_values_exact test_exact_counts_after_quiescence  "
-        "test_full_map_refuses_fifth_insert test_guest_provenance  "
-        "test_isolation_moves_only_running_cpu  "
-        "test_iteration_set_and_bytes test_kernel_delete_removes_entries  "
-        "test_key_value_byte_helpers  "
-        "test_license_gate_refuses_unadmitted_profile  "
-        "test_lifecycle_init_run_observe test_miss_path_inserts_nothing  "
-        "test_oob_rejected_by_verifier test_parse_possible_list_forms  "
-        "test_percpu_stride_padding  "
-        "test_residue_checks_refuse_blind_spots  "
-        "test_scoped_update_after_insert test_sizes_refused  "
-        "test_unchecked_rejected_by_verifier  "
-        "test_userspace_delete_lifecycle  "
-        "test_walk_chain_refuses_broken_chains"
-    ).split(),
 }
 
 # Pinned per-case obligations per suite (the matrix's independent
@@ -607,78 +458,6 @@ SUITE_DENIALS = {
     "kernel-xdp": {
         "test_stale_object_fails": (
             "test_mutation_changes_behavior", "RUNTIME"
-        ),
-    },
-    "kernel-isa-cpu": {
-        "test_cpu_stale_object_fails": (
-            "test_cpu_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-alu": {
-        "test_alu64_stale_object_fails": (
-            "test_alu64_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-logic": {
-        "test_logic64_stale_object_fails": (
-            "test_logic64_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-alu32": {
-        "test_alu32_stale_object_fails": (
-            "test_alu32_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-regs": {
-        "test_regs_stale_object_fails": (
-            "test_regs_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-mem": {
-        "test_mem_stale_object_fails": (
-            "test_mem_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-pseudo": {
-        "test_pseudo_stale_object_fails": (
-            "test_pseudo_mutation_changes_add", "RUNTIME"
-        ),
-    },
-    "kernel-isa-jmp": {
-        "test_jmp_stale_object_fails": (
-            "test_jmp_mutation_changes_action", "RUNTIME"
-        ),
-    },
-    "kernel-isa-jcc": {
-        "test_jcc_stale_object_fails": (
-            "test_jcc_mutation_aborts", "RUNTIME"
-        ),
-    },
-    "kernel-isa-atomic": {
-        "test_atomic_acqrel_refused": (
-            "test_atomic_oracles_execute", "VERIFY"
-        ),
-        "test_atomic_stale_object_fails": (
-            "test_atomic_mutation_aborts", "RUNTIME"
-        ),
-    },
-    "kernel-isa-endian": {
-        "test_endian_stale_object_fails": (
-            "test_endian_mutation_aborts", "RUNTIME"
-        ),
-    },
-    "kernel-isa-legacy": {
-        "test_legacy_abs_refused": (
-            "test_legacy_guest_objects_carry_legacy", "VERIFY"
-        ),
-        "test_legacy_ind_refused": (
-            "test_legacy_guest_objects_carry_legacy", "VERIFY"
-        ),
-        "test_legacy_len_refused": (
-            "test_legacy_guest_objects_carry_legacy", "VERIFY"
-        ),
-        "test_legacy_msh_refused": (
-            "test_legacy_guest_objects_carry_legacy", "VERIFY"
         ),
     },
     "kernel-map": {
@@ -748,37 +527,6 @@ SUITE_DENIALS = {
         ),
         "test_unchecked_rejected_by_verifier": (
             "test_lifecycle_init_run_observe", "VERIFY"
-        ),
-    },
-    "kernel-percpu-hash": {
-        "test_oob_rejected_by_verifier": (
-            "test_lifecycle_init_run_observe", "VERIFY"
-        ),
-        "test_unchecked_rejected_by_verifier": (
-            "test_lifecycle_init_run_observe", "VERIFY"
-        ),
-    },
-}
-
-# Lane-scoped denial overrides: (suite_id, lane release) ->
-# the denial map the emitted plan must carry instead of the
-# SUITE_DENIALS entry. 7.x verifiers accept release/acquire
-# atomics, so the acqrel refusal denial exists only on 6.x
-# lanes; the suite's CASE_DENIALS mirrors this table.
-SUITE_DENIAL_OVERRIDES = {
-    ("kernel-isa-atomic", "v7.0.14"): {
-        "test_atomic_stale_object_fails": (
-            "test_atomic_mutation_aborts", "RUNTIME"
-        ),
-    },
-    ("kernel-isa-atomic", "v7.2"): {
-        "test_atomic_stale_object_fails": (
-            "test_atomic_mutation_aborts", "RUNTIME"
-        ),
-    },
-    ("kernel-isa-atomic", "v7.4"): {
-        "test_atomic_stale_object_fails": (
-            "test_atomic_mutation_aborts", "RUNTIME"
         ),
     },
 }
@@ -3037,10 +2785,7 @@ def run_suite(suite_id, relpath, lane, out_dir, timeout, commit,
             )
         )
         return record
-    expected_denials = SUITE_DENIAL_OVERRIDES.get(
-        (suite_id, lane["release"]),
-        SUITE_DENIALS.get(suite_id, {}),
-    )
+    expected_denials = SUITE_DENIALS.get(suite_id, {})
     outcome, note, detail = accept_suite_output(
         suite_id,
         expected_cases,

@@ -7,14 +7,8 @@ include tests/probes/toolchain_inventory.py
 # src/mojobpf/capabilities.py names this generator of the adapter's
 # admission descriptor.
 include tools/generate_admission.py
-# compiler/tests/test_isa_jmp.py imports CFG-walk helpers from
-# tests/kernel/test_jmp_qual.py (plus its harness seam) and reads
-# the jmp fixtures; the archive must carry that closure for its
-# own test collection (test_archive_python_tests_collect_without_checkout)
-# to resolve without a checkout.
-include tests/kernel/test_jmp_qual.py
+# tests/unit/test_build_commands.py, included below, imports these.
 include tests/harness/lane_lock.py tests/harness/guest_proc.py tests/harness/tool_admission.py
-recursive-include tests/fixtures/isa/jmp *
 # compiler/tests runs the objects it builds in the interpreter.
 include tests/harness/bpf_interp.py
 graft compiler

@@ -164,8 +164,6 @@ WALK_ROOTS = ["src", "compiler", "tests", "ci"]
 WALK_EXTENSIONS = (".py", ".txt", ".mojo", ".cpp", ".h", ".c")
 WALK_ALLOWED = {
     os.path.join("tests", "unit", "test_prog_flags.py"),
-    os.path.join("tests", "negative", "isa", "flags",
-                 "unset_flags.txt"),
 }
 
 
