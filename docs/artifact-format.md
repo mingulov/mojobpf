@@ -100,12 +100,12 @@ source_license = Apache-2.0 WITH LLVM-exception
 kernel_license = Apache-2.0 WITH LLVM-exception
 license_mapping_version = 1
 success = True
-transforms = ["mojo-frontend", "ir-adapter(parsed)", "llc-backend"]
+transforms = ["mojo-frontend", "ir-adapter(general)", "llc-backend"]
 ```
 
 The adapter entry names the route that produced the IR:
-`ir-adapter(parsed)`, `ir-adapter(lane-a)`, or `ir-adapter(general)`
-(programs that declare their maps in the source).
+`ir-adapter(general)`, or `ir-adapter(parsed)` and `ir-adapter(lane-a)`
+for a program with CO-RE relocations.
 A multi-program build that mixes routes lists one entry per route
 taken, in sorted order.
 

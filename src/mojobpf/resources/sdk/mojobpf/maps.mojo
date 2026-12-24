@@ -16,16 +16,10 @@
 # `PercpuHashHandle.load` (per-CPU hash maps, which tags the
 # program as per-CPU hash so the pipeline emits the per-CPU-hash
 # map description). Key and value
-# scratch slots live in fixed stack slots prepared by `key_slot`,
-# `key_slot1`, `key_slot2`, `key_slot3`, and `value_slot`. All
-# four key preparations share one stack cell: each stores its own
-# key (0, 1, 2, and 3 respectively), and each stays live only
-# until the next key preparation overwrites the cell, so every
-# helper call consumes a freshly prepared key on a straight-line
-# fallthrough. The value slot is left for the program to store
-# through. Every item is force-inlined, so kernel programs built
-# on this module contain only the intended map reference and slot
-# shapes.
+# slots are memory on the stack. Every call of `key_slot`, `key_slot1`,
+# `key_slot2` and `key_slot3` gives a new key, which holds 0, 1, 2 or
+# 3, and every call of `value_slot` a new value, which holds 0 until
+# the program writes it. Keep a slot in a variable to use it again.
 #
 # Mutation semantics (array and per-CPU array):
 #
@@ -33,18 +27,9 @@
 #   nullable result: branch on `is_null` before converting with
 #   `unsafe_value_ptr`. The kernel rejects any use that skips the
 #   check, even though an in-range lookup never misses.
-# * Update takes key and value slots plus flags. Only `BPF_ANY` (0,
-#   unconditional replace) lowers; `BPF_NOEXIST` and `BPF_EXIST` are
-#   named here so call sites spell their intent, and the compile
-#   pipeline refuses them until their behavior is qualified.
-# * Each key preparation stores its own key into the shared cell:
-#   `key_slot` stores 0, `key_slot1` stores 1, `key_slot2`
-#   stores 2, `key_slot3` stores 3. Only the latest preparation
-#   is live: a program prepares each key immediately before the
-#   helper call that consumes it, with no other key preparation
-#   between them. A program's key preparations must cover exactly
-#   its map's entries (keys 0 through N-1 for an N-entry map);
-#   any other key is refused before the kernel sees it.
+# * Update takes key and value slots plus flags. `BPF_ANY` (0) and
+#   `BPF_EXIST` replace the value. Every entry exists already, so
+#   the kernel answers `BPF_NOEXIST` with `-EEXIST`.
 # * The delete spelling lives in `helpers.mojo`. Both map kinds
 #   preallocate their entries, so deletion always fails in the
 #   kernel (`-EINVAL`). There is no from-program iteration
@@ -59,10 +44,10 @@
 #   the same null-check discipline. Absent keys miss (null);
 #   present keys hit. A program that skips the check is rejected
 #   by the kernel verifier.
-# * Update takes key and value slots plus flags. Only `BPF_ANY`
-#   (0) lowers; it creates the entry when the key is absent and
-#   replaces the value when it is present. `BPF_NOEXIST` and
-#   `BPF_EXIST` stay refused spellings here too.
+# * Update takes key and value slots plus flags. `BPF_ANY`
+#   (0) creates the entry when the key is absent and replaces the
+#   value when it is present; `BPF_NOEXIST` and `BPF_EXIST` do only
+#   one of the two.
 # * A program's key slots cover exactly keys 0 through N-1 for
 #   an N-entry map, as with the preallocated kinds; userspace
 #   may additionally use any other u32 key up to the entry
@@ -136,10 +121,8 @@ comptime MAP_MAX_ENTRIES_COMBINED = 2
 comptime MAP_MAX_ENTRIES_N3 = 3
 comptime MAP_MAX_ENTRIES_N4 = 4
 
-# Update flags. Maps declared in the source take all three. With the
-# handle-based helpers only BPF_ANY (unconditional replace) lowers; the
-# other two name refused spellings (the pipeline rejects any nonzero
-# flags value rather than changing it).
+# Update flags: create or replace, only create, only replace. The kernel
+# refuses unknown flags with -EINVAL.
 comptime BPF_ANY = 0
 comptime BPF_NOEXIST = 1
 comptime BPF_EXIST = 2
@@ -610,7 +593,7 @@ struct PercpuHashHandle(ImplicitlyCopyable):
 
 @inline(.always)
 def key_slot() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Prepare the key scratch slot holding key 0."""
+    """Make a new key slot that holds key 0."""
     return inlined_assembly[
         "r0 = r10\nr0 += -4\n*(u32 *)(r0 + 0) = r1",
         MutPointer[UInt32, MutAnyOrigin],
@@ -621,7 +604,7 @@ def key_slot() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def key_slot1() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Prepare the key scratch slot holding key 1.
+    """Make a new key slot that holds key 1.
 
     The identical audited stack template as `key_slot`, holding the
     second entry of a multi-entry map.
@@ -636,7 +619,7 @@ def key_slot1() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def key_slot2() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Prepare the key scratch slot holding key 2.
+    """Make a new key slot that holds key 2.
 
     The identical audited stack template as `key_slot`, holding the
     third entry of a multi-entry map.
@@ -651,7 +634,7 @@ def key_slot2() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def key_slot3() -> MutPointer[UInt32, MutAnyOrigin]:
-    """Prepare the key scratch slot holding key 3.
+    """Make a new key slot that holds key 3.
 
     The identical audited stack template as `key_slot`, holding the
     fourth entry of a multi-entry map.
@@ -666,7 +649,11 @@ def key_slot3() -> MutPointer[UInt32, MutAnyOrigin]:
 
 @inline(.always)
 def value_slot() -> MutPointer[UInt64, MutAnyOrigin]:
-    """Reserve the value scratch slot (program stores through it)."""
+    """Make a new value slot that holds 0.
+
+    Every call gives another slot. Keep the result in a variable, store
+    the value through it and pass the same variable to the helper.
+    """
     return inlined_assembly[
         "r0 = r10\nr0 += -16",
         MutPointer[UInt64, MutAnyOrigin],

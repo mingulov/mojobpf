@@ -35,6 +35,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CaptureTracking.h"
 #include "llvm/Analysis/Utils/Local.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -115,29 +116,20 @@ bool isIdentifier(StringRef S) {
 
 // --- map facts -----------------------------------------------------------
 
-struct MapFacts {
-  std::string Name;
-  StringRef Kind;
-  unsigned Type = 0;
-  uint64_t KeyBytes = 0, ValueBytes = 0, MaxEntries = 0;
-  GlobalVariable *Global = nullptr;
-
-  bool sameFacts(const MapFacts &O) const {
-    return Type == O.Type && KeyBytes == O.KeyBytes && ValueBytes == O.ValueBytes &&
-           MaxEntries == O.MaxEntries;
-  }
-  std::string describe() const {
-    return formatv("{0} with {1}-byte keys, {2}-byte values and {3} entries", Kind,
-                   KeyBytes, ValueBytes, MaxEntries);
-  }
-};
-
 struct KindRow { StringLiteral Name; unsigned Type; bool Array; };
 constexpr KindRow Kinds[] = {{"array", 2, true}, {"percpu_array", 6, true},
                              {"hash", 1, false}, {"lru_hash", 9, false},
                              {"percpu_hash", 5, false}};
 
-enum HelperID : unsigned { MapLookup = 1, MapUpdate = 2, MapDelete = 3 };
+StringRef kindName(unsigned Type) {
+  const KindRow *Kind = find_if(Kinds, [&](const KindRow &K) { return K.Type == Type; });
+  return Kind == std::end(Kinds) ? "ringbuf" : StringRef(Kind->Name);
+}
+
+enum HelperID : unsigned {
+  MapLookup = 1, MapUpdate = 2, MapDelete = 3, RingOutput = 130, RingReserve = 131,
+  RingSubmit = 132, RingDiscard = 133
+};
 
 struct MapOperation { unsigned Helper; MapFacts Facts; };
 
@@ -224,18 +216,27 @@ Error refuseDeclaredType(StringRef Symbol, const Instruction *At) {
                 "use an integer or a struct of integers; UInt8 can stand for Bool", At);
 }
 
-// --- helpers without a map -----------------------------------------------
+// --- helpers -------------------------------------------------------------
 
-// Parameters: 'p' pointer, 'i' 32-bit integer, 'l' 64-bit integer, 'r' and 'w'
-// pointer to memory that the helper reads or writes, with its length as the
-// next parameter. Every helper returns a 64-bit integer.
+// Parameters: 'i' 32-bit integer, 'l' 64-bit integer, 'c' the context, 'r' and
+// 'w' pointer to memory that the helper reads or writes, with its length as
+// the next parameter. For the maps of the manifest: 'm' map with keys, 'k' and
+// 'v' pointer to one of its keys or values, 'b' ring buffer, 's' the record
+// that a reservation returned. Every helper returns a 64-bit integer.
 struct HelperRow { StringLiteral Symbol; unsigned ID; StringLiteral Parameters; };
 constexpr HelperRow Helpers[] = {
+    {"__mojobpf_lookup_v1", MapLookup, "mk"},
+    {"__mojobpf_update_v1", MapUpdate, "mkvl"},
+    {"__mojobpf_delete_elem_v1", MapDelete, "mk"},
     {"__mojobpf_ktime_get_ns_v1", 5, ""},
     {"__mojobpf_get_smp_processor_id_v1", 8, ""},
-    {"__mojobpf_skb_store_bytes_v1", 9, "piril"},
+    {"__mojobpf_skb_store_bytes_v1", 9, "ciril"},
     {"__mojobpf_get_pid_tgid_v1", 14, ""},
-    {"__mojobpf_skb_load_bytes_v1", 26, "piwi"},
+    {"__mojobpf_skb_load_bytes_v1", 26, "ciwi"},
+    {"__mojobpf_ringbuf_output_v1", RingOutput, "brll"},
+    {"__mojobpf_ringbuf_reserve_v1", RingReserve, "bll"},
+    {"__mojobpf_ringbuf_submit_v1", RingSubmit, "sl"},
+    {"__mojobpf_ringbuf_discard_v1", RingDiscard, "sl"},
 };
 
 const HelperRow *findHelper(StringRef Symbol) {
@@ -250,22 +251,61 @@ bool matches(const CallInst &C, StringRef Parameters) {
   return all_of(zip(C.args(), Parameters), [](auto Pair) {
     Type *T = std::get<0>(Pair)->getType();
     char P = std::get<1>(Pair);
-    return P == 'i' || P == 'l' ? T->isIntegerTy(P == 'i' ? 32 : 64) : T->isPointerTy();
+    return StringRef("ilmb").contains(P) ? T->isIntegerTy(P == 'i' ? 32 : 64) : T->isPointerTy();
   });
 }
 
-// The 1.0 map interface: handles and slots with fixed names and offsets.
-bool isOldMapSymbol(StringRef Name) {
-  return StringSwitch<bool>(Name)
-      .Cases({"__mojobpf_lookup_v1", "__mojobpf_update_v1", "__mojobpf_delete_elem_v1"}, true)
-      .StartsWith("__mojobpf_ringbuf_", true).Default(false);
+// --- the 1.0 interface ---------------------------------------------------
+
+// The SDK's handles for the maps of the manifest, and its key, value and event
+// slots, arrive as assembly with fixed texts.
+enum class SdkAssembly {
+  None, Map, Ring,       // MapHandle and the like, RingbufHandle
+  KindTag, SizeTag,      // what the handle says about its map
+  Key, Value, Event      // a pointer to a slot
+};
+constexpr unsigned EventBytes = 32, RingType = 27;
+
+struct SdkValue {
+  SdkAssembly Kind = SdkAssembly::None;
+  unsigned Number = 0; // KindTag: the map type; Event: the field's offset
+};
+
+SdkValue readAssembly(const CallBase &C) {
+  auto *A = dyn_cast<InlineAsm>(C.getCalledOperand());
+  if (!A) return {};
+  const StringRef Text = A->getAsmString(), Operands = A->getConstraintString();
+  const bool Pointer = C.getType()->isPointerTy(), Wide = C.getType()->isIntegerTy(64);
+  auto Takes = [&](ArrayRef<unsigned> Widths) {
+    return C.arg_size() == Widths.size() && all_of(zip(C.args(), Widths), [](auto Pair) {
+      return std::get<0>(Pair)->getType()->isIntegerTy(std::get<1>(Pair));
+    });
+  };
+  if (Wide && Takes({}) && Text == "r0 = mojobpf_map0 ll") return {SdkAssembly::Map};
+  if (Wide && Takes({}) && Text == "r0 = mojobpf_map1 ll") return {SdkAssembly::Ring};
+  if (Wide && Text.empty() && Takes({64, 64}) && Operands == "=r,0,r")
+    return {SdkAssembly::SizeTag};
+  if (Wide && Text.empty() && Takes({64})) {
+    const bool Memory = Operands == "=r,0,~{memory}";
+    if (!Memory && Operands != "=r,0") return {};
+    if (A->hasSideEffects()) return {SdkAssembly::KindTag, Memory ? 9u : 1u};
+    return {SdkAssembly::KindTag, Memory ? 5u : 6u};
+  }
+  if (Pointer && Takes({32}) && Text == "r0 = r10\nr0 += -4\n*(u32 *)(r0 + 0) = r1")
+    return {SdkAssembly::Key};
+  StringRef Place = Text;
+  unsigned Below = 0;
+  if (!Pointer || !Takes({}) || !Place.consume_front("r0 = r10\nr0 += -") ||
+      Place.getAsInteger(10, Below))
+    return {};
+  if (Below == 16) return {SdkAssembly::Value};
+  if (is_contained({64, 62, 60, 56, 52, 48, 40}, Below)) return {SdkAssembly::Event, 64 - Below};
+  return {};
 }
-bool isOldMapAssembly(StringRef Text) {
-  return Text.starts_with("r0 = mojobpf_map") || Text.starts_with("r0 = r10\n");
-}
+
 Error refuseOldMaps(const Instruction *At) {
   return refuse("MBPF337", "the program declares maps in its source and also uses the "
-                "1.0 map interface (MapHandle, key_slot, RingbufHandle and the like)",
+                "maps of the manifest (MapHandle, RingbufHandle and the like)",
                 "declare every map in the source, for example "
                 "ArrayMap[\"name\", UInt64, 4]; a ring buffer needs a separate program", At);
 }
@@ -753,8 +793,10 @@ private:
     }
     // The other operations return a status, a time or an identifier.
     StringRef Name = Callee ? Callee->getName() : "";
+    const HelperRow *Helper = findHelper(Name);
     bool Counts = Name.starts_with("__mojobpf_map_update_v2.") ||
-                  Name.starts_with("__mojobpf_map_delete_v2.") || findHelper(Name);
+                  Name.starts_with("__mojobpf_map_delete_v2.") ||
+                  (Helper && Helper->ID != MapLookup && Helper->ID != RingReserve);
     return add(&C, Counts ? Number : Address);
   }
   bool visit(const Instruction &I) {
@@ -932,6 +974,8 @@ public:
   Error run(json::Object &Report) {
     if (auto E = selectFunctions()) return E;
     simplify(M);
+    if (auto E = readSlots()) return E;
+    if (auto E = checkHandles()) return E;
     if (auto E = checkCalls()) return E;
     for (Function *F : functions())
       for (Instruction &I : instructions(*F))
@@ -939,7 +983,8 @@ public:
     if (auto E = checkModuleData()) return E;
     if (auto E = checkFrames()) return E;
     if (auto E = checkAddresses()) return E;
-    if (auto E = checkHelperMemory()) return E;
+    if (auto E = checkRecords()) return E;
+    if (auto E = checkMemoryBounds()) return E;
     StripDebugInfo(M);
     if (auto E = lower()) return E;
     json::Array Rows;
@@ -959,7 +1004,15 @@ private:
   std::unique_ptr<TargetMachine> Machine;
   struct MapCall { CallInst *Call; unsigned Helper; size_t Map; };
   SmallVector<MapCall, 16> MapCalls;
-  SmallVector<std::pair<CallInst *, unsigned>, 8> HelperCalls;
+  struct HelperCall { CallInst *Call; const HelperRow *Helper; };
+  SmallVector<HelperCall, 8> HelperCalls;
+  // The handles of the manifest's maps, with the index of their map.
+  SmallVector<std::pair<CallInst *, size_t>, 8> Handles;
+  // The variables that stand for slots, and the pointers to reserved records:
+  // memory of the SDK, with its size.
+  MapVector<const Value *, uint64_t> SdkMemory;
+  SmallPtrSet<const AllocaInst *, 2> SharedSlots;
+  AllocaInst *Event = nullptr; // the one record behind all event slots
 
   SmallVector<Function *, 2> functions() const {
     SmallVector<Function *, 2> Out{Entry};
@@ -1057,6 +1110,211 @@ private:
     return Maps.size() - 1;
   }
 
+  // Every key_slot() and value_slot() gets a variable of its own, so one never
+  // changes another. The event slots are views of one record. This is done
+  // after the simplification, when it is known where each pointer is used.
+  Error readSlots() {
+    SmallVector<CallInst *, 16> Slots;
+    for (Instruction &I : instructions(*Entry))
+      if (auto *Call = dyn_cast<CallInst>(&I);
+          Call && is_contained({SdkAssembly::Key, SdkAssembly::Value, SdkAssembly::Event},
+                               readAssembly(*Call).Kind))
+        Slots.push_back(Call);
+    if (Slots.empty()) return Error::success();
+    const DominatorTree Dominators(*Entry);
+    for (CallInst *Slot : Slots)
+      if (readAssembly(*Slot).Kind != SdkAssembly::Event)
+        if (usedInNextRound(*Slot, Dominators))
+          return refuse("MBPF318", "a key or value slot from one round of a loop is kept "
+                        "after its round, when it may hold something else", "make the slot "
+                        "before the loop, or use it in the round that makes it", Slot);
+    for (CallInst *Slot : Slots)
+      if (readAssembly(*Slot).Kind == SdkAssembly::Value && isReadButNeverWritten(*Slot))
+        return refuse("MBPF307", "this value_slot() is never written",
+                      "keep the slot that you write in a variable and use that variable; every "
+                      "call of value_slot() gives a new slot", Slot);
+    // Each at the front, so the first slot of the program is the last here.
+    auto Variable = [&](Type *T, StringRef Name) {
+      BasicBlock &Block = Entry->getEntryBlock();
+      IRBuilder<> Top(&Block, Block.begin());
+      AllocaInst *A = Top.CreateAlloca(T, nullptr, Name);
+      const uint64_t Size = M.getDataLayout().getTypeAllocSize(T);
+      A->setAlignment(Align(std::min<uint64_t>(Size, 8)));
+      SdkMemory[A] = Size;
+      return A;
+    };
+    for (CallInst *Slot : Slots) {
+      const SdkValue Found = readAssembly(*Slot);
+      IRBuilder<> B(Slot);
+      Value *Pointer;
+      if (Found.Kind == SdkAssembly::Key) {
+        Pointer = Variable(B.getInt32Ty(), "mojobpf.key");
+        B.CreateAlignedStore(Slot->getArgOperand(0), Pointer, Align(4));
+      } else if (Found.Kind == SdkAssembly::Value) {
+        Pointer = Variable(B.getInt64Ty(), "mojobpf.value");
+        if (keepsOldValue(*Slot, Dominators))
+          B.CreateAlignedStore(B.getInt64(0), Pointer, Align(8));
+      } else {
+        if (!Event) Event = Variable(ArrayType::get(B.getInt8Ty(), EventBytes), "mojobpf.event");
+        Pointer = B.CreateConstGEP1_64(B.getInt8Ty(), Event, Found.Number);
+      }
+      Slot->replaceAllUsesWith(Pointer);
+      Slot->eraseFromParent();
+    }
+    return Error::success();
+  }
+
+  // Whether a value slot is made again in a loop and may still hold the value
+  // of the round before, because its block does not fill it first.
+  static bool keepsOldValue(const CallInst &Slot, const DominatorTree &Dominators) {
+    if (!isPotentiallyReachable(Slot.getNextNode(), &Slot, nullptr, &Dominators)) return false;
+    for (const Instruction *I = Slot.getNextNode(); I; I = I->getNextNode())
+      if (is_contained(I->operands(), &Slot)) {
+        auto *S = dyn_cast<StoreInst>(I);
+        return !S || S->getPointerOperand() != &Slot ||
+               !S->getValueOperand()->getType()->isIntegerTy(64);
+      }
+    return true;
+  }
+
+  static bool isReadButNeverWritten(const CallInst &Slot) {
+    SmallPtrSet<const Value *, 16> Seen;
+    SmallVector<const Value *, 16> Work{&Slot};
+    bool Used = false;
+    while (!Work.empty())
+      for (const Use &U : Work.pop_back_val()->uses()) {
+        auto *Call = dyn_cast<CallInst>(U.getUser());
+        if (isa<StoreInst, AtomicRMWInst, MemIntrinsic>(U.getUser())) return false;
+        if (isa<LoadInst>(U.getUser())) Used = true;
+        if (isa<LoadInst, CmpInst>(U.getUser())) continue;
+        if (Call && !isAddressCopy(*Call)) {
+          const Function *F = Call->getCalledFunction();
+          const HelperRow *Helper = F ? findHelper(F->getName()) : nullptr;
+          if (!Helper || U.getOperandNo() >= Helper->Parameters.size() ||
+              Helper->Parameters[U.getOperandNo()] == 'w')
+            return false;
+          Used = true;
+        } else if (Seen.insert(U.getUser()).second) {
+          Work.push_back(U.getUser());
+        }
+      }
+    return Used;
+  }
+
+  // A pointer can outlive its round only in a phi at the head of a loop around
+  // the place where it is made. Return whether there is one.
+  bool usedInNextRound(const CallInst &Slot, const DominatorTree &Dominators) const {
+    SmallPtrSet<const Instruction *, 16> Seen;
+    SmallVector<const Instruction *, 16> Work{&Slot};
+    while (!Work.empty())
+      for (const User *U : Work.pop_back_val()->users()) {
+        auto *I = cast<Instruction>(U);
+        auto *Call = dyn_cast<CallInst>(I);
+        if (isa<LoadInst, StoreInst, CmpInst>(I) || (Call && !isAddressCopy(*Call)) ||
+            !Seen.insert(I).second)
+          continue;
+        if (isa<PHINode>(I) && Dominators.dominates(I->getParent(), Slot.getParent())) return true;
+        Work.push_back(I);
+      }
+    return false;
+  }
+
+  // The map that an operand of a helper names, or nothing if it is no handle.
+  const CallInst *handleOf(const Value *V) const {
+    while (auto *Call = dyn_cast<CallInst>(V)) {
+      const SdkAssembly Kind = readAssembly(*Call).Kind;
+      if (Kind == SdkAssembly::Map || Kind == SdkAssembly::Ring) return Call;
+      if (Kind != SdkAssembly::KindTag && Kind != SdkAssembly::SizeTag) return nullptr;
+      V = Call->getArgOperand(0);
+    }
+    return nullptr;
+  }
+
+  // The map of a checked helper call.
+  const MapFacts &mapOf(const CallInst &Call) const {
+    const CallInst *Handle = handleOf(Call.getArgOperand(0));
+    return Maps[find_if(Handles, [&](auto &H) { return H.first == Handle; })->second];
+  }
+
+  // Register the manifest's map for a handle, and compare what the source says
+  // about it. A handle may only become the map operand of a helper.
+  Error checkHandle(CallInst &Handle, bool Ring) {
+    const MapFacts *Declared = nullptr;
+    for (const MapFacts &X : Spec.Maps)
+      if ((X.Type == RingType) == Ring) Declared = &X;
+    if (!Declared)
+      return refuse("MBPF216", Ring ? "the program uses RingbufHandle, but the manifest declares "
+                    "no ring buffer" : "the program uses a map handle, but the manifest declares "
+                    "no map with keys", "add a [[maps]] entry to the manifest, or declare the map "
+                    "in the source", &Handle);
+    SmallVector<std::pair<const CallInst *, unsigned>, 4> Work{{&Handle, Ring ? RingType : 2}};
+    bool Tagged = false;
+    while (!Work.empty()) {
+      const auto [From, Type] = Work.pop_back_val();
+      for (const Use &U : From->uses()) {
+        auto *Call = dyn_cast<CallInst>(U.getUser());
+        const SdkValue Tag = Call ? readAssembly(*Call) : SdkValue();
+        if (!U.getOperandNo() && (Tag.Kind == SdkAssembly::KindTag && !Ring)) {
+          Work.push_back({Call, unsigned(Tag.Number)});
+        } else if (!U.getOperandNo() && Tag.Kind == SdkAssembly::SizeTag && Ring) {
+          auto *Size = dyn_cast<ConstantInt>(Call->getArgOperand(1));
+          if (!Size || Size->getZExtValue() != Declared->MaxEntries)
+            return refuse("MBPF216", "RingbufHandle.load has the size " +
+                          (Size ? std::to_string(Size->getZExtValue()) : "of a variable") +
+                          ", but the manifest declares " + std::to_string(Declared->MaxEntries) +
+                          " bytes for map '" + Declared->Name + "'",
+                          "use the same size in the source and the manifest", Call);
+          Tagged = true;
+          Work.push_back({Call, Type});
+        } else {
+          const Function *F = Call ? Call->getCalledFunction() : nullptr;
+          const HelperRow *Helper = F ? findHelper(F->getName()) : nullptr;
+          if (F && F->isDeclaration() && !F->isIntrinsic() && !Helper)
+            continue; // checkCalls refuses the function itself
+          if (Helper && U.getOperandNo() < Helper->Parameters.size() &&
+              StringRef("mb").contains(Helper->Parameters[U.getOperandNo()])) {
+            if (Type == Declared->Type) continue;
+            return refuse("MBPF216", "the source uses a handle for a map of kind " +
+                          Twine(kindName(Type)) + ", but the manifest declares '" +
+                          Declared->Name + "' as " + kindName(Declared->Type),
+                          "use the handle that fits the manifest: MapHandle, PercpuHandle, "
+                          "HashHandle or LruHandle", &Handle);
+          }
+          return refuse("MBPF307", "a map handle is used as something other than the map of a "
+                        "helper", "pass handle.addr to a map function directly",
+                        cast<Instruction>(U.getUser()));
+        }
+      }
+    }
+    if (Ring && !Tagged && !Handle.use_empty())
+      return refuse("MBPF216", "a ring buffer handle does not say its size",
+                    "use RingbufHandle.load(size)", &Handle);
+    if (!Ring && (Declared->KeyBytes != 4 || Declared->ValueBytes != 8))
+      return refuse("MBPF216", "a map handle takes UInt32 keys and UInt64 values, but the manifest "
+                    "declares '" + Declared->Name + "' with keys of " +
+                    Twine(Declared->KeyBytes) + " and values of " + Twine(Declared->ValueBytes) +
+                    " bytes", "use key_type u32 and value_type u64, or declare the map in the "
+                    "source", &Handle);
+    auto Index = registerMap(*Declared, Handle);
+    if (!Index) return Index.takeError();
+    Handles.push_back({&Handle, *Index});
+    return Error::success();
+  }
+
+  // The map with keys first, which is its place in the object.
+  Error checkHandles() {
+    for (SdkAssembly Kind : {SdkAssembly::Map, SdkAssembly::Ring})
+      for (Instruction &I : instructions(*Entry)) {
+        auto *Call = dyn_cast<CallInst>(&I);
+        if (!Call || readAssembly(*Call).Kind != Kind) continue;
+        if (any_of(M, [](const Function &F) {
+              return F.getName().starts_with(MapPrefix) && !F.use_empty(); }))
+          return refuseOldMaps(Call);
+        if (auto E = checkHandle(*Call, Kind == SdkAssembly::Ring)) return E;
+      }
+    return Error::success();
+  }
+
   // Every call is a map operation, a known helper, the SDK's address copy,
   // an LLVM intrinsic or the one function that is not inlined.
   Error checkCalls() {
@@ -1072,7 +1330,17 @@ private:
   Error checkCall(CallInst &Call) {
     if (isa<IntrinsicInst>(Call) || isAddressCopy(Call)) return Error::success();
     if (auto *A = dyn_cast<InlineAsm>(Call.getCalledOperand())) {
-      if (isOldMapAssembly(A->getAsmString())) return refuseOldMaps(&Call);
+      const SdkAssembly Kind = readAssembly(Call).Kind;
+      if (Kind != SdkAssembly::None && Call.getFunction() == Sub)
+        return refuse("MBPF303", "a function that is not inlined uses a map or slot",
+                      "move the map access to the entry or remove @no_inline", &Call);
+      // checkHandles has seen every handle.
+      if (Kind == SdkAssembly::Map || Kind == SdkAssembly::Ring) return Error::success();
+      if (Kind == SdkAssembly::KindTag || Kind == SdkAssembly::SizeTag) {
+        if (handleOf(&Call)) return Error::success(); // checked with its handle
+        return refuse("MBPF307", "a map handle is made from something that is no map",
+                      "use the load function of the handle", &Call);
+      }
       return refuse("MBPF306", "inline assembly outside the SDK has no BPF meaning",
                     "use the SDK helper and packet functions", &Call);
     }
@@ -1082,7 +1350,6 @@ private:
                     "call SDK functions by name", &Call);
     StringRef Name = Callee->getName();
     if (Callee == Sub) return Error::success();
-    if (isOldMapSymbol(Name)) return refuseOldMaps(&Call);
     if (Name.starts_with("__mojobpf_core_"))
       return refuse("MBPF303", "CO-RE field access does not work with maps declared in the source",
                     "keep the CO-RE program on the 1.0 map interface", &Call);
@@ -1098,8 +1365,7 @@ private:
       if (!matches(Call, Helper->Parameters))
         return refuse("MBPF313", "'" + Name + "' is called with the wrong operands",
                       "use the SDK function for this helper", &Call);
-      HelperCalls.push_back({&Call, Helper->ID});
-      return Error::success();
+      return checkHelper(Call, *Helper);
     }
     if (Name.starts_with(RefusePrefix)) return refuseDeclaredType(Name, &Call);
     auto Operation = parseMapSymbol(Name, &Call);
@@ -1122,6 +1388,33 @@ private:
     auto Index = registerMap(Facts, Call);
     if (!Index) return Index.takeError();
     MapCalls.push_back({&Call, Operation->Helper, *Index});
+    return Error::success();
+  }
+
+  // The operands of a helper that belong to a map or to a reserved record.
+  Error checkHelper(CallInst &Call, const HelperRow &Helper) {
+    for (const Use &U : Call.args()) {
+      const char Kind = Helper.Parameters[U.getOperandNo()];
+      if (Kind == 'm' || Kind == 'b') {
+        const CallInst *Handle = handleOf(U);
+        if (!Handle || (readAssembly(*Handle).Kind == SdkAssembly::Ring) != (Kind == 'b'))
+          return refuse("MBPF314", Kind == 'b' ? "a ring buffer function gets something other than "
+                        "a ring buffer" : "a map function gets something other than a map with keys",
+                        Kind == 'b' ? "pass RingbufHandle.load(size).addr"
+                                    : "pass the addr of a map handle, for example "
+                                      "MapHandle.load().addr", &Call);
+      }
+    }
+    if ((Helper.ID == RingSubmit || Helper.ID == RingDiscard) && !Call.use_empty())
+      return refuse("MBPF316", "the kernel returns nothing when a record is submitted or discarded",
+                    "do not use a result of this call", &Call);
+    if (Helper.ID == RingReserve) {
+      auto *Size = dyn_cast<ConstantInt>(Call.getArgOperand(1));
+      if (!Size || Size->isZero() || Size->getZExtValue() > MaxFrame)
+        return refuse("MBPF314", "the size of a reserved record is not a constant from 1 to 512",
+                      "reserve a record of a fixed size", &Call);
+    }
+    HelperCalls.push_back({&Call, &Helper});
     return Error::success();
   }
 
@@ -1268,15 +1561,18 @@ private:
     return Error::success();
   }
 
-  // The SDK copies a struct for every map operation. Such a copy needs its
-  // stack only from its first write to the call. Return that first write (or
-  // the call) and the call, or nothing if A is any other variable.
+  // The SDK copies a struct for every map operation, and a key or value slot is
+  // mostly used like such a copy. It needs its stack only from its first write
+  // to the call. Return that first write (or the call) and the call, or nothing
+  // if A is any other variable.
   //
   // The rule: every access is a write to fixed bytes, all in the block of the
   // one map operation and before it. Then nothing reads the copy afterwards,
   // and in a loop each round writes the same bytes, so it is the same whether
   // the rest is zeroed once or in every round.
   std::pair<Instruction *, CallInst *> operandCopy(const AllocaInst &A) const {
+    // There is only one event record, so it has nothing to share its stack with.
+    if (&A == Event) return {};
     CallInst *Call = nullptr;
     SmallVector<Instruction *, 8> Writes;
     SmallVector<const Use *, 8> Uses(make_pointer_range(A.uses()));
@@ -1289,7 +1585,11 @@ private:
         continue;
       }
       auto *C = dyn_cast<CallInst>(I);
-      if (C && any_of(MapCalls, [&](const MapCall &X) { return X.Call == C; })) {
+      if (C && (any_of(MapCalls, [&](const MapCall &X) { return X.Call == C; }) ||
+                any_of(HelperCalls, [&](const HelperCall &X) {
+                  return X.Call == C && C->isArgOperand(&U) &&
+                         StringRef("kvr").contains(X.Helper->Parameters[U.getOperandNo()]);
+                }))) {
         if (Call && Call != C) return {};
         Call = C;
       } else if ((isa<StoreInst>(I) && U.getOperandNo() == StoreInst::getPointerOperandIndex()) ||
@@ -1333,6 +1633,22 @@ private:
     return Error::success();
   }
 
+  // The line to name for an address that a program returns. Several returns
+  // are one instruction with the line of one of them, so follow the choice.
+  static const Instruction *madeAt(const AddressFlow &Flow, const ReturnInst &Return) {
+    const Instruction *At = &Return;
+    if (!isa<PHINode, SelectInst>(Return.getReturnValue())) return At;
+    SmallPtrSet<const Value *, 8> Seen;
+    for (const Value *V = Return.getReturnValue(); Seen.insert(V).second;) {
+      auto *I = dyn_cast<Instruction>(V);
+      if (I && I->getDebugLoc()) At = I;
+      if (!isa<PHINode, SelectInst>(V)) break;
+      V = *find_if(drop_begin(I->operands(), isa<SelectInst>(I)),
+                   [&](const Use &U) { return Flow.mayBeAddress(U); });
+    }
+    return At;
+  }
+
   Error checkAddresses() {
     const ContextLayout *Layout = findContext(Spec.ProgramType, Spec.Section);
     if (!Layout) return internal("the program type has no known context");
@@ -1358,7 +1674,7 @@ private:
           return Refuse("stored as data", T->getRawSource(), &I);
         if (auto *R = dyn_cast<ReturnInst>(&I);
             R && F == Entry && Flow.mayBeAddress(R->getReturnValue()))
-          return Refuse("returned by the program", R->getReturnValue(), &I);
+          return Refuse("returned by the program", R->getReturnValue(), madeAt(Flow, *R));
       }
     // A pointer is a struct in a local variable, and only the stores checked
     // above write to those.
@@ -1369,53 +1685,117 @@ private:
                         C.Call);
     // Helpers need the context and pointers to data. A number must be one, and
     // the data must not be the context, which holds addresses.
-    for (auto [Call, ID] : HelperCalls)
-      for (const Use &U : Call->args())
-        if (U->getType()->isPointerTy() ? U.getOperandNo() != 0 && Flow.mayBeContext(U)
-                                        : Flow.mayBeAddress(U))
+    for (auto [Call, Helper] : HelperCalls)
+      for (const Use &U : Call->args()) {
+        const char Kind = Helper->Parameters[U.getOperandNo()];
+        if ((StringRef("kvrw").contains(Kind) && Flow.mayBeContext(U)) ||
+            (StringRef("il").contains(Kind) && Flow.mayBeAddress(U)))
           return Refuse("used as data or a number by a helper", U, Call);
+      }
     return Error::success();
   }
 
   // The kernel knows where a packet and a map value end, but of the stack only
   // which bytes the program has written. So it lets a helper read or write
-  // past a local variable, into its neighbors. Refuse that here.
-  Error checkHelperMemory() {
-    const NumberLimits Limits(*Entry);
-    for (auto [Call, ID] : HelperCalls) {
-      const StringRef Parameters = findHelper(Call->getCalledFunction()->getName())->Parameters;
+  // past a local variable, into its neighbors. Refuse that here, and the same
+  // for the program's own access to a slot or a reserved record.
+  Error checkMemoryBounds() {
+    const NumberLimits InEntry(*Entry);
+    std::optional<NumberLimits> InSub;
+    if (Sub) InSub.emplace(*Sub);
+    if (auto E = checkHelperMemory(InEntry, InSub ? *InSub : InEntry)) return E;
+    if (auto E = checkSlotArguments()) return E;
+    return checkOwnMemory(InEntry, InSub ? *InSub : InEntry);
+  }
+
+  Error checkHelperMemory(const NumberLimits &InEntry, const NumberLimits &InSub) {
+    for (auto [Call, Helper] : HelperCalls)
       for (const Use &U : Call->args()) {
-        const char Kind = Parameters[U.getOperandNo()];
-        if (Kind != 'r' && Kind != 'w') continue;
-        const Value *Length = Call->getArgOperand(U.getOperandNo() + 1);
-        const ConstantRange Bytes = Limits.of(Length, Call->getParent());
-        SmallPtrSet<const Value *, 8> Path;
-        std::set<PointerUse> Seen;
-        if (auto E = checkMemory({*Call, Bytes, Kind == 'r' ? "read" : "write", Limits}, U,
-                                 Call->getParent(), ConstantRange(APInt(64, 0)), Path, Seen))
-          return E;
-        if (Bytes.getUnsignedMin().isZero())
+        const char Kind = Helper->Parameters[U.getOperandNo()];
+        if (!StringRef("kvrw").contains(Kind)) continue;
+        ConstantRange Bytes = fixedBytes(0);
+        if (Kind == 'r' || Kind == 'w') {
+          Bytes = (Call->getFunction() == Sub ? InSub : InEntry)
+                      .of(Call->getArgOperand(U.getOperandNo() + 1), Call->getParent());
+        } else {
+          const MapFacts &X = mapOf(*Call);
+          Bytes = fixedBytes(Kind == 'k' ? X.KeyBytes : X.ValueBytes);
+        }
+        if (auto E = checkAccess({*Call, Bytes, "the helper", Kind == 'w' ? "write" : "read",
+                                  InEntry}, U)) return E;
+        // Only the ring buffer takes an empty record.
+        if (Bytes.getUnsignedMin().isZero() && Helper->ID != RingOutput)
           return refuse("MBPF314", Bytes.isSingleElement()
                         ? "the length is 0, which the kernel refuses"
                         : "the length can be 0, which the kernel refuses",
                         Bytes.isSingleElement() ? "pass at least 1 byte" :
                         lengthRemedy(Bytes.getUnsignedMax().getLimitedValue(MaxFrame)), Call);
       }
-    }
     return Error::success();
   }
 
-  // Whether a local variable is part of the computation of V. No address is
-  // ever stored, so a load does not continue the search.
-  static bool comesFromVariable(const Value *V, SmallPtrSetImpl<const Value *> &Seen) {
-    if (isa<AllocaInst>(V)) return true;
+  // Slots and records stay in the entry, where every access is checked.
+  Error checkSlotArguments() {
+    for (const CallInst *Call : callsOfSub())
+      for (const Use &U : Call->args()) {
+        SmallPtrSet<const Value *, 16> Seen;
+        if (comesFrom(U, /*AnyVariable=*/false, Seen))
+          return refuse("MBPF302", "a slot or a reserved record is given to '" +
+                        displayName(*Sub) + "', which is not inlined",
+                        "pass numbers and fill the slot in the entry, or remove @no_inline", Call);
+      }
+    return Error::success();
+  }
+
+  // The program's own access to a slot or a record, and access of the function
+  // that is not inlined to a variable of the entry.
+  Error checkOwnMemory(const NumberLimits &InEntry, const NumberLimits &InSub) {
+    const DataLayout &DL = M.getDataLayout();
+    for (Function *F : functions())
+      for (const Instruction &I : instructions(*F))
+        for (const Use &U : I.operands()) {
+          ConstantRange Bytes = fixedBytes(0);
+          if (auto *Block = dyn_cast<MemIntrinsic>(&I)) {
+            if (U.getOperandNo() == 2 || !U->getType()->isPointerTy()) continue;
+            Bytes = (F == Sub ? InSub : InEntry).of(Block->getLength(), I.getParent());
+          } else if (U.get() == getLoadStorePointerOperand(&I)) {
+            Bytes = fixedBytes(DL.getTypeStoreSize(getLoadStoreType(&I)));
+          } else if (auto *Add = dyn_cast<AtomicRMWInst>(&I); Add && !U.getOperandNo()) {
+            Bytes = fixedBytes(DL.getTypeStoreSize(Add->getType()));
+          } else {
+            continue;
+          }
+          SmallPtrSet<const Value *, 16> Seen;
+          if (F == Entry && !comesFrom(U, /*AnyVariable=*/false, Seen)) continue;
+          const bool Reads = isa<LoadInst>(I) || (isa<MemTransferInst>(I) && U.getOperandNo() == 1);
+          if (auto E = checkAccess({I, Bytes, "the program", Reads ? "read" : "write", InEntry}, U))
+            return E;
+        }
+    return Error::success();
+  }
+
+  static ConstantRange fixedBytes(uint64_t Bytes) { return ConstantRange(APInt(64, Bytes)); }
+
+  SmallVector<const CallInst *, 4> callsOfSub() const {
+    SmallVector<const CallInst *, 4> Calls;
+    if (Sub)
+      for (const User *U : Sub->users())
+        if (auto *Call = dyn_cast<CallInst>(U)) Calls.push_back(Call);
+    return Calls;
+  }
+
+  // Whether a slot, a reserved record or (if AnyVariable) a local variable is
+  // part of the computation of V. No address is ever stored, so a load does not
+  // continue the search.
+  bool comesFrom(const Value *V, bool AnyVariable, SmallPtrSetImpl<const Value *> &Seen) const {
+    if (SdkMemory.contains(V) || (AnyVariable && isa<AllocaInst>(V))) return true;
     auto *I = dyn_cast<Instruction>(V);
     if (!I || isa<LoadInst, CmpInst>(I) || !Seen.insert(I).second) return false;
     // Helpers and map operations return no address of a variable.
     if (auto *C = dyn_cast<CallInst>(I); C && C->getCalledFunction() &&
         C->getCalledFunction()->getName().starts_with("__mojobpf_"))
       return false;
-    return any_of(I->operands(), [&](const Use &U) { return comesFromVariable(U, Seen); });
+    return any_of(I->operands(), [&](const Use &U) { return comesFrom(U, AnyVariable, Seen); });
   }
 
   static std::string lengthRemedy(uint64_t Most) {
@@ -1425,22 +1805,42 @@ private:
            ") + 1";
   }
 
-  // One use of a number of bytes in memory: who does it, and how.
+  // One use of a number of bytes in memory: who does it, where, and how.
   struct MemoryUse {
-    const CallInst &At;
+    const Instruction &At;
     ConstantRange Bytes;
-    StringRef Verb;
+    StringRef Who, Verb;
     const NumberLimits &Limits;
   };
 
   // A pointer, the block that uses it, and the limits of an offset from it.
   using PointerUse = std::tuple<const Value *, const BasicBlock *, uint64_t, uint64_t>;
 
+  // A place at a constant distance from a parameter of the function that is not
+  // inlined is checked against what each call passes.
+  Error checkAccess(const MemoryUse &Use, const Value *P) {
+    SmallPtrSet<const Value *, 8> Path;
+    std::set<PointerUse> Seen;
+    if (Use.At.getFunction() == Entry)
+      return checkMemory(Use, P, Use.At.getParent(), fixedBytes(0), Path, Seen);
+    APInt Offset(64, 0);
+    auto *A = dyn_cast<Argument>(P->stripAndAccumulateConstantOffsets(
+        M.getDataLayout(), Offset, /*AllowNonInbounds=*/true));
+    if (!A) return Error::success();
+    for (const CallInst *Call : callsOfSub())
+      if (auto E = checkMemory(Use, Call->getArgOperand(A->getArgNo()), Call->getParent(),
+                               ConstantRange(Offset), Path, Seen))
+        return E;
+    return Error::success();
+  }
+
   // The use begins at P + Offset. P has its value where the block In runs.
   Error checkMemory(const MemoryUse &Use, const Value *P, const BasicBlock *In,
                     ConstantRange Offset, SmallPtrSetImpl<const Value *> &Path,
                     std::set<PointerUse> &Seen) {
     const DataLayout &DL = M.getDataLayout();
+    const uint64_t Most = Use.Bytes.getUnsignedMax().getZExtValue();
+    const std::string May = (Use.Who + " may " + Use.Verb).str();
     while (auto *G = dyn_cast<GetElementPtrInst>(P)) {
       SmallMapVector<Value *, APInt, 4> Indices;
       APInt Fixed(64, 0);
@@ -1451,29 +1851,32 @@ private:
             Use.Limits.of(Index, In).sextOrTrunc(64).multiply(ConstantRange(Scale)));
       P = G->getPointerOperand();
     }
-    if (auto *A = dyn_cast<AllocaInst>(P)) {
-      const uint64_t Size = A->getAllocationSize(DL)->getFixedValue();
-      const uint64_t Most = Use.Bytes.getUnsignedMax().getZExtValue();
+    auto *A = dyn_cast<AllocaInst>(P);
+    if (const auto Known = SdkMemory.find(P); A || Known != SdkMemory.end()) {
+      const bool Sdk = Known != SdkMemory.end();
+      const uint64_t Size = Sdk ? Known->second : A->getAllocationSize(DL)->getFixedValue();
       const APInt First = Offset.getUnsignedMin(), Last = Offset.getUnsignedMax();
-      const std::string Variable = ("a local variable of " + Twine(Size) + " bytes").str();
+      const std::string Variable = ((!Sdk ? "a local variable" : !A || Size == EventBytes
+                                     ? "an event record" : "a key or value slot") +
+                                    Twine(" of ") + Twine(Size) + " bytes").str();
       if (Last.ugt(Size))
-        return refuse("MBPF314", "the helper may " + Use.Verb + " outside " + Variable +
+        return refuse("MBPF314", May + " outside " + Variable +
                       ", because the position in it is not limited",
                       "limit an index before its use, for example index & 3 for four elements; "
                       "in a loop, count the elements with range(4) and multiply the counter",
                       &Use.At);
       if (Most <= Size - Last.getZExtValue()) return Error::success();
       if (Most > MaxFrame && !Use.Bytes.isSingleElement())
-        return refuse("MBPF314", "the helper may " + Use.Verb + " past the end of " + Variable +
+        return refuse("MBPF314", May + " past the end of " + Variable +
                       ", because the length " + (Use.Bytes.getSignedMax().ule(MaxFrame)
                       ? "can be negative" : "is not limited"),
                       Last == Size ? "stay inside it" : lengthRemedy(Size - Last.getZExtValue()),
                       &Use.At);
       const bool Sure = Use.Bytes.isSingleElement() && First == Last;
-      return refuse("MBPF314", "the helper " + Twine(Sure ? "would " : "may ") + Use.Verb + " " +
+      return refuse("MBPF314", Use.Who + (Sure ? " would " : " may ") + Use.Verb + " " +
                     Twine(Most) + " bytes at byte " + Twine(First.getZExtValue()) +
                     (First == Last ? "" : " to " + std::to_string(Last.getZExtValue())) +
-                    " of " + Variable, "stay inside the variable", &Use.At);
+                    " of " + Variable, "stay inside it", &Use.At);
     }
     // One of two variables: each must do. A pointer that moves round by round
     // comes back to itself and has no certain position.
@@ -1491,11 +1894,132 @@ private:
       return Error::success();
     }
     SmallPtrSet<const Value *, 16> Visited;
-    if (!comesFromVariable(P, Visited)) return Error::success();
-    return refuse("MBPF314", "the helper may " + Use.Verb + " outside a local variable, because its "
+    if (!comesFrom(P, /*AnyVariable=*/true, Visited)) return Error::success();
+    return refuse("MBPF314", May + " outside a local variable, because its "
                   "address is computed from a number or moves in a loop",
                   "pass the variable itself or one of its elements, for example element i in a "
                   "loop", &Use.At);
+  }
+
+  // Follow a reserved record along every path: it is reserved, checked for
+  // null, turned into a pointer, and submitted or discarded once. The verifier
+  // follows it too, so this explains mistakes early. What only this ensures is
+  // that every access goes through the one pointer whose bytes are zeroed.
+  struct RecordState {
+    enum Step { None, Unchecked, Held, Open } At = None;
+    const CallInst *Reserve = nullptr;
+    const Instruction *Left = nullptr; // where the path left its last block
+    bool operator==(const RecordState &O) const {
+      return At == O.At && (At == None || Reserve == O.Reserve);
+    }
+  };
+
+  Error checkRecords() {
+    // The reservation to which each pointer into a record belongs.
+    DenseMap<const Value *, const CallInst *> Pointers;
+    for (auto [Call, Helper] : HelperCalls) {
+      if (Helper->ID != RingReserve) continue;
+      for (const User *U : Call->users()) {
+        auto *Copy = dyn_cast<CallInst>(U);
+        if (Copy && isAddressCopy(*Copy)) {
+          SdkMemory[Copy] = cast<ConstantInt>(Call->getArgOperand(1))->getZExtValue();
+          Pointers[Copy] = Call;
+        } else if (!isa<ICmpInst>(U)) {
+          return refuse("MBPF314", "a reservation is used other than through is_null and "
+                        "unsafe_reserve_ptr", "check is_null, then call unsafe_reserve_ptr once",
+                        cast<Instruction>(U));
+        }
+      }
+    }
+    SmallVector<const Value *, 16> Work(make_first_range(Pointers));
+    while (!Work.empty()) {
+      const Value *P = Work.pop_back_val();
+      const CallInst *Record = Pointers.lookup(P);
+      for (const User *U : P->users())
+        if (!isa<LoadInst, StoreInst, CmpInst, CallInst>(U) &&
+            Pointers.try_emplace(U, Record).second)
+          Work.push_back(U);
+    }
+    DenseMap<const BasicBlock *, RecordState> Before;
+    for (const BasicBlock *Block : ReversePostOrderTraversal<const Function *>(Entry)) {
+      RecordState Now = Before.lookup(Block);
+      for (const Instruction &I : *Block)
+        if (auto E = followRecord(I, Pointers, Now)) return E;
+      auto *Branch = dyn_cast<BranchInst>(Block->getTerminator());
+      for (auto [Index, Next] : enumerate(successors(Block))) {
+        RecordState After = Now;
+        if (Now.At == RecordState::Unchecked && Branch && Branch->isConditional())
+          if (auto IsNull = nullTest(Branch->getCondition(), Now.Reserve))
+            After.At = *IsNull == (Index == 0) ? RecordState::None : RecordState::Held;
+        After.Left = Block->getTerminator();
+        auto [Known, New] = Before.try_emplace(Next, After);
+        if (!New && !(Known->second == After))
+          return refuse("MBPF307", "a reserved record is submitted or discarded on only some "
+                        "paths; this one still holds it", "submit or discard it on every path, once",
+                        (After.At == RecordState::None ? Known->second : After).Left);
+      }
+    }
+    return Error::success();
+  }
+
+  // Whether the condition is true exactly if the reservation is null (true) or
+  // is not null (false).
+  static std::optional<bool> nullTest(const Value *Condition, const Value *Reserve) {
+    const Value *Inner;
+    if (match(Condition, PatternMatch::m_Not(PatternMatch::m_Value(Inner)))) {
+      auto Known = nullTest(Inner, Reserve);
+      return Known ? std::optional(!*Known) : std::nullopt;
+    }
+    auto *Test = dyn_cast<ICmpInst>(Condition);
+    if (!Test || !Test->isEquality() || Test->getOperand(0) != Reserve ||
+        !match(Test->getOperand(1), PatternMatch::m_Zero()))
+      return std::nullopt;
+    return Test->getPredicate() == CmpInst::ICMP_EQ;
+  }
+
+  Error followRecord(const Instruction &I,
+                     const DenseMap<const Value *, const CallInst *> &Pointers, RecordState &Now) {
+    auto *Call = dyn_cast<CallInst>(&I);
+    const auto Row = find_if(HelperCalls, [&](const HelperCall &C) { return C.Call == Call; });
+    const unsigned ID = Row == HelperCalls.end() ? 0 : Row->Helper->ID;
+    if (isa<ReturnInst>(I) && Now.At != RecordState::None)
+      return refuse("MBPF307", Now.At == RecordState::Unchecked
+                    ? "the program ends without checking a reservation for null"
+                    : "the program ends while it still holds a reserved record",
+                    "check is_null, and submit or discard the record on every path", &I);
+    if (ID == RingReserve) {
+      if (Now.At != RecordState::None)
+        return refuse("MBPF307", "a record is reserved while the program still holds another one",
+                      "submit or discard the first record before", &I);
+      Now = {RecordState::Unchecked, Call, nullptr};
+      return Error::success();
+    }
+    if (Call && isAddressCopy(*Call) && Pointers.contains(Call)) {
+      const bool Mine = Now.Reserve == Pointers.lookup(Call);
+      if (Mine && Now.At == RecordState::Held) {
+        Now.At = RecordState::Open;
+        return Error::success();
+      }
+      if (Mine && Now.At == RecordState::Open)
+        return refuse("MBPF307", "unsafe_reserve_ptr is called twice for one record",
+                      "keep its result in a variable", &I);
+      return refuse("MBPF314", "a reservation is used before it is checked for null, or after the "
+                    "record is gone", "return or go on without it if is_null() holds", &I);
+    }
+    for (const Use &U : I.operands()) {
+      const CallInst *Owner = Pointers.lookup(U);
+      if (Owner && (Now.At != RecordState::Open || Now.Reserve != Owner))
+        return refuse("MBPF314", "a reserved record is used after it was submitted or discarded",
+                      "finish all work on the record first", &I);
+    }
+    if (ID == RingSubmit || ID == RingDiscard) {
+      const auto *Copy = dyn_cast<CallInst>(Call->getArgOperand(0));
+      if (!Copy || !Pointers.contains(Copy))
+        return refuse("MBPF314", "a ring buffer function gets something other than the pointer of "
+                      "a reserved record", "pass the result of unsafe_reserve_ptr itself", &I);
+      Now = {};
+    }
+    return Error::success();
   }
 
   // --- lowering ----------------------------------------------------------
@@ -1507,6 +2031,7 @@ private:
         if (const MapFacts &X = Maps[C.Map]; U->getType()->isPointerTy() &&
             !isExactVariable(U, U.getOperandNo() ? X.ValueBytes : X.KeyBytes, M.getDataLayout()))
           return internal("a struct of map '" + X.Name + "' changes its layout on BPF");
+    shareSlots();
     defineOperations();
     // The kernel keeps no address of a key or value after the operation.
     for (const MapCall &C : MapCalls)
@@ -1519,10 +2044,12 @@ private:
     DenseMap<Function *, SmallVector<AllocaInst *, 4>> Locals;
     for (Function *F : functions())
       for (Instruction &I : instructions(*F))
-        if (auto *A = dyn_cast<AllocaInst>(&I)) Locals[F].push_back(A);
+        if (auto *A = dyn_cast<AllocaInst>(&I); A && !SharedSlots.contains(A))
+          Locals[F].push_back(A);
     emitLicenseAndMaps();
     lowerMapCalls();
-    for (auto [Call, ID] : HelperCalls) Call->setCalledOperand(helperAddress(ID));
+    lowerHandles();
+    for (auto [Call, Helper] : HelperCalls) Call->setCalledOperand(helperAddress(Helper->ID));
     for (Function &F : make_early_inc_range(M)) {
       if (!F.isDeclaration() || F.isIntrinsic()) continue;
       if (!F.use_empty()) return internal("'" + F.getName() + "' still has uses");
@@ -1533,7 +2060,8 @@ private:
     SmallPtrSet<Function *, 2> WithCopies;
     for (Function *F : functions()) {
       freezeResults(*F);
-      if (clearStack(*F, Locals[F])) WithCopies.insert(F);
+      const bool Records = F == Entry && clearRecords();
+      if (clearStack(*F, Locals[F]) || Records) WithCopies.insert(F);
     }
     for (Function *F : functions()) optimize(*F, !Locals[F].empty(), WithCopies.contains(F));
     if (!Maps.empty()) {
@@ -1575,7 +2103,7 @@ public:
     compareUnsigned(F);
     addressWhereUsed(F);
     hideDivisions(F, /*OfInputs=*/false);
-    if (HasLocals) hideStackOffsets(F);
+    hideStackOffsets(F);
     putLoopHeadsFirst(F);
   }
 
@@ -2028,6 +2556,13 @@ private:
   void putLoopHeadsFirst(Function &F) {
     removeUnreachableBlocks(F);
     ReversePostOrderTraversal<Function *> Order(&F);
+    // Without a loop the author's order is as good.
+    SmallPtrSet<const BasicBlock *, 16> Before;
+    if (all_of(Order, [&](const BasicBlock *Block) {
+          Before.insert(Block);
+          return none_of(successors(Block), [&](auto *Next) { return Before.contains(Next); });
+        }))
+      return;
     for (BasicBlock *Block : Order) Block->moveAfter(&F.back());
   }
 
@@ -2048,7 +2583,8 @@ private:
     License->setAlignment(Align(1));
     SmallVector<GlobalValue *, 8> Retained{License, Entry};
     for (MapFacts &X : Maps) {
-      SmallVector<Type *, 4> Fields(4, PointerType::getUnqual(C));
+      // A ring buffer has no key and no value.
+      SmallVector<Type *, 4> Fields(X.KeyBytes ? 4 : 2, PointerType::getUnqual(C));
       auto *T = StructType::create(C, Fields, "mojobpf.map." + X.Name);
       X.Global = new GlobalVariable(M, T, false, GlobalValue::ExternalLinkage,
                                     ConstantAggregateZero::get(T), X.Name);
@@ -2063,6 +2599,75 @@ private:
     LLVMContext &C = M.getContext();
     return ConstantExpr::getIntToPtr(ConstantInt::get(Type::getInt64Ty(C), ID),
                                      PointerType::getUnqual(C));
+  }
+
+  // Most slots are filled and passed to a map function within one block. As
+  // long as two of them are not in use at the same time, they can have one
+  // variable. It needs no zeros, because each fills it completely.
+  void shareSlots() {
+    // For each type of slot its variable, and the times when it is in use.
+    MapVector<Type *, SmallVector<std::pair<Instruction *, Instruction *>, 8>> Times;
+    MapVector<Type *, SmallVector<AllocaInst *, 8>> Slots;
+    SmallVector<AllocaInst *, 16> All;
+    for (Instruction &I : Entry->getEntryBlock())
+      if (auto *A = dyn_cast<AllocaInst>(&I); A && SdkMemory.contains(A)) All.push_back(A);
+    for (AllocaInst *A : reverse(All)) { // in the order of the program
+      Type *T = A->getAllocatedType();
+      auto [First, Call] = operandCopy(*A);
+      const bool Filled = any_of(A->users(), [&](const User *U) {
+        auto *S = dyn_cast<StoreInst>(U);
+        return S && S->getPointerOperand() == A && S->getValueOperand()->getType() == T;
+      });
+      if (!Call || !Filled || any_of(Times[T], [&](auto &Other) {
+            return First->getParent() == Other.first->getParent() &&
+                   !Other.second->comesBefore(First) && !Call->comesBefore(Other.first);
+          }))
+        continue;
+      Times[T].push_back({First, Call});
+      Slots[T].push_back(A);
+    }
+    // Keys before values, at the front.
+    for (auto &[T, Group] : reverse(Slots)) {
+      AllocaInst *Shared = Group.front();
+      Shared->moveBefore(Entry->getEntryBlock().begin());
+      for (AllocaInst *A : drop_begin(Group)) {
+        A->replaceAllUsesWith(Shared);
+        SdkMemory.erase(A);
+        A->eraseFromParent();
+      }
+      SharedSlots.insert(Shared);
+    }
+  }
+
+  void lowerHandles() {
+    for (auto [Handle, Map] : Handles) {
+      Handle->replaceAllUsesWith(
+          ConstantExpr::getPtrToInt(Maps[Map].Global, Type::getInt64Ty(M.getContext())));
+      Handle->eraseFromParent();
+    }
+    // What a handle says about the kind of its map has been checked. The size
+    // of a ring buffer too, but its assembly stays: it takes one instruction,
+    // and without it objects would differ from those that version 1.0 builds.
+    for (Instruction &I : make_early_inc_range(instructions(*Entry)))
+      if (auto *Call = dyn_cast<CallInst>(&I);
+          Call && readAssembly(*Call).Kind == SdkAssembly::KindTag) {
+        Call->replaceAllUsesWith(Call->getArgOperand(0));
+        Call->eraseFromParent();
+      }
+  }
+
+  // The kernel does not clear a reserved record, and hands it to user space
+  // whole. Return whether there is one.
+  bool clearRecords() {
+    bool Any = false;
+    for (auto [Pointer, Size] : SdkMemory) {
+      auto *Copy = dyn_cast<CallInst>(Pointer);
+      if (!Copy) continue;
+      IRBuilder<> B(const_cast<CallInst *>(Copy)->getNextNode());
+      B.CreateMemSet(const_cast<CallInst *>(Copy), B.getInt8(0), Size, Align(8));
+      Any = true;
+    }
+    return Any;
   }
 
   // The kernel takes keys and values by address. A struct already has one. An
@@ -2118,9 +2723,36 @@ Expected<GeneralSpec> readGeneralSpec(StringRef JSON) {
   if (!O) return Bad("the specification is not an object");
   GeneralSpec Spec;
   auto Subprograms = O->getBoolean("subprograms");
-  if (O->getInteger("schema_version") != 1 || !Subprograms || O->size() != 6)
+  const json::Array *Declared = O->getArray("maps");
+  if (O->getInteger("schema_version") != 1 || !Subprograms || !Declared || O->size() != 7)
     return Bad("the specification has missing, unknown or unsupported fields");
   Spec.Subprograms = *Subprograms;
+  for (const json::Value &Row : *Declared) {
+    const json::Object *Map = Row.getAsObject();
+    MapFacts X;
+    auto Name = Map ? Map->getString("name") : std::nullopt;
+    auto Number = [&](StringRef Field, auto &Target, uint64_t Largest) {
+      auto N = Map->getInteger(Field);
+      if (!N || *N < 0 || uint64_t(*N) > Largest) return false;
+      Target = *N;
+      return true;
+    };
+    if (!Name || Map->size() != 5 || !Number("type", X.Type, RingType) ||
+        !Number("key_bytes", X.KeyBytes, MaxFrame) ||
+        !Number("value_bytes", X.ValueBytes, MaxValueBytes) ||
+        !Number("max_entries", X.MaxEntries, UINT32_MAX) || !X.MaxEntries ||
+        !isIdentifier(*Name) || Name->size() > MaxMapName ||
+        (X.Type == RingType ? X.KeyBytes || X.ValueBytes || !isPowerOf2_64(X.MaxEntries) ||
+                                  X.MaxEntries % 4096
+                            : kindName(X.Type) == "ringbuf" || !X.KeyBytes || !X.ValueBytes))
+      return Bad("a map of the specification is malformed");
+    if (any_of(Spec.Maps, [&](const MapFacts &Y) {
+          return (X.Type == RingType) == (Y.Type == RingType); }))
+      return Bad("the specification has two maps for one handle");
+    X.Name = Name->str();
+    X.Kind = kindName(X.Type);
+    Spec.Maps.push_back(X);
+  }
   for (auto [Field, Target] : {std::pair<StringRef, std::string *>{"entry", &Spec.Entry},
                                {"program_type", &Spec.ProgramType}, {"section", &Spec.Section},
                                {"kernel_license", &Spec.KernelLicense}}) {

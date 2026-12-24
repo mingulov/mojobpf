@@ -4,11 +4,13 @@
 
 #include "mojobpf/TargetModel.h"
 #include "llvm/AsmParser/AsmParserContext.h"
+#include "llvm/IR/GlobalVariable.h"
+#include "llvm/Support/FormatVariadic.h"
 
-// The lowering for programs whose maps are declared in the Mojo source.
+// The lowering for Mojo programs.
 //
-// A map operation arrives as a call of a reserved symbol that spells the
-// map's facts: "__mojobpf_map_lookup_v2.<name>.<kind>.<key bytes>.<value
+// An operation on a map that the source declares arrives as a call of a
+// reserved symbol that spells the map's facts: "__mojobpf_map_lookup_v2.<name>.<kind>.<key bytes>.<value
 // bytes>.<max_entries>". The lowering checks general properties of the
 // program, never its shape: helper counts, instruction lists, map names and
 // entry counts are free. Null checks, packet bounds and loop bounds belong to
@@ -16,10 +18,30 @@
 // privileged programs read what was left there.
 namespace mojobpf {
 
+struct MapFacts {
+  std::string Name;
+  llvm::StringRef Kind;
+  unsigned Type = 0;
+  uint64_t KeyBytes = 0, ValueBytes = 0, MaxEntries = 0;
+  llvm::GlobalVariable *Global = nullptr;
+
+  bool sameFacts(const MapFacts &O) const {
+    return Type == O.Type && KeyBytes == O.KeyBytes && ValueBytes == O.ValueBytes &&
+           MaxEntries == O.MaxEntries;
+  }
+  std::string describe() const {
+    return llvm::formatv("{0} with {1}-byte keys, {2}-byte values and {3} entries", Kind,
+                   KeyBytes, ValueBytes, MaxEntries);
+  }
+};
+
 struct GeneralSpec {
   std::string Entry, ProgramType, Section, KernelLicense;
   // Whether the target profile admits a function that is not inlined.
   bool Subprograms = false;
+  // The maps of the manifest, for programs that use the handles of the SDK: at
+  // most one with keys and one ring buffer.
+  std::vector<MapFacts> Maps;
 };
 
 llvm::Expected<GeneralSpec> readGeneralSpec(llvm::StringRef JSON);

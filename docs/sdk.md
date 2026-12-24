@@ -365,7 +365,7 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
 * These maps and the handles below cannot be mixed in one program
   (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
 
-[Diagnostics](diagnostics.md#programs-with-source-declared-maps) lists
+[Diagnostics](diagnostics.md#all-programs-without-co-re-relocations) lists
 what is refused.
 
 ### Arithmetic
@@ -593,29 +593,26 @@ a support claim (see [compatibility](compatibility.md)).
   `tests/elf/test_generalized_maps.py::test_mixed_percpuhash_kind_refused`,
   `tests/elf/test_generalized_maps.py::test_mixed_percpuhash_percpu_refused`).
 * `key_slot()` / `key_slot1()` / `key_slot2()` / `key_slot3()`:
-  key scratch slots holding keys 0-3; a program's slots must
-  cover exactly its map's entries. Dense keys validate, sparse
-  and out-of-range keys are refused before the kernel
-  (`tests/ir/test_audit.py::test_keyslotN_dense_keys_validate`,
-  `tests/ir/test_audit.py::test_keyslotN_sparse_rejected`,
-  `tests/elf/test_generalized_maps.py::test_oob_key_refused`,
-  `tests/elf/test_map_contract.py::test_nonzero_key_refused`).
-* `value_slot()`: the value scratch slot the program stores
-  through. Slots compile to the audited stack immediates
-  (`tests/ir/test_helper_lowering.py::test_stack_immediates_are_slots_and_increment`).
-* `BPF_ANY` (`0`): the only lowering update flag. On arrays
-  and per-CPU arrays it is an unconditional replace; on hash,
-  LRU, and per-CPU-hash maps it creates the entry when the key
-  is absent and replaces the value when it is present. The
-  named spelling lowers to the canonical shape
-  (`tests/elf/test_map_contract.py::test_named_spelling_matches_canonical`).
-  `BPF_NOEXIST` and `BPF_EXIST` name refused spellings: any
-  nonzero flags value is rejected, never rewritten
-  (`tests/elf/test_map_contract.py::test_update_noexist_refused`,
-  `tests/elf/test_map_contract.py::test_update_exist_refused`,
-  `tests/elf/test_map_contract.py::test_hash_update_noexist_refused`,
-  `tests/elf/test_map_contract.py::test_lru_update_noexist_refused`,
-  `tests/elf/test_map_contract.py::test_percpuhash_update_noexist_refused`).
+  a new key that holds 0, 1, 2 or 3. Every call gives a key of its
+  own, which a later call does not change. On an array, a key past
+  the last entry finds nothing
+  (`compiler/tests/test_manifest_maps.py::test_each_slot_keeps_its_own_content`).
+* `value_slot()`: a new value to store through, one for each call.
+  A slot is used in the round of a loop that makes it; keeping it
+  after that round is refused with `MBPF318`
+  (`compiler/tests/test_manifest_maps.py::test_a_slot_from_the_round_before`).
+  A new value slot holds 0, also in each round of a loop
+  (`compiler/tests/test_manifest_maps.py::test_a_slot_that_only_some_rounds_write`).
+  One that is used but never written is refused with `MBPF307`
+  (`compiler/tests/test_manifest_maps.py::test_a_value_slot_that_was_never_written`),
+  and a slot passed to a `@no_inline` function with `MBPF302`
+  (`compiler/tests/test_manifest_maps.py::test_a_slot_stays_in_the_entry`).
+* `BPF_ANY` (`0`): create the entry or replace its value. On
+  arrays and per-CPU arrays every entry exists already.
+  `BPF_NOEXIST` and `BPF_EXIST` do only one of the two. The flags
+  go to the kernel as they are, which refuses unknown ones with
+  `-EINVAL`
+  (`compiler/tests/test_manifest_maps.py::test_update_flags_are_for_the_kernel`).
 * `MAP_TYPE_ARRAY` (`2`), `MAP_TYPE_HASH` (`1`),
   `MAP_TYPE_LRU_HASH` (`9`), `MAP_TYPE_PERCPU_ARRAY` (`6`),
   `MAP_TYPE_PERCPU_HASH` (`5`), `MAP_KEY_SIZE` (`4`),
@@ -889,7 +886,7 @@ large enough to hold the relocated read on every supported
 target; the build reconciles the declared value type and the
 object's BTF value size before publication
 (`tests/core/test_core_object.py::test_core_object_structure`,
-`tests/compile/test_build_pipeline.py::test_noncore_value_size_keeps_base_behavior`).
+`tests/compile/test_build_pipeline.py::test_core_value_size_mismatch_refused`).
 
 End to end in the kernel: identical object bytes load on all
 five release lanes (each with a recorded task_struct layout),

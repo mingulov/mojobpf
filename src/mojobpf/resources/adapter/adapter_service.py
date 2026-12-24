@@ -14,18 +14,15 @@ Every diagnostic dict uses the same six keys as the build driver's
 ``explanation``, ``location``, ``remedy``).
 
 This service performs no transformation of its own: it validates the
-request, delegates to :mod:`mojo_ir_adapter` (``validate`` then
-``adapt``, imported from the sibling file in this directory), and
-reports the outcome, with one in-lane tool step between the two: the
-LLVM verifier (``opt -passes=verify``) runs over the input IR so
-malformed modules fail here instead of deferring to llc. Its
-transform semantics are therefore exactly the sibling's; this file
-must never grow its own IR rewriting.
+request, runs the LLVM verifier (``opt -passes=verify``) over the
+input IR so that malformed modules fail here, passes the IR and the
+maps of the manifest to ``mojobpf-lower --mode general`` (route
+``general``), and reports the outcome. Refusals are propagated
+unchanged. This file must never grow its own IR rewriting.
 
-Programs that declare their maps in the source are recognized by
-their map symbols and go to ``mojobpf-lower --mode general`` instead
-(route ``general``), after the same LLVM verification. Its refusals
-are propagated unchanged.
+Programs with CO-RE relocations go to :mod:`mojo_ir_adapter`
+(``validate`` then ``adapt``, the sibling file in this directory)
+instead.
 
 The service emits ``MBPF212`` for its own failures (malformed JSON,
 unknown field, unsupported version, mode or profile, unreadable
@@ -898,7 +895,7 @@ def _author_spec(mode, entry, manifest_path, profile_id, entries=None,
 
 
 def _resolve_lower():
-    """Resolve the parsed-lowering binary; return (path, None) or (None, refusal)."""
+    """Resolve the lowering binary; return (path, None) or (None, refusal)."""
     override = os.environ.get(LOWER_ENV)
     if override:
         if _is_executable_file(override):
@@ -917,7 +914,7 @@ def _resolve_lower():
     return (
         None,
         RouteRefused(
-            "parsed route needs mojobpf-lower: not on PATH and %s is unset"
+            "the build needs mojobpf-lower: not on PATH and %s is unset"
             % LOWER_ENV,
             "build the lowering (compiler/CMakeLists.txt) and set %s" % LOWER_ENV,
         ),
@@ -1022,6 +1019,38 @@ SOURCE_MAP_RE = re.compile(
 )
 
 
+# Kernel numbers of the manifest's map types, and its key and value sizes.
+MAP_TYPE_NUMBERS = {
+    "hash": 1, "array": 2, "percpu_hash": 5, "percpu_array": 6,
+    "lru_hash": 9, "ringbuf": 27,
+}
+MAP_ITEM_BYTES = {"none": 0, "u32": 4, "u64": 8, "bytes4096": 4096}
+
+
+def _handle_maps(text, manifest):
+    """The manifest's maps for a program that uses the SDK's handles.
+
+    A program that declares its maps in the source spells their facts
+    in its symbols; the driver compares those with the manifest.
+    """
+    if SOURCE_MAP_RE.search(text):
+        return []
+    return [
+        {
+            "name": declared["name"],
+            "type": MAP_TYPE_NUMBERS[declared["map_type"]],
+            "key_bytes": MAP_ITEM_BYTES[declared["key_type"]],
+            "value_bytes": MAP_ITEM_BYTES[declared["value_type"]],
+            "max_entries": declared["max_entries"],
+        }
+        for declared in manifest.get("maps", [])
+    ]
+
+
+# The two CO-RE operations of the SDK, which only the other routes know.
+CORE_CALL_RE = re.compile(r"@__mojobpf_core_\w+_v1\(")
+
+
 def _author_general_spec(text, manifest_path, profile_id):
     """Write the general lowering's spec; return (spec, refusal).
 
@@ -1065,6 +1094,7 @@ def _author_general_spec(text, manifest_path, profile_id):
             "section": program["section"],
             "kernel_license": kernel_license,
             "subprograms": admitted["subprog_supported"],
+            "maps": _handle_maps(text, manifest),
         }, None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return None, RouteRefused(
@@ -1193,7 +1223,7 @@ def _reported_refusal(report_path):
 
 
 def _general_response(text, request):
-    """Serve a program with source-declared maps."""
+    """Serve every program without CO-RE relocations."""
     def failed(diagnostic):
         return _response(False, {}, [diagnostic])
 
@@ -1674,7 +1704,8 @@ def handle_request(request_path, response_path):
                 ],
             ),
         )
-    if SOURCE_MAP_RE.search(text):
+    # The general lowering says that CO-RE does not work with such maps.
+    if CORE_CALL_RE.search(text) is None or SOURCE_MAP_RE.search(text):
         return _write_response(
             response_path, _general_response(text, request)
         )

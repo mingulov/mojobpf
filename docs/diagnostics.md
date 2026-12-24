@@ -149,7 +149,7 @@ addresses.
 | MBPF213 | build.setup | error | Program entry is not a supported root | Manifest path and entry |
 | MBPF214 | manifest.parse | error | Map name is not a supported map | Manifest path and map |
 | MBPF215 | manifest.parse | error | The manifest lists more maps than a source without map declarations can have. Leave maps that the source declares out of the manifest: delete their `[[maps]]` tables | Manifest path |
-| MBPF216 | build.backend | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or names one it never uses | Built object path, or manifest path and map |
+| MBPF216 | build.backend, adapter.audit | error | Built object disagrees with the manifest (entry counts, maps, license section), or a `[[maps]]` entry disagrees with the map the source declares or with the handle it uses or names one it never uses | Built object path, or manifest path and map |
 | MBPF217 | build.setup | error | Program entry disagrees with its section/program-type pair | Manifest path and entry |
 | MBPF218 | build.setup | warning | Packaged adapter ran without lockfile pins (not release-qualifying) | Lockfile path |
 | MBPF219 | adapter.transform | error | Route dispatch refused (unknown shape, or parsed lowering missing/failed; no silent fallback) | Input IR path |
@@ -165,8 +165,11 @@ never rewritten (no location by design) and `MBPF309` keeps its IR
 line (the frontend preserves no location for synthesized globals).
 Six codes have no Mojo spelling — `MBPF304`, `MBPF310`, `MBPF311`,
 `MBPF313`, `MBPF315`, `MBPF316` — so they never surface through
-`mojobpf build` for programs with the 1.0 map interface. Direct-audit consumers see IR `line N`
+`mojobpf build` for programs with CO-RE relocations. Direct-audit consumers see IR `line N`
 locations for every code.
+
+The first table is for programs that use `mojobpf.core`. For all others see
+[the general rules](#all-programs-without-co-re-relocations).
 
 | Code | Meaning |
 | ---- | ------- |
@@ -194,34 +197,36 @@ locations for every code.
 | MBPF322 | Atomic or volatile memory access (orderings unqualified) |
 | MBPF339 | Warning from stage `build.backend`: a loop runs on into its first instruction. Linux 6.6 refuses it, 6.12 and later accept it |
 
-### Programs with source-declared maps
+### All programs without CO-RE relocations
 
-Programs that declare their maps in the source (`ArrayMap`, `HashMap`
-and the like) are checked by general rules instead of the shapes the
-table above describes. They reuse its codes where the meaning is the
+They are checked by general rules instead of the shapes the table above
+describes, whether they declare their maps in the source or use handles for
+the maps of the manifest. They reuse its codes where the meaning is the
 same, at stage `adapter.audit`, always with the source line and a
 remedy (`tests/compile/test_general_programs.py::test_refused_program_names_code_line_and_remedy`).
 Several of these codes do have a Mojo spelling there.
 
 | Code | Meaning for these programs |
 | ---- | -------------------------- |
-| MBPF302 | The entry is missing, has the wrong signature, or there is a second exported or non-inlined function |
+| MBPF302 | The entry is missing, has the wrong signature, or there is a second exported or non-inlined function, or a slot or reserved record is passed to a function that is not inlined |
 | MBPF303 | A call with no BPF implementation: an unknown function, printing, an indirect call, a map access outside the entry |
 | MBPF304 | A path that aborts, a block copy too long for BPF, or an operation LLVM cannot turn into BPF |
 | MBPF305 | Floating point, integers over 64 bits, vectors, or a large struct or array copied as one value |
 | MBPF306 | Inline assembly that is not the SDK's |
+| MBPF307 | A reserved ring buffer record that is not submitted or discarded once on every path, a second reservation before that, a second `unsafe_reserve_ptr`, or a map handle that is used as a number. Also a value slot that is used but never written |
 | MBPF309 | Constant or global data, such as a string or a lookup table |
 | MBPF310 | More than 512 bytes of stack, or an array whose length is not constant |
 | MBPF311 | A value used before it is set, a constant shift by the width or more, or a variable shift of a width other than 8, 16, 32 or 64 bits |
 | MBPF312 | A function that calls itself |
 | MBPF313 | A helper or map operation called with the wrong operands |
-| MBPF314 | A helper could read or write past the end of a local variable: the length or the position is too large, or not limited. Or the length can be 0, which the kernel refuses. The verifier does not check this, because it knows only the stack as a whole |
-| MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned |
+| MBPF314 | A helper could read or write past the end of a local variable, or a function that is not inlined past a variable it gets, or the program or a helper past the end of a slot, an event record or a reserved record: the length or the position is too large, or not limited. Or the length can be 0, which the kernel refuses. The verifier does not check this, because it knows only the stack as a whole. Also: a map function without a map handle, a reserved record that is used before the null check or after its release, or one whose size is not a constant |
+| MBPF316 | A kernel address (packet pointer, map value, context) stored, used as a key or value, or returned; or a result of `bpf_ringbuf_submit` or `bpf_ringbuf_discard`, which the kernel does not give |
+| MBPF318 | A key or value slot from one round of a loop kept after its round |
 | MBPF321 | An instruction BPF does not have, such as signed division, or a constant expression that may overflow |
 | MBPF322 | Atomic or volatile memory access other than `value.add` and `atomic_add` on a 32-bit or 64-bit integer; also those two on a local variable. An atomic add to packet bytes is not found here: it builds, and the kernel refuses to load the program |
 | MBPF335 | A map declaration the kernel cannot create: name, kind, key or value size, `max_entries`, or more than 64 maps; or a key or value type with padding or with a field that is not an integer, named in the message |
 | MBPF336 | One map name with different facts, or a map named like another symbol; both declarations are named |
-| MBPF337 | Source-declared maps mixed with the 1.0 interface (`MapHandle`, `key_slot`, `RingbufHandle`) in one program |
+| MBPF337 | Source-declared maps mixed with handles for maps of the manifest (`MapHandle`, `RingbufHandle`) in one program |
 | MBPF338 | The source declares maps but the program never uses one, and it does not fit the 1.0 rules (stage `build.frontend`) |
 
 `MBPF310` can also come from stage `build.backend`, when a program

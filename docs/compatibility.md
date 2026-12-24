@@ -560,11 +560,6 @@ says what to write instead.
   `tests/unit/test_manifest.py::test_percpu_hash_profile_refused_until_supported`,
   `tests/unit/test_manifest.py::test_percpu_hash_manifest_refused_under_percpu_hash_profile`,
   `tests/unit/test_manifest.py::test_percpu_hash_profile_refuses_before_kind_checks`).
-* A five-pair program over dense keys 0–4 passes the IR audit
-  under its generic N-pair rule but is refused at build time
-  with `MBPF107`: no manifest can declare 5 entries and the
-  shape has no qualified add-immediate multiset
-  (`tests/compile/test_build_pipeline.py::test_five_pair_program_refused_at_build_time`).
 * From-program key iteration has no spelling: the kernel
   offers no `map_get_next_key`-style helper and the
   callback-based `for_each_map_elem` helper is outside the

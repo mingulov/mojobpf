@@ -1371,47 +1371,40 @@ DIAG_NOASM_NEIGHBOR = (
     "    return Int32(XDP_PASS)\n"
 )
 
-DIAG_SLOT_NEIGHBOR = (
+DIAG_COUNTER = (
     DIAG_SPDX
     + "from mojobpf.helpers import bpf_map_lookup, bpf_map_update\n"
-    + "from mojobpf.maps import BPF_ANY, MapHandle, key_slot, "
-    "value_slot\n"
-    + "from mojobpf.packet import XdpCtx, packet_addr, packet_base\n"
+    "from mojobpf.maps import MapHandle, key_slot, key_slot1, value_slot\n"
     + DIAG_SIG
-    + "    var pkt = XdpCtx.from_ctx(ctx)\n"
-    + "    var base = packet_base(packet_addr(pkt, 0))\n"
     + "    var key = key_slot()\n"
-    + "    var found = bpf_map_lookup(MapHandle.load().addr, key)\n"
-    + "    if found.is_null():\n"
+    "    var found = bpf_map_lookup(MapHandle.load().addr, key)\n"
+    "    if found.is_null():\n"
     "        return Int32(2)\n"
     "    var slot = value_slot()\n"
     "    var old = found.unsafe_value_ptr()[unsafe_offset=0]\n"
     "    slot[unsafe_offset=0] = old + 1\n"
-    "    _ = bpf_map_update(MapHandle.load().addr, key_slot(), "
-    "slot, Int64(BPF_ANY))\n"
+    "    _ = bpf_map_update(MapHandle.load().addr, key, slot, Int64(0))\n"
     "    return Int32(2)\n"
 )
 
-DIAG_PRESSURE_TRIGGER = (
+DIAG_RECORD = (
     DIAG_SPDX
-    + "from mojobpf.helpers import bpf_map_lookup, bpf_map_update\n"
-    + "from mojobpf.maps import MapHandle, key_slot, value_slot\n"
+    + "from mojobpf.events import (RingbufHandle, bpf_ringbuf_reserve,\n"
+    "                            bpf_ringbuf_submit)\n"
     + DIAG_SIG
-    + "    var key = key_slot()\n"
-    + "    var found = bpf_map_lookup(MapHandle.load().addr, key)\n"
-    + "    if found.is_null():\n"
+    + "    var record = bpf_ringbuf_reserve(\n"
+    "        RingbufHandle.load(Int64(4096)).addr, Int64(8), Int64(0)\n"
+    "    )\n"
+    "    if record.is_null():\n"
     "        return Int32(2)\n"
-    "    var slot = value_slot()\n"
-    "    var old = found.unsafe_value_ptr()[unsafe_offset=0]\n"
-    "    slot[unsafe_offset=0] = old + 1\n"
-    "    var key2 = key_slot()\n"
-    "    _ = bpf_map_update(MapHandle.load().addr, key, slot, "
-    "Int64(0))\n"
+    "    var base = record.unsafe_reserve_ptr()\n"
+    "    base.unsafe_write(UInt8(1))\n"
+    "    bpf_ringbuf_submit(base, Int64(0))\n"
     "    return Int32(2)\n"
 )
-DIAG_PRESSURE_NEIGHBOR = DIAG_PRESSURE_TRIGGER.replace(
-    "bpf_map_update(MapHandle.load().addr, key, slot, ",
-    "bpf_map_update(MapHandle.load().addr, key2, slot, ",
+DIAG_RING_TABLE = (
+    '\n[[maps]]\nname = "mojobpf_map1"\nmap_type = "ringbuf"\n'
+    'key_type = "none"\nvalue_type = "none"\nmax_entries = 4096\n'
 )
 
 
@@ -1478,16 +1471,12 @@ def test_driver_302_entry_shape():
     assert diagnostic.code == "MBPF302", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF302 (adapter.audit/error): unexpected definition (only '
-            'one complete i32 @xdp_entry(ptr...), @trace_entry(ptr...), '
-            '@uprobe_entry(ptr...), @socket_entry(ptr...), or '
-            "@tc_entry(ptr...) #0 header, nothing after '{', "
-            "allowed): 'define dso_local "
-            "i32 @xdp_entry(ptr noundef %0, i32 noundef %1) #0 {'; "
-            'location: <tmp>/proj/diag_entry_args.mojo:6: def '
+            "MBPF302 (adapter.audit/error): the entry 'xdp_entry' does not "
+            "take one context pointer and return Int32; location: "
+            '<tmp>/proj/diag_entry_args.mojo:6: def '
             'xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin], extra: '
-            'Int32) abi("C") -> Int32:; remedy: expose exactly one C-ABI '
-            'entrypoint taking the context pointer'
+            'Int32) abi("C") -> Int32:; remedy: write def name(ctx: '
+            'MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32'
         ), root)
     driver_neighbor_inline(
         DIAG_ENTRY_NEIGHBOR, "diag_entry_ok.mojo",
@@ -1508,14 +1497,12 @@ def test_driver_303_unreserved_call():
     assert diagnostic.code == "MBPF303", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF303 (adapter.audit/error): only the known call shapes '
-            'are allowed; unexpected direct call to '
-            "@__mojobpf_get_next_key_v1: '%5 = call i64 "
-            "@__mojobpf_get_next_key_v1(i64 %4, ptr %2, ptr %3)'; "
+            "MBPF303 (adapter.audit/error): the call to "
+            "'__mojobpf_get_next_key_v1' has no BPF implementation; "
             'location: <tmp>/proj/maps_getnext_attempt.mojo:22:     var '
             'rc = external_call["__mojobpf_get_next_key_v1", Int64](; '
-            'remedy: use only the reviewed SDK wrappers; the rejection '
-            'names the first unexpected call'
+            'remedy: use the helper functions of the SDK; allocation, '
+            'printing and exceptions need a userspace runtime'
         ), root)
     # Neighbor mutants derive from the trigger file, so the refusal
     # pins to the offending construct rather than to the file: the
@@ -1554,9 +1541,8 @@ def test_driver_305_float_operation():
     assert diagnostic.code == "MBPF305", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF305 (adapter.audit/error): floating-point or '
-            "unsupported vector operation 'sitofp' is not in the audited "
-            "subset: '%15 = sitofp i64 %14 to float'; location: "
+            'MBPF305 (adapter.audit/error): floating-point arithmetic does '
+            'not exist in BPF; location: '
             '<tmp>/proj/diag_float_op.mojo:12:     var x = '
             'Float32(Int(eth_last)) + Float32(0.5); remedy: use '
             'fixed-width integer scalars only'
@@ -1579,134 +1565,16 @@ def test_driver_306_unqualified_helper():
     assert diagnostic.code == "MBPF306", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF306 (adapter.audit/error): helper invocations must use '
-            "the reserved call form, never inline assembly: '%11 = call "
-            'i64 asm sideeffect "call 9", "={r0}"()\'; location: '
+            'MBPF306 (adapter.audit/error): inline assembly outside the SDK '
+            'has no BPF meaning; location: '
             '<tmp>/proj/subset_bad_helper.mojo:18:     ](); remedy: use '
-            'the SDK helper wrappers unchanged'
+            'the SDK helper and packet functions'
         ), root)
     driver_neighbor_inline(
         DIAG_NOASM_NEIGHBOR, "diag_noasm_ok.mojo",
         xdp_manifest("diag_noasm_ok.mojo", "xdp_entry", "d306n"),
     )
     print("PASS MBPF306 exact + neighbor builds")
-
-
-def test_driver_307_shape_family():
-    check_tools()
-    diagnostic, root = driver_trigger_file(
-        CONTENT_SOURCE,
-        xdp_manifest(
-            "counter_content_attempt.mojo", "xdp_entry", "d307",
-            max_entries=1,
-        ),
-    )
-    assert diagnostic.code == "MBPF307", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF307 (adapter.audit/error): map programs need one map '
-            'count family over dense keys 0..N-1 (N read-modify-write '
-            'pairs or N deletions, each call with its map reference '
-            "shapes), found {'empty': 2, 'mapaddr': 2, 'keyslot': 2, "
-            "'keyslot1': 0, 'keyslotN': 0, 'kindtag': 0, 'hashtag': 0, "
-            "'lrutag': 0, 'pcpuhashtag': 0, 'valslot': 1, "
-            "'rbmapaddr': 0, 'rbsize': 0, 'eventslot': 0, "
-            "'eventslotN': 0, 'lookup': 1, 'update': 1, 'delete': 0, "
-            "'pid': 0, 'ktime': 0, 'cpu': 0, 'output': 0, 'reserve': 0, "
-            "'submit': 0, 'discard': 0, 'coreread': 0, "
-            "'coreexists': 0, 'skbload': 0, 'skbstore': 0}; location: "
-            '<tmp>/proj/counter_content_attempt.mojo:29: def '
-            'xdp_entry(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> '
-            'Int32:; remedy: pair every helper call with its map '
-            'reference shapes and cover exactly keys 0..N-1'
-        ), root)
-    # Neighbor mutant of the trigger file: dropping the packet
-    # guard leaves the single read-modify-write pair, which is the
-    # qualified map family (trigger header comments describe the
-    # trigger).
-    with open(CONTENT_SOURCE, encoding="utf-8") as handle:
-        trigger_text = handle.read()
-    guard = (
-        "    var pkt = XdpCtx.from_ctx(ctx)\n"
-        "    var is_drop = False\n"
-        "    if packet_short(pkt, 15):\n"
-        "        is_drop = False\n"
-        "    else:\n"
-        "        var base = packet_base(packet_addr(pkt, 0))\n"
-        "        var eth_last = load_u8(base, 14)\n"
-        "        is_drop = (eth_last & 1) == 1\n"
-        "    if is_drop:\n"
-        "        return Int32(XDP_DROP)\n"
-    )
-    assert trigger_text.count(guard) == 1
-    neighbor_text = trigger_text.replace(guard, "")
-    assert "is_drop" not in neighbor_text
-    driver_neighbor_inline(
-        neighbor_text, "diag_content_ok.mojo",
-        xdp_manifest(
-            "diag_content_ok.mojo", "xdp_entry", "d307n",
-            max_entries=1,
-        ),
-    )
-    print("PASS MBPF307 exact + neighbor builds")
-
-
-def test_driver_308_liveness():
-    check_tools()
-    diagnostic, root = driver_trigger_inline(
-        DIAG_PRESSURE_TRIGGER, "diag_pressure.mojo",
-        xdp_manifest(
-            "diag_pressure.mojo", "xdp_entry", "d308",
-            max_entries=1,
-        ),
-    )
-    assert diagnostic.code == "MBPF308", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF308 (adapter.audit/error): SSA value %2 defined at line '
-            '7 is used at line 24, across the lookup helper call at line '
-            '9: values must not be kept live across helper calls; '
-            'location: <tmp>/proj/diag_pressure.mojo:9:     var found = '
-            'bpf_map_lookup(MapHandle.load().addr, key); remedy: '
-            'recompute or reload every value used after a helper call '
-            'from state defined after it'
-        ), root)
-    driver_neighbor_inline(
-        DIAG_PRESSURE_NEIGHBOR, "diag_pressure_ok.mojo",
-        xdp_manifest(
-            "diag_pressure_ok.mojo", "xdp_entry", "d308n",
-            max_entries=1,
-        ),
-    )
-    print("PASS MBPF308 exact + neighbor builds")
-
-
-def test_driver_309_module_global_keeps_ir_line():
-    # Synthesized globals carry no debug location and the -g1
-    # re-emit diverges textually on this shape (phi operand
-    # order), so the alignment check stands the mapping down and
-    # the IR line is kept: the honest outcome, pinned here.
-    check_tools()
-    diagnostic, root = driver_trigger_inline(
-        DIAG_EXCEPT_TRIGGER, "diag_except_global.mojo",
-        xdp_manifest(
-            "diag_except_global.mojo", "xdp_entry", "d309"
-        ),
-    )
-    assert diagnostic.code == "MBPF309", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert diagnostic.location == "line 6", diagnostic.location
-    assert_rendered(diagnostic, (
-            'MBPF309 (adapter.audit/error): input must not define '
-            "globals: '@static_string_516c36dc19e44511 = internal "
-            'constant [5 x i8] c"boom\\\\00", align 16\'; location: line 6; '
-            'remedy: keep all state in entrypoint-local values'
-        ), root)
-    driver_neighbor_inline(
-        DIAG_EXCEPT_NEIGHBOR, "diag_except_ok.mojo",
-        xdp_manifest("diag_except_ok.mojo", "xdp_entry", "d309n"),
-    )
-    print("PASS MBPF309 exact + neighbor builds")
 
 
 def test_driver_312_self_call():
@@ -1718,11 +1586,10 @@ def test_driver_312_self_call():
     assert diagnostic.code == "MBPF312", diagnostic
     assert diagnostic.stage == "adapter.audit", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF312 (adapter.audit/error): the entrypoint must not call '
-            "itself: '%17 = call i32 @xdp_entry(ptr %0)'; location: "
-            '<tmp>/proj/diag_self_call.mojo:14:     return '
-            'xdp_entry(ctx) + Int32(1); remedy: keep the reachable graph '
-            'free of recursion'
+            "MBPF312 (adapter.audit/error): 'xdp_entry' calls itself; "
+            'location: <tmp>/proj/diag_self_call.mojo:14:     return '
+            'xdp_entry(ctx) + Int32(1); remedy: use a loop with a fixed '
+            'bound'
         ), root)
     driver_neighbor_inline(
         DIAG_SELF_NEIGHBOR, "diag_self_ok.mojo",
@@ -1731,86 +1598,61 @@ def test_driver_312_self_call():
     print("PASS MBPF312 exact + neighbor builds")
 
 
-def test_driver_314_bad_operands():
+MAP_RULES = {
+    "MBPF307": (
+        DIAG_RECORD, "    bpf_ringbuf_submit(base, Int64(0))\n", "",
+        "a reserved record is submitted or discarded on only some paths",
+        "",
+    ),
+    "MBPF314": (
+        DIAG_COUNTER, "slot[unsafe_offset=0]", "slot[unsafe_offset=1]",
+        "the program would write 8 bytes at byte 8 of a key or value slot "
+        "of 8 bytes", "slot[unsafe_offset=1] = old + 1",
+    ),
+    "MBPF316": (
+        DIAG_COUNTER, "= old + 1", "= UInt64(found.raw)",
+        "a kernel address", "UInt64(found.raw)",
+    ),
+    "MBPF318": (
+        DIAG_COUNTER,
+        "    _ = bpf_map_update(MapHandle.load().addr, key, slot, Int64(0))\n",
+        "    for _ in range(4):\n"
+        "        _ = bpf_map_update(\n"
+        "            MapHandle.load().addr, key, slot, Int64(0)\n"
+        "        )\n"
+        "        key = key_slot1()\n",
+        "a key or value slot from one round of a loop is kept",
+        "key = key_slot1()",
+    ),
+}
+
+
+def test_driver_map_rules():
+    """Rules for slots and records: one refused edit of a good program."""
     check_tools()
-    diagnostic, root = driver_trigger_file(
-        ESCAPE_SOURCE,
-        xdp_manifest(
-            "subset_escape_value.mojo", "xdp_entry", "d314",
-            max_entries=1,
-        ),
-    )
-    assert diagnostic.code == "MBPF314", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF314 (adapter.audit/error): update value operand %4 must '
-            'come from the prepared value slot, not from line 9: call at '
-            'line 23; location: <tmp>/proj/subset_escape_value.mojo:19:  '
-            '   _ = bpf_map_update(MapHandle.load().addr, key_slot(), '
-            'leaked, Int64(BPF_ANY)); remedy: pass the prepared key and '
-            'value slots to helper calls'
-        ), root)
-    driver_neighbor_inline(
-        DIAG_SLOT_NEIGHBOR, "diag_slot_ok.mojo",
-        xdp_manifest(
-            "diag_slot_ok.mojo", "xdp_entry", "d314n",
-            max_entries=1,
-        ),
-    )
-    print("PASS MBPF314 exact + neighbor builds")
-
-
-def test_driver_317_context_use():
-    check_tools()
-    diagnostic, root = driver_trigger_file(
-        TRACEPOINT_CTX_SOURCE,
-        tracepoint_manifest(
-            "tracepoint_ctx_attempt.mojo", "d317", max_entries=2
-        ),
-    )
-    assert diagnostic.code == "MBPF317", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF317 (adapter.audit/error): tracepoint programs must not '
-            'read context payload fields: entry parameter %0 is used at '
-            'line 19; location: '
-            '<tmp>/proj/tracepoint_ctx_attempt.mojo:30:     var probe = '
-            'ctx[unsafe_offset=0]; remedy: filter on the current-PID/TID '
-            'helper and map state; leave the context pointer unused'
-        ), root)
-    driver_neighbor_file(
-        TRACEPOINT_SOURCE,
-        tracepoint_manifest("counter.mojo", "d317n", max_entries=2),
-    )
-    print("PASS MBPF317 exact + neighbor builds")
-
-
-def test_driver_317_uprobe_register():
-    check_tools()
-    diagnostic, root = driver_trigger_file(
-        UPROBE_REG_SOURCE,
-        uprobe_manifest(
-            "uprobe_reg_attempt.mojo", "d317u", max_entries=2
-        ),
-    )
-    assert diagnostic.code == "MBPF317", diagnostic
-    assert diagnostic.stage == "adapter.audit", diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF317 (adapter.audit/error): uprobe programs must read '
-            'exactly the pinned x86-64 first-argument register '
-            '(context word 14, rdi at byte 112): found '
-            "'%2 = getelementptr inbounds i64, ptr %0, i32 13'; "
-            'location: <tmp>/proj/uprobe_reg_attempt.mojo:18:     var '
-            'arg = Int64(words[unsafe_offset=13]); remedy: read the '
-            "probed call's first argument through the SDK uprobe "
-            'vocabulary (x86-64 context word 14 only); any other '
-            'context access needs a reviewed route'
-        ), root)
-    driver_neighbor_file(
-        UPROBE_SOURCE,
-        uprobe_manifest("counter.mojo", "d317un", max_entries=2),
-    )
-    print("PASS MBPF317 uprobe exact + neighbor builds")
+    for good, table, entries in (
+        (DIAG_COUNTER, "", 2), (DIAG_RECORD, DIAG_RING_TABLE, None),
+    ):
+        manifest = xdp_manifest(
+            "case.mojo", "xdp_entry", "maps", max_entries=entries
+        ) + table
+        if table:
+            manifest = manifest.replace(
+                '"linux-bpfel-v3"', '"linux-bpfel-v3-reserve"'
+            )
+        driver_neighbor_inline(good, "case.mojo", manifest)
+        for code, (base, old, new, message, line) in MAP_RULES.items():
+            if base is not good:
+                continue
+            assert old in good
+            diagnostic, _ = driver_trigger_inline(
+                good.replace(old, new), "case.mojo", manifest
+            )
+            assert diagnostic.code == code, diagnostic
+            assert diagnostic.stage == "adapter.audit" and diagnostic.remedy
+            assert message in diagnostic.explanation, diagnostic
+            assert "case.mojo:" in diagnostic.location, diagnostic
+            assert line in diagnostic.location, diagnostic
 
 
 def test_diagnose_remaps_stale_cache_paths():
@@ -2146,14 +1988,13 @@ def test_phi_edge_order_does_not_hide_the_source_line():
 
     raw = ["  %3 = phi i64 [ 0, %1 ], [ %9, %8 ]"]
     swapped = ["  %3 = phi i64 [ %9, %8 ], [ 0, %1 ], !dbg !4"]
-    assert _debug_aligns(raw, swapped, any_phi_order=True)
-    assert not _debug_aligns(raw, swapped)
+    assert _debug_aligns(raw, swapped)
     for other in (
         "  %3 = phi i64 [ %9, %1 ], [ 0, %8 ], !dbg !4",
         "  %4 = phi i64 [ %9, %8 ], [ 0, %1 ], !dbg !4",
         "  %3 = phi i32 [ %9, %8 ], [ 0, %1 ], !dbg !4",
     ):
-        assert not _debug_aligns(raw, [other], any_phi_order=True), other
+        assert not _debug_aligns(raw, [other]), other
     print("PASS phi edges compare without order")
 
 
@@ -2844,110 +2685,49 @@ def test_build_106_frontend_error():
     print("PASS MBPF106/frontend exact + neighbor builds")
 
 
-def test_build_106_backend_error():
+def test_build_310_backend_stack():
     check_tools()
-    root, manifest_path, out_dir = copy_project(
+    _root, manifest_path, out_dir = copy_project(
         DEEP_STACK_SOURCE,
         xdp_manifest(
-            "subset_deep_stack.mojo", "xdp_entry", "b106b"
+            "subset_deep_stack.mojo", "xdp_entry", "b310"
         ),
     )
     result = build(manifest_path, out_dir)
     assert_failure(result, out_dir)
     diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF106", diagnostic
+    assert diagnostic.code == "MBPF310", diagnostic
     assert diagnostic.stage == "build.backend", diagnostic
-    assert "BPF stack limit" in diagnostic.explanation or (
-        "BPF stack limit" in (diagnostic.location or "")
+    assert "'xdp_entry' needs more than the 512 bytes of stack" in (
+        diagnostic.explanation
     ), diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF106 (build.backend/error): backend step exited 1; '
-            'location: error: '
-            '<unknown>:0:0: in function xdp_entry i32 (ptr): Looks like '
-            'the BPF stack limit is exceeded. Please move large on stack '
-            'variables into BPF per-cpu array map. For non-kernel uses, '
-            'the stack can be increased using -mllvm -bpf-stack-size.; '
-            'remedy: fix the reported error; --save-temps keeps the full '
-            'tool log'
-        ), root, extra=tool_extra())
+    assert "per-CPU array" in diagnostic.remedy, diagnostic
     _root, good_manifest, good_out = copy_project(
         CLASSIFIER_SOURCE,
-        xdp_manifest("xdp_pass.mojo", "xdp_entry", "b106bn"),
+        xdp_manifest("xdp_pass.mojo", "xdp_entry", "b310n"),
     )
     good = build(good_manifest, good_out)
     assert good.success is True, good.diagnostics
     assert_no_diagnose_record(good)
-    print("PASS MBPF106/backend exact + neighbor builds")
+    print("PASS MBPF310/backend exact + neighbor builds")
 
 
-def test_build_107_spill_gate():
+def test_build_216_wrong_kind_of_map():
     check_tools()
-    root, manifest_path, out_dir = copy_project(
-        MUTATED_SOURCE,
-        xdp_manifest(
-            "map_roundtrip_mutated.mojo", "xdp_entry", "b107",
-            max_entries=1,
-        ),
+    manifest = xdp_manifest("case.mojo", "xdp_entry", "b216", max_entries=2)
+    diagnostic, root = driver_trigger_inline(
+        DIAG_COUNTER.replace("MapHandle", "PercpuHandle"), "case.mojo",
+        manifest,
     )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF107", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
     assert_rendered(diagnostic, (
-            'MBPF107 (build.backend/error): built map object leaves the '
-            'qualified shape: xdp add-immediate set [-16, -4, -4, 2], '
-            'expected [-16, -4, -4, 1] (lane-a) or [-16, -4, 1] '
-            '(parsed); location: '
-            '/tmp/<work>/xdp_entry.bpf.o; remedy: keep the map program '
-            'within the qualified shape; only the proven object layout '
-            'is published'
+            "MBPF216 (adapter.audit/error): the source uses a handle for a "
+            "map of kind percpu_array, but the manifest declares "
+            "'mojobpf_map0' as array; location: <tmp>/proj/case.mojo:9:     "
+            "var found = bpf_map_lookup(PercpuHandle.load().addr, key); "
+            "remedy: use the handle that fits the manifest: MapHandle, "
+            "PercpuHandle, HashHandle or LruHandle"
         ), root)
-    _root, good_manifest, good_out = copy_project(
-        MAP_SOURCE,
-        xdp_manifest(
-            "map_roundtrip.mojo", "xdp_entry", "b107n",
-            max_entries=1,
-        ),
-    )
-    good = build(good_manifest, good_out)
-    assert good.success is True, good.diagnostics
-    assert_no_diagnose_record(good)
-    print("PASS MBPF107 exact + neighbor builds")
-
-
-def test_build_216_entry_reconciliation():
-    check_tools()
-    root, manifest_path, out_dir = copy_project(
-        COMBINED_SOURCE,
-        xdp_manifest(
-            "packet_counter.mojo", "xdp_entry", "b216",
-            max_entries=1,
-        ),
-    )
-    result = build(manifest_path, out_dir)
-    assert_failure(result, out_dir)
-    diagnostic = result.diagnostics[0]
-    assert diagnostic.code == "MBPF216", diagnostic
-    assert diagnostic.stage == "build.backend", diagnostic
-    assert_rendered(diagnostic, (
-            'MBPF216 (build.backend/error): built combined object '
-            "'/tmp/<work>/xdp_entry.bpf.o' emits a 2-entry map but "
-            'manifest.maps declares max_entries = 1; location: '
-            '/tmp/<work>/xdp_entry.bpf.o; remedy: declare max_entries = '
-            '2 for this program shape; wider shapes need a reviewed route'
-        ), root)
-    _root, good_manifest, good_out = copy_project(
-        MAP_SOURCE,
-        xdp_manifest(
-            "map_roundtrip.mojo", "xdp_entry", "b216n",
-            max_entries=1,
-        ),
-    )
-    good = build(good_manifest, good_out)
-    assert good.success is True, good.diagnostics
-    assert_no_diagnose_record(good)
-    print("PASS MBPF216 exact + neighbor builds")
+    driver_neighbor_inline(DIAG_COUNTER, "case.mojo", manifest)
 
 
 def test_build_104_partial_pins_refuse_default():

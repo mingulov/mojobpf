@@ -278,18 +278,6 @@ def test_classifier_gate_qualified_routes_parsed():
     assert service.select_route("subprog", audit) == "parsed"
 
 
-def test_service_lane_a_response_carries_route():
-    root = tempfile.mkdtemp(prefix="svc-lanea-")
-    service, request_path, response_path = _service_request(root)
-    code, document = _run_service(
-        service, request_path, response_path,
-        _stub_adapter("map", qualified=()),
-    )
-    assert code == 0, document
-    assert document["ok"] is True, document
-    assert document["outputs"]["route"] == "lane-a", document
-
-
 def _write_stub_lower(root, body):
     path = os.path.join(root, "mojobpf-lower")
     with open(path, "w", encoding="utf-8") as handle:
@@ -461,104 +449,6 @@ def test_author_spec_subprog():
     }, spec
 
 
-def test_service_spec_entry_comes_from_scan():
-    # The parsed branch authors the spec entry from the audited IR
-    # (scan), not from the request: a trace_entry scan against a
-    # trace_entry manifest propagates end to end.
-    root = tempfile.mkdtemp(prefix="svc-scanentry-")
-    lower = _write_stub_lower(root, """#!/bin/sh
-input=""; spec=""; output=""; report=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --input) input="$2"; shift 2;;
-    --spec) spec="$2"; shift 2;;
-    --output) output="$2"; shift 2;;
-    --report) report="$2"; shift 2;;
-    *) shift;;
-  esac
-done
-cp "$input" "$output"
-printf '{"mode":"lower"}\\n' > "$report"
-""")
-    service, request_path, response_path = _service_request(root)
-    with open(os.path.join(root, "mojobpf.toml"), "w",
-              encoding="utf-8") as handle:
-        handle.write(CLASSIFIER_MANIFEST.replace(
-            'entry = "xdp_entry"\nprogram_type = "xdp"\nsection = "xdp"',
-            'entry = "trace_entry"\nprogram_type = "tracepoint"\nsection = "tracepoint"',
-        ))
-    adapter = _stub_adapter(
-        "classifier", {"classifier"}, entry="trace_entry",
-    )
-    saved = os.environ.get(service.LOWER_ENV)
-    os.environ[service.LOWER_ENV] = lower
-    try:
-        code, document = _run_service(
-            service, request_path, response_path, adapter,
-        )
-    finally:
-        if saved is None:
-            del os.environ[service.LOWER_ENV]
-        else:
-            os.environ[service.LOWER_ENV] = saved
-    assert code == 0, document
-    assert document["ok"] is True, document
-    assert document["outputs"]["route"] == "parsed", document
-    with open(
-        os.path.join(root, "out", "lower-spec.json"),
-        encoding="utf-8",
-    ) as handle:
-        spec = json.load(handle)
-    assert spec["entry"] == "trace_entry", spec
-    assert spec["program_type"] == "tracepoint", spec
-
-
-def test_service_parsed_branch_runs_lower():
-    root = tempfile.mkdtemp(prefix="svc-parsed-")
-    lower = _write_stub_lower(root, """#!/bin/sh
-# Stub lowering: copy input to output, write a lower report.
-input=""; spec=""; output=""; report=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --input) input="$2"; shift 2;;
-    --spec) spec="$2"; shift 2;;
-    --output) output="$2"; shift 2;;
-    --report) report="$2"; shift 2;;
-    *) shift;;
-  esac
-done
-cp "$input" "$output"
-printf '{"mode":"lower","spec":"%s"}\\n' "$spec" > "$report"
-""")
-    service, request_path, response_path = _service_request(root)
-    saved = os.environ.get(service.LOWER_ENV)
-    os.environ[service.LOWER_ENV] = lower
-    try:
-        code, document = _run_service(
-            service, request_path, response_path,
-            _stub_adapter("classifier", qualified={"classifier"}),
-        )
-    finally:
-        if saved is None:
-            del os.environ[service.LOWER_ENV]
-        else:
-            os.environ[service.LOWER_ENV] = saved
-    assert code == 0, document
-    assert document["ok"] is True, document
-    assert document["outputs"]["route"] == "parsed", document
-    assert os.path.isfile(document["outputs"]["adapted_ir"])
-    with open(
-        os.path.join(root, "out", "lower-spec.json"),
-        encoding="utf-8",
-    ) as handle:
-        spec = json.load(handle)
-    assert spec["model_id"] == (
-        "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
-    ), spec
-    assert spec["entry"] == "xdp_entry", spec
-    assert spec["map"] is None, spec
-
-
 def test_service_parsed_branch_without_lower_refuses():
     root = tempfile.mkdtemp(prefix="svc-nolower-")
     service, request_path, response_path = _service_request(root)
@@ -628,17 +518,6 @@ def _write_python_stub_lower(root, document):
     return _write_stub_lower(root, body)
 
 
-def _unproved_entry(code, location):
-    return {
-        "code": code,
-        "stage": "adapter.audit",
-        "severity": "warning",
-        "explanation": "proof cannot establish %s" % code,
-        "location": location,
-        "remedy": "tighten the guard",
-    }
-
-
 def _run_parsed_with_report(root, report):
     lower = _write_python_stub_lower(root, report)
     service, request_path, response_path = _service_request(root)
@@ -657,59 +536,6 @@ def _run_parsed_with_report(root, report):
     return code, document
 
 
-def test_parsed_unproved_becomes_warning():
-    # Unproved obligations do not fail the build: success carries
-    # one MBPF220 warning naming the count and the proof codes.
-    root = tempfile.mkdtemp(prefix="svc-unproved-")
-    entries = [
-        _unproved_entry("MBPF315", "instruction 12"),
-        _unproved_entry("MBPF311", "instruction 20"),
-    ]
-    code, document = _run_parsed_with_report(root, {
-        "mode": "lower",
-        "unproved": entries,
-        "unproved_total": 2,
-        "unproved_truncated": False,
-    })
-    assert code == 0, document
-    assert document["ok"] is True, document
-    assert document["outputs"]["route"] == "parsed", document
-    warnings = document["diagnostics"]
-    assert len(warnings) == 1, document
-    warning = warnings[0]
-    assert warning["code"] == "MBPF220", warning
-    assert warning["stage"] == "adapter.transform", warning
-    assert warning["severity"] == "warning", warning
-    assert "2" in warning["explanation"], warning
-    assert "MBPF315" in warning["explanation"], warning
-    assert "MBPF311" in warning["explanation"], warning
-    assert warning["location"] == os.path.join(root, "input.ll"), warning
-    assert warning["remedy"], warning
-
-
-def test_parsed_unproved_truncation_noted():
-    # The binary caps the recorded list; the warning says how many
-    # exist beyond the recorded first entries.
-    root = tempfile.mkdtemp(prefix="svc-unproved-trunc-")
-    entries = [
-        _unproved_entry("MBPF315", "instruction %d" % index)
-        for index in range(8)
-    ]
-    code, document = _run_parsed_with_report(root, {
-        "mode": "lower",
-        "unproved": entries,
-        "unproved_total": 13,
-        "unproved_truncated": True,
-    })
-    assert code == 0, document
-    assert document["ok"] is True, document
-    warnings = document["diagnostics"]
-    assert len(warnings) == 1, document
-    assert warnings[0]["code"] == "MBPF220", warnings[0]
-    assert "13" in warnings[0]["explanation"], warnings[0]
-    assert "8" in warnings[0]["explanation"], warnings[0]
-
-
 def test_parsed_malformed_unproved_refuses():
     # A lowering report whose unproved section is not a list of
     # shaped entries refuses: the service never forwards a
@@ -725,48 +551,6 @@ def test_parsed_malformed_unproved_refuses():
     assert document["ok"] is False, document
     codes = [item["code"] for item in document["diagnostics"]]
     assert codes == ["MBPF219"], document
-
-
-def test_parsed_branch_passes_permissive_proof():
-    # The production parsed route always lowers permissively:
-    # qualified modes owe verdict parity, and obligations (not
-    # refusals) are how the service keeps it.
-    root = tempfile.mkdtemp(prefix="svc-permissive-argv-")
-    record = os.path.join(root, "argv.json")
-    body = "#!%s\n" % sys.executable
-    body += (
-        "import json, sys\n"
-        "args = sys.argv[1:]\n"
-        "with open(%r, 'w', encoding='utf-8') as handle:\n"
-        "    json.dump(args, handle)\n"
-        "input = args[args.index('--input') + 1]\n"
-        "output = args[args.index('--output') + 1]\n"
-        "report = args[args.index('--report') + 1]\n"
-        "with open(input, 'rb') as handle:\n"
-        "    data = handle.read()\n"
-        "with open(output, 'wb') as handle:\n"
-        "    handle.write(data)\n"
-        "with open(report, 'w', encoding='utf-8') as handle:\n"
-        "    json.dump({'mode': 'lower'}, handle)\n" % (record,)
-    )
-    lower = _write_stub_lower(root, body)
-    service, request_path, response_path = _service_request(root)
-    saved = os.environ.get(service.LOWER_ENV)
-    os.environ[service.LOWER_ENV] = lower
-    try:
-        code, document = _run_service(
-            service, request_path, response_path,
-            _stub_adapter("classifier", qualified={"classifier"}),
-        )
-    finally:
-        if saved is None:
-            del os.environ[service.LOWER_ENV]
-        else:
-            os.environ[service.LOWER_ENV] = saved
-    assert code == 0, document
-    with open(record, encoding="utf-8") as handle:
-        argv = json.load(handle)
-    assert "--permissive-proof" in argv, argv
 
 
 def test_driver_propagates_success_warnings():
@@ -1193,109 +977,6 @@ max_entries = 1
     )
     assert spec is None
     assert refusal is not None and refusal.code == "MBPF219"
-
-
-def _map_service_request(root):
-    service, request_path, response_path = _service_request(root)
-    with open(os.path.join(root, "mojobpf.toml"), "w",
-              encoding="utf-8") as handle:
-        handle.write(MAP_MANIFEST)
-    return service, request_path, response_path
-
-
-def _stub_map_adapter(qualified, entry="xdp_entry", entries=1,
-                      tagged=False, mixed=False):
-    audit = stub_audit(qualified, entry)
-    scan = audit.scan
-    audit.scan = lambda text: types.SimpleNamespace(
-        entry=scan(text).entry, mode="map", entries=entries,
-        percpu=tagged, hashkind=mixed, lrukind=False,
-        pcpuhashkind=False,
-    )
-    return types.SimpleNamespace(
-        AdapterError=_StubAdapterError,
-        audit=audit,
-        validate=lambda text: "map",
-        adapt=lambda text: "; lane-a adapted\n",
-    )
-
-
-def _run_with_lower_env(service, root, adapter):
-    request_path = os.path.join(root, "request.json")
-    response_path = os.path.join(root, "response.json")
-    return _run_service(service, request_path, response_path, adapter)
-
-
-def test_service_map_array_routes_parsed():
-    # T4a-2 Step 5: array map migrates; the parsed branch authors
-    # the map spec with entries from the scan.
-    root = tempfile.mkdtemp(prefix="svc-map-")
-    lower = _write_stub_lower(root, """#!/bin/sh
-input=""; spec=""; output=""; report=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --input) input="$2"; shift 2;;
-    --spec) spec="$2"; shift 2;;
-    --output) output="$2"; shift 2;;
-    --report) report="$2"; shift 2;;
-    *) shift;;
-  esac
-done
-cp "$input" "$output"
-printf '{"mode":"lower"}\\n' > "$report"
-""")
-    service, request_path, response_path = _map_service_request(root)
-    adapter = _stub_map_adapter({"map"}, entries=2)
-    saved = os.environ.get(service.LOWER_ENV)
-    os.environ[service.LOWER_ENV] = lower
-    try:
-        code, document = _run_service(
-            service, request_path, response_path, adapter,
-        )
-    finally:
-        if saved is None:
-            del os.environ[service.LOWER_ENV]
-        else:
-            os.environ[service.LOWER_ENV] = saved
-    assert code == 0, document
-    assert document["ok"] is True, document
-    assert document["outputs"]["route"] == "parsed", document
-    with open(
-        os.path.join(root, "out", "lower-spec.json"),
-        encoding="utf-8",
-    ) as handle:
-        spec = json.load(handle)
-    assert spec["map"] is not None, spec
-    assert spec["map"]["max_entries"] == 2, spec
-    assert spec["map"]["type"] == 2, spec
-
-
-def test_service_map_mixed_routes_lane_a():
-    # Mixed-kind map traffic never reaches the lowering: with
-    # an unusable lowering binary the build still succeeds via
-    # Lane-A. (All four single kinds flipped to parsed; mixed
-    # is what remains Lane-A routed, with the two-kinds
-    # diagnostic owned downstream.)
-    root = tempfile.mkdtemp(prefix="svc-mapmix-")
-    service, request_path, response_path = _map_service_request(root)
-    adapter = _stub_map_adapter({"map"}, tagged=True, mixed=True)
-    saved = os.environ.get(service.LOWER_ENV)
-    os.environ[service.LOWER_ENV] = os.path.join(root, "no-such-lower")
-    try:
-        code, document = _run_service(
-            service, request_path, response_path, adapter,
-        )
-    finally:
-        if saved is None:
-            del os.environ[service.LOWER_ENV]
-        else:
-            os.environ[service.LOWER_ENV] = saved
-    assert code == 0, document
-    assert document["ok"] is True, document
-    assert document["outputs"]["route"] == "lane-a", document
-    with open(document["outputs"]["adapted_ir"],
-              encoding="utf-8") as handle:
-        assert handle.read() == "; lane-a adapted\n"
 
 
 # ---------------------------------------------------------------------------

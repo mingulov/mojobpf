@@ -74,6 +74,7 @@ OWNERS = {
         'compiler/tests/test_exit_return.py',
         'compiler/tests/test_general_lowering.py',
         'compiler/tests/test_ir_roundtrip.py',
+        'compiler/tests/test_manifest_maps.py',
         'compiler/tests/test_parsed_audit.py',
         'compiler/tests/test_parsed_elf.py',
         'compiler/tests/test_parsed_lowering.py',
