@@ -1273,6 +1273,31 @@ def test_module_data(tmp_path, extra):
         "  %v = load i64, ptr %p" + STORE, extra=extra), "MBPF309")
 
 
+@pytest.mark.parametrize("count,width", [
+    (8, 8), (4, 16), (2, 32), (16, 8), (4, 64),
+])
+@pytest.mark.parametrize("place", ["one", "either"])
+def test_variable_index_into_a_local_array(tmp_path, count, width, place):
+    # Such an offset cannot overlap the bits of an aligned address. An "or"
+    # would do as the addition, but the kernel refuses it on an address.
+    choice = "icmp eq i64 %c, 0" if place == "either" else "icmp eq i64 0, 0"
+    text = module(BOUNDS + f"""\
+  %a = alloca [{count} x i{width}], align 8
+  %b = alloca [{count} x i{width}], align 8
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %c = and i64 %n, {count - 1}
+  %which = {choice}
+  %q = select i1 %which, ptr %a, ptr %b
+  %p = getelementptr [{count} x i{width}], ptr %q, i64 0, i64 %c
+  store i{width} 7, ptr %p
+  %d = xor i64 %c, 1
+  %p2 = getelementptr [{count} x i{width}], ptr %q, i64 0, i64 %d
+  store i{width} 5, ptr %p2
+  %x = load i8, ptr %p
+  %v = zext i8 %x to i64""" + STORE)
+    assert results(tmp_path, text) == (2, {1: 7})
+
+
 @pytest.mark.parametrize("op,left,right,region", [
     (0x07, "stack", None, "stack"), (0x0f, None, "packet", "packet"),
     (0x17, "map value", None, "map value"), (0x1f, "packet end", "packet", None),
