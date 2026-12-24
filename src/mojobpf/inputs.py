@@ -131,11 +131,6 @@ VERBATIM_ENV_NAMES = frozenset()
 #: rather than assumed builtin.
 STDLIB_ROOTS = ("std",)
 
-#: Logical names of the installed standard-library payload files
-#: hashed into the snapshot identity (see
-#: :func:`stdlib_payload_identities`).
-STDLIB_PAYLOAD_NAMES = ("std.mojoc", "modular.cfg")
-
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _DOTTED = r"%s(?:\.%s)*" % (_IDENT, _IDENT)
 _IDENT_RE = re.compile(r"^%s$" % _IDENT)
@@ -260,37 +255,6 @@ def capture_pinned_environment(
             if name not in entries
         ),
     )
-
-
-def capture_environment(
-    overrides: dict[str, str] | None = None,
-) -> tuple[tuple[str, str], ...]:
-    """Capture the influential compiler environment stably.
-
-    Records :data:`ENVIRONMENT_BASE_NAMES` plus any ambient
-    variable starting with :data:`ENVIRONMENT_EXTRA_PREFIXES`,
-    each with :func:`stable_env_value`. ``overrides`` (the test
-    seam) replaces or adds entries after the ambient capture.
-    Returns ``(name, value)`` pairs sorted by name.
-    """
-    return capture_pinned_environment(overrides).recorded
-
-
-def capture_spawn_environment(
-    overrides: dict[str, str] | None = None,
-) -> tuple[tuple[str, str], ...]:
-    """Capture the raw influential compiler environment for spawn.
-
-    Same names as :func:`capture_environment`, but verbatim
-    values: the recorded environment hashes values (and drops
-    secret-named entries), which spawn cannot consume, so the
-    snapshot pins these raw bytes and every pipeline step
-    spawns under them. Dropped-from-evidence names still spawn
-    normally with their pinned values. A post-capture ambient
-    change cannot silently diverge compilation from evidence.
-    Returns ``(name, value)`` pairs sorted by name.
-    """
-    return capture_pinned_environment(overrides).spawn
 
 
 def spawn_scrub_names(

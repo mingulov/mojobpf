@@ -255,14 +255,12 @@ REASON_EXEC_MISMATCH = "exec-mismatch"
 REASON_VERSION_MISMATCH = "version-mismatch"
 REASON_PROBE_FAILED = "probe-failed"
 REASON_LAUNCHER_UNKNOWN = "launcher-unknown"
-REASON_LAUNCHER_UNRESOLVED = "launcher-unresolved"
 REASON_UNSUPPORTED_FORM = "unsupported-form"
 REASON_INTERPRETER_UNPINNED = "interpreter-unpinned"
 REASON_INTERPRETER_MISMATCH = "interpreter-mismatch"
 REASON_MODULE_NOT_FOUND = "module-not-found"
 REASON_MODULE_MISMATCH = "module-mismatch"
 REASON_SPAWN_REFUSED = "spawn-refused"
-REASON_ARGV_MISMATCH = "argv-mismatch"
 
 DEFAULT_PROBE_TIMEOUT = 60
 
