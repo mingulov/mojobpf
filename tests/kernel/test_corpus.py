@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,7 @@ REPO_ROOT = os.path.dirname(
 sys.path.insert(0, os.path.join(REPO_ROOT, "tests", "harness"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
+import bpf_interp  # noqa: E402
 import corpus  # noqa: E402
 import guest_proc  # noqa: E402
 import lane_lock  # noqa: E402
@@ -92,10 +94,18 @@ def _build_ours(name, sources, stage):
             manifest=("mojobpf.toml", sources["mojobpf.toml"]),
             sources=[("prog.mojo", sources["prog.mojo"])],
         )
-    shutil.copyfile(
-        os.path.join(out, name + ".bpf.o"),
-        os.path.join(stage, name + ".ours.o"),
-    )
+    built = os.path.join(out, name + ".bpf.o")
+    program, = tomllib.loads(sources["mojobpf.toml"].decode())["programs"]
+    # Only Linux 6.6 refuses such a loop; find it on every kernel.
+    edge = bpf_interp.Machine(
+        built, section=program["section"]
+    ).refused_back_edge()
+    if edge is not None:
+        raise AssertionError(
+            "program %s: instruction %d runs on into the start of its loop "
+            "at %d, which Linux 6.6 refuses" % (name, *edge)
+        )
+    shutil.copyfile(built, os.path.join(stage, name + ".ours.o"))
 
 
 def _build_c(name, stage):
