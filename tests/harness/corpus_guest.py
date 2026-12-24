@@ -135,10 +135,14 @@ class Map:
 
 
 def shorten(log):
-    """Keep both ends: newer kernels explain a refusal at length."""
-    if len(log) <= 2 * LOG_LIMIT:
-        return log
-    return log[:LOG_LIMIT] + "\n[...]\n" + log[-LOG_LIMIT:]
+    """Keep the end of the log and, if there is one, of the walk before it.
+
+    Newer kernels explain a refusal at length behind their reason.
+    """
+    walk, title, explanation = log.partition("\nVerification failed")
+    if title:
+        return walk[-LOG_LIMIT:] + title + explanation[:LOG_LIMIT]
+    return log[-2 * LOG_LIMIT:]
 
 
 def run_packets(program, packets):
