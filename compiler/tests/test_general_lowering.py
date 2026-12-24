@@ -1314,6 +1314,62 @@ def test_module_data(tmp_path, extra):
         "  %v = load i64, ptr %p" + STORE, extra=extra), "MBPF309")
 
 
+@pytest.mark.parametrize("test,index", [
+    ("sge i64 %x, 1", "%x"), ("sgt i64 %x, 0", "%x"),
+    ("sle i64 1, %x", "%x"),
+])
+def test_lower_limit_of_one_stays_signed(tmp_path, test, index):
+    # As an unsigned comparison llc would make it "x != 0", from which Linux
+    # 6.6 learns no lower limit for "cells[i - 1]".
+    text = module(f"""
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %x = udiv i64 %t, 40
+  %c = icmp {test}
+  br i1 %c, label %in, label %out
+in:
+  %v = sub i64 {index}, 1{STORE}
+out:
+  ret i32 1""")
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    assert machine.run(bytes(64)) == 2
+    assert machine.read_map("m") == {1: KTIME // 40 - 1}
+    assert signed_comparisons(machine)
+
+
+def test_address_is_computed_after_the_check_of_its_index(tmp_path):
+    # Mojo computes both addresses first. The kernel refuses to add a number
+    # without bounds to an address, also if nothing uses the sum.
+    text = module(f"""
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  %h = call i64 @{LOOKUP}(i64 1)
+  %none = icmp eq i64 %h, 0
+  br i1 %none, label %out, label %found
+found:
+  %p = call ptr asm "", "=r,0"(i64 %h)
+  %x = udiv i64 %t, 40
+  %a = getelementptr i8, ptr %p, i64 %x
+  %b = getelementptr i8, ptr %a, i64 1
+  %c = icmp slt i64 %x, 8
+  br i1 %c, label %one, label %next
+one:
+  store i8 1, ptr %a
+  br label %next
+next:
+  %d = icmp slt i64 %x, 7
+  br i1 %d, label %two, label %out
+two:
+  store i8 1, ptr %b
+  br label %out
+out:
+  ret i32 2""")
+    result, _, output = lower(tmp_path, text)
+    assert result.returncode == 0, result.stderr
+    before, after = output.read_text().split("br i1 %c", 1)
+    assert "i64 %x\n" not in before
+    assert after.count("i64 %x\n") == 2
+
+
 # %n is a negative number, and more rounds than are unrolled count how often
 # the comparison holds.
 COUNTED = """
