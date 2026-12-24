@@ -27,11 +27,13 @@ Standard library only. Never run this outside a disposable guest.
 import ctypes
 import fcntl
 import json
+import mmap
 import os
 import shutil
 import struct
 import subprocess
 import sys
+import time
 
 ROOT = "/sys/fs/bpf/mojobpf-corpus"
 SYS_BPF, SYS_PERF_EVENT_OPEN, SYS_GETPID = 321, 298, 39
@@ -167,26 +169,31 @@ def run_packets(program, packets, repeat=1):
 
 
 def run_on_all_cpus(program, packets, rounds, cpus):
-    """Run the packets on every CPU, all starting at the same moment."""
+    """Run the packets on every CPU, all starting at the same moment.
+
+    The runs take some milliseconds, as long as a sleeping process can take to
+    wake up. So every child is awake and spins until all of them are.
+    """
     if cpus < 2:
         raise ValueError("the guest has only one CPU")
-    waiting, start = os.pipe()
+    ready = mmap.mmap(-1, cpus)  # shared with the children
+    deadline = time.monotonic() + 60
     children = []
     for cpu in range(cpus):
         child = os.fork()
         if child == 0:
             status = 1
             try:
-                os.close(start)
                 os.sched_setaffinity(0, {cpu})
-                os.read(waiting, 1)
+                ready[cpu] = 1
+                while 0 in ready[:]:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("another CPU never got ready")
                 run_packets(program, packets, rounds)
                 status = 0
             finally:
                 os._exit(status)
         children.append(child)
-    os.close(waiting)
-    os.close(start)  # ends the read of every child
     if any([os.waitpid(child, 0)[1] for child in children]):
         raise ValueError("a run on one of %d CPUs failed" % cpus)
 
