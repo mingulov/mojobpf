@@ -1,0 +1,529 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""The general lowering's rules, one by one, from LLVM IR.
+
+``tests/compile/test_general_programs.py`` covers what programs written
+in Mojo do and how they are refused. These tests cover the rules the
+frontend rarely or never triggers, and the flow of kernel addresses.
+They check verdicts and, for accepted input, that the output verifies
+and has a BPF object; they do not pin instruction sequences.
+"""
+
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+from test_target_model import (ATTRS, LAYOUT, checked, digest, llvm_tool,
+                               lower_tool, run)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from mojobpf.inspect import object_map_specs  # noqa: E402
+
+MAP = "__mojobpf_map_%s_v2.m.hash.8.8.4"
+LOOKUP, UPDATE, DELETE = (
+    MAP % operation for operation in ("lookup", "update", "delete")
+)
+DECLARATIONS = f"""
+declare i64 @{LOOKUP}(i64)
+declare i64 @{UPDATE}(i64, i64, i64)
+declare i64 @{DELETE}(i64)
+declare i64 @__mojobpf_ktime_get_ns_v1()
+"""
+# %data and %end are the packet's bounds as 64-bit addresses.
+BOUNDS = """
+  %data32 = load i32, ptr %ctx
+  %data = zext i32 %data32 to i64
+  %endptr = getelementptr i8, ptr %ctx, i64 4
+  %end32 = load i32, ptr %endptr
+  %end = zext i32 %end32 to i64
+"""
+STORE = f"\n  %r = call i64 @{UPDATE}(i64 1, i64 %v, i64 0)\n  ret i32 2"
+
+
+def module(body, *, declarations=DECLARATIONS, entry="entry", extra=""):
+    return f"""\
+source_filename = "general.mojo"
+target datalayout = "{LAYOUT}"
+target triple = "x86_64-unknown-linux-gnu"
+{declarations}
+define dso_local i32 @{entry}(ptr %ctx) #0 {{
+start:
+{body}
+}}
+{extra}
+{ATTRS}
+"""
+
+
+def spec(**changes):
+    return {
+        "schema_version": 1, "entry": "entry", "program_type": "xdp",
+        "section": "xdp", "kernel_license": "Apache-2.0 WITH LLVM-exception",
+        "subprograms": False, **changes,
+    }
+
+
+def lower(tmp_path, text, request=None, *extra):
+    source, output = tmp_path / "in.ll", tmp_path / "out.ll"
+    request_path, report_path = tmp_path / "spec.json", tmp_path / "report"
+    source.write_text(text)
+    output.unlink(missing_ok=True)
+    request_path.write_text(json.dumps(request or spec()))
+    result = run([
+        lower_tool(), "--mode", "general", "--input", source, "--output",
+        output, "--spec", request_path, "--report", report_path, *extra,
+    ])
+    report = (
+        json.loads(report_path.read_text()) if report_path.exists() else None
+    )
+    return result, report, output
+
+
+def accepted(tmp_path, text, request=None):
+    """Lower and assemble; return the report and the object's path."""
+    result, report, output = lower(tmp_path, text, request)
+    assert result.returncode == 0, result.stderr
+    assert report["ok"] is True and report["diagnostics"] == []
+    assert report["output_digest"] == digest(output)
+    built = tmp_path / "out.o"
+    checked([llvm_tool("llc"), "-mtriple=bpfel", "-mcpu=v3",
+             "-filetype=obj", output, "-o", built])
+    return report, built
+
+
+def refused(tmp_path, text, code, *words, line=None, request=None):
+    result, report, output = lower(tmp_path, text, request)
+    assert result.returncode == 4, (result.returncode, result.stderr)
+    assert report["ok"] is False and not output.exists()
+    (item,) = report["diagnostics"]
+    assert item["code"] == code, item
+    assert item["stage"] == "adapter.audit" and item["remedy"], item
+    for word in words:
+        assert word in item["explanation"], item
+    if line is not None:
+        number = int(item["location"].removeprefix("line "))
+        assert line in text.splitlines()[number - 1], item
+
+
+# --- kernel addresses ----------------------------------------------------
+
+def value(expression):
+    """Store the value named %v, computed by ``expression``, in a map."""
+    return module(BOUNDS + expression + STORE)
+
+
+@pytest.mark.parametrize("expression", [
+    "  %v = sub i64 %end, %data",
+    "  %n = xor i64 %data, -1\n  %v = add i64 %end, %n",
+    "  %a = add i64 %data, 14\n  %v = sub i64 %a, %data",
+    "  %c = icmp ugt i64 %end, %data\n  %v = zext i1 %c to i64",
+    "  %p = call ptr asm \"\", \"=r,0\"(i64 %data)\n"
+    "  %b = load i8, ptr %p\n  %v = zext i8 %b to i64",
+    "  %q = getelementptr i8, ptr %ctx, i64 12\n"
+    "  %i = load i32, ptr %q\n  %v = zext i32 %i to i64",
+    f"  %h = call i64 @{LOOKUP}(i64 1)\n"
+    "  %p = call ptr asm \"\", \"=r,0\"(i64 %h)\n"
+    "  %v = load i64, ptr %p",
+], ids=["length", "length-by-complement", "offset", "comparison",
+        "packet-byte", "context-number", "map-value"])
+def test_numbers_may_be_stored(tmp_path, expression):
+    accepted(tmp_path, value(expression))
+
+
+@pytest.mark.parametrize("expression", [
+    "  %v = add i64 %data, 4",
+    "  %v = sub i64 0, %data",
+    "  %v = add i64 %data, %end",
+    "  %v = xor i64 %data, 255",
+    "  %v = lshr i64 %data, 12",
+    "  %t = trunc i64 %data to i16\n  %v = zext i16 %t to i64",
+    "  %c = icmp eq i64 %end, 0\n"
+    "  %v = select i1 %c, i64 %data, i64 0",
+    "  %v = ptrtoint ptr %ctx to i64",
+    "  %a = alloca i64\n  %v = ptrtoint ptr %a to i64",
+    f"  %v = call i64 @{LOOKUP}(i64 1)",
+    f"  %v = ptrtoint ptr @{LOOKUP} to i64",
+    "  %q = getelementptr i8, ptr %ctx, i64 %end\n"
+    "  %i = load i32, ptr %q\n  %v = zext i32 %i to i64",
+    "  %a = ptrtoint ptr %ctx to i64\n  %m = and i64 %a, -8\n"
+    "  %q = inttoptr i64 %m to ptr\n  %i = load i32, ptr %q\n"
+    "  %v = zext i32 %i to i64",
+    "  %v = load i64, ptr %ctx",
+    "  %v = call i64 @llvm.umax.i64(i64 %data, i64 1)",
+    "  %v = call i64 @llvm.fshl.i64(i64 %data, i64 %data, i64 7)",
+], ids=["packet", "negated", "sum", "masked", "shifted", "truncated",
+        "selected", "context", "stack", "map-value", "function",
+        "context-at-variable-offset", "context-realigned", "both-words", "maximum", "rotated"])
+def test_addresses_may_not_be_stored(tmp_path, expression):
+    refused(tmp_path, value(expression), "MBPF316", "kernel address",
+            line=f"@{UPDATE}(i64 1, i64 %v")
+
+
+def test_an_address_from_one_of_two_paths(tmp_path):
+    refused(tmp_path, module(BOUNDS + f"""\
+  br label %loop
+loop:
+  %v = phi i64 [ 0, %start ], [ %next, %loop ]
+  %next = phi i64 [ 1, %start ], [ %data, %loop ]
+  %r = call i64 @{UPDATE}(i64 1, i64 %v, i64 0)
+  %again = icmp ult i64 %v, 9
+  br i1 %again, label %loop, label %done
+done:
+  ret i32 2"""), "MBPF316", "'m'")
+
+
+@pytest.mark.parametrize("operands,where", [
+    ("i64 %data, i64 1, i64 0", "key"),
+    ("i64 1, i64 1, i64 %data", "flag"),
+])
+def test_addresses_as_key_or_flags(tmp_path, operands, where):
+    refused(tmp_path, module(
+        BOUNDS + f"  %r = call i64 @{UPDATE}({operands})\n  ret i32 2"
+    ), "MBPF316", where)
+
+
+def test_address_returned(tmp_path):
+    refused(tmp_path, module(BOUNDS + "  ret i32 %data32"),
+            "MBPF316", "return", line="ret i32 %data32")
+
+
+def test_addresses_through_a_function_that_is_not_inlined(tmp_path):
+    extra = ("define internal i64 @same(i64 %x) #1 {\n  ret i64 %x\n}\n"
+             "attributes #1 = { noinline }")
+    call = "  %%v = call i64 @same(i64 %s)" + STORE.replace("%", "%%")
+    request = spec(subprograms=True)
+    refused(tmp_path, module(BOUNDS + call % "%data", extra=extra),
+            "MBPF316", request=request)
+    accepted(tmp_path, module(BOUNDS + call % "7", extra=extra), request)
+
+
+def test_copy_out_of_the_context(tmp_path):
+    refused(tmp_path, module("""\
+  %a = alloca [16 x i8]
+  call void @llvm.memcpy.p0.p0.i64(ptr %a, ptr %ctx, i64 16, i1 false)
+  ret i32 2"""), "MBPF316", "stored", line="@llvm.memcpy")
+
+
+@pytest.mark.parametrize("offset,address", [
+    (0, False), (76, True), (80, True), (140, True), (168, True),
+])
+def test_context_layout_of_tc_programs(tmp_path, offset, address):
+    text = module(f"""\
+  %q = getelementptr i8, ptr %ctx, i64 {offset}
+  %i = load i32, ptr %q
+  %v = zext i32 %i to i64""" + STORE)
+    request = spec(program_type="tc", section="classifier")
+    if address:
+        refused(tmp_path, text, "MBPF316", request=request)
+    else:
+        accepted(tmp_path, text, request)
+
+
+# --- functions and calls -------------------------------------------------
+
+NOINLINE = "attributes #1 = { noinline }\n"
+SUB = "define internal i64 @%s(i64 %%x) #1 {\n%s\n}\n"
+
+
+def test_one_function_that_is_not_inlined(tmp_path):
+    body = "  %v = call i64 @one(i64 1)" + STORE
+    extra = NOINLINE + SUB % ("one", "  ret i64 %x")
+    accepted(tmp_path, module(body, extra=extra), spec(subprograms=True))
+    refused(tmp_path, module(body, extra=extra), "MBPF302", "'one'",
+            "profile", line="call i64 @one")
+
+
+@pytest.mark.parametrize("extra,code,word", [
+    (SUB % ("one", "  %y = call i64 @one(i64 %x)\n  ret i64 %y"),
+     "MBPF312", "calls itself"),
+    (SUB % ("one", "  %y = call i64 @two(i64 %x)\n  ret i64 %y")
+     + SUB % ("two", "  ret i64 %x"), "MBPF302", "'two'"),
+    (SUB % ("one", f"  %y = call i64 @{LOOKUP}(i64 %x)\n  ret i64 0"),
+     "MBPF303", "map or helper"),
+    (SUB.replace("#1 ", "") % ("one", "  ret i64 %x"),
+     "MBPF303", "not inlined"),
+], ids=["recursion", "second", "map-access", "plain"])
+def test_functions_that_are_not_inlined(tmp_path, extra, code, word):
+    refused(tmp_path, module(
+        "  %v = call i64 @one(i64 1)" + STORE, extra=NOINLINE + extra
+    ), code, word, request=spec(subprograms=True))
+
+
+def test_functions_take_five_arguments(tmp_path):
+    parameters = ", ".join(f"i64 %x{i}" for i in range(6))
+    refused(tmp_path, module(
+        "  %v = call i64 @one(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6)"
+        + STORE,
+        extra=NOINLINE + f"define internal i64 @one({parameters}) #1 {{\n"
+        "  ret i64 %x5\n}\n",
+    ), "MBPF302", "at most five", request=spec(subprograms=True))
+
+
+def test_unreachable_functions_are_dropped(tmp_path):
+    report, built = accepted(tmp_path, module(
+        "  %v = add i64 1, 1" + STORE,
+        extra="define internal double @unused(double %x) {\n"
+              "  %y = fadd double %x, 1.0\n  ret double %y\n}\n",
+    ))
+    names = checked([llvm_tool("llvm-readelf"), "-s", built]).stdout
+    assert "unused" not in names
+
+
+@pytest.mark.parametrize("body,code,word", [
+    ("  %f = inttoptr i64 7 to ptr\n  %v = call i64 %f()",
+     "MBPF303", "indirect"),
+    ("  %v = call i64 @memcmp(i64 1)", "MBPF303", "'memcmp'"),
+    ("  %v = call i64 asm \"r0 = 7\", \"={r0}\"()", "MBPF306", "assembly"),
+    ("  %v = call i64 asm sideeffect \"\", \"=r,0\"(i64 1)",
+     "MBPF306", "assembly"),
+    ("  %v = call i64 asm sideeffect \"r0 = mojobpf_map0 ll\", \"={r0}\"()",
+     "MBPF337", "MapHandle"),
+    ("  %v = call i64 @__mojobpf_ktime_get_ns_v1(i64 1)",
+     "MBPF313", "operands"),
+    ("  %v = call i64 @__mojobpf_map_clear_v2.m.hash.8.8.4(i64 1)",
+     "MBPF313", "not a map operation"),
+    ("  %v = call i64 @__mojobpf_map_lookup_v2.m.hash.8(i64 1)",
+     "MBPF313", "not a map operation"),
+    ("  %v = call i64 @__mojobpf_map_delete_v2.m.hash.8.8.4(i32 1)",
+     "MBPF313", "'m'"),
+    ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.12.8.4(i64 1)",
+     "MBPF335", "12 bytes"),
+    ("  %v = call i64 @__mojobpf_map_delete_v2.x.hash.8.8.4294967296"
+     "(i64 1)", "MBPF335", "4294967296"),
+], ids=["indirect", "unknown", "foreign-assembly", "kind-tag", "old-handle",
+        "helper-operands", "operation", "short-symbol", "key-type",
+        "key-size", "entries"])
+def test_calls(tmp_path, body, code, word):
+    callee = body.split("@")[1].split("(")[0] if "@" in body else None
+    arguments = body.rsplit("(", 1)[1].rstrip(")").split(" ")[0]
+    declarations = "\n".join(
+        line for line in DECLARATIONS.splitlines()
+        if callee is None or f"@{callee}(" not in line
+    )
+    if callee:
+        declarations += f"\ndeclare i64 @{callee}({arguments})"
+    refused(tmp_path, module(body + STORE, declarations=declarations),
+            code, word, line=body.splitlines()[-1].strip())
+
+
+# --- maps ------------------------------------------------------------------
+
+def many_maps(count):
+    symbols = [
+        f"__mojobpf_map_update_v2.m{i}.array.4.1.{i + 1}"
+        for i in range(count)
+    ]
+    return module(
+        "\n".join(f"  %r{i} = call i64 @{s}(i32 0, i8 1, i64 0)"
+                  for i, s in enumerate(symbols)) + "\n  ret i32 2",
+        declarations="\n".join(
+            f"declare i64 @{s}(i32, i8, i64)" for s in symbols),
+    )
+
+
+def test_sixty_four_maps(tmp_path):
+    report, built = accepted(tmp_path, many_maps(64))
+    assert sorted(object_map_specs(str(built))) == sorted(
+        (f"m{i}", 2, i + 1) for i in range(64)
+    )
+    assert len(report["maps"]) == 64
+    refused(tmp_path, many_maps(65), "MBPF335", "64 maps", line="@__mojobpf_"
+            "map_update_v2.m64.")
+
+
+@pytest.mark.parametrize("name", ["_license", "llvm.used", "entry"])
+def test_names_the_object_already_has(tmp_path, name):
+    symbol = f"__mojobpf_map_delete_v2.{name}.hash.8.8.4"
+    refused(tmp_path, module(
+        f"  %r = call i64 @{symbol}(i64 1)\n  ret i32 2",
+        declarations=f"declare i64 @{symbol}(i64)",
+    ), "MBPF335" if "." in name else "MBPF336", f"'{name}'")
+
+
+def test_a_map_call_as_the_first_instruction(tmp_path):
+    # New stack cells after it must still be in the entry's fixed frame.
+    accepted(tmp_path, module(f"""\
+  %h = call i64 @{LOOKUP}(i64 1)
+  %c = icmp eq i64 %h, 0
+  %v = zext i1 %c to i64""" + STORE))
+
+
+# --- instructions, data and stack -------------------------------------------
+
+@pytest.mark.parametrize("body,code,word", [
+    ("  %v = atomicrmw add ptr %cell, i64 1 seq_cst", "MBPF322", "atomic"),
+    ("  %v = load volatile i64, ptr %cell", "MBPF322", "volatile"),
+    ("  %v = add i64 undef, 1", "MBPF311", "before it is set"),
+    ("  %v = shl i64 %n, 64", "MBPF311", "64 bits"),
+    ("  %v = srem i64 %n, 3", "MBPF321", "signed division"),
+    ("  %w = zext i64 %n to i128\n  %v = trunc i128 %w to i64",
+     "MBPF305", "128"),
+    ("  %d = uitofp i64 %n to double\n  %v = fptoui double %d to i64",
+     "MBPF305", "floating-point"),
+    ("  %d = alloca i64, i64 %n\n  store i64 1, ptr %d\n"
+     "  %e = getelementptr i64, ptr %d, i64 %n\n  %v = load i64, ptr %e",
+     "MBPF310", "compile time"),
+    ("  %v = call i64 @llvm.cttz.i64(i64 %n, i1 false)",
+     "MBPF304", "llvm.cttz"),
+    ("  call void @llvm.trap()\n  %v = add i64 1, 1", "MBPF304",
+     "llvm.trap"),
+], ids=["atomic", "volatile", "undef", "shift", "remainder", "wide", "float",
+        "variable-array", "cttz", "trap"])
+def test_instructions(tmp_path, body, code, word):
+    refused(tmp_path, module(
+        f"  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"
+        f"  %h = call i64 @{LOOKUP}(i64 1)\n"
+        '  %cell = call ptr asm "", "=r,0"(i64 %h)\n' + body + STORE
+    ), code, word, line=body.splitlines()[0].strip())
+
+
+def test_a_path_that_does_not_return(tmp_path):
+    refused(tmp_path, module(
+        "  %v = add i64 1, 1\n  unreachable"
+    ), "MBPF304", "instead of returning", line="unreachable")
+
+
+INTRINSICS = [
+    "umin.iN(iN %x, iN 3)", "umax.iN(iN %x, iN 3)",
+    "smin.iN(iN %x, iN 3)", "smax.iN(iN %x, iN 3)",
+    "abs.iN(iN %x, i1 false)", "bswap.iN(iN %x)", "bitreverse.iN(iN %x)",
+    "ctpop.iN(iN %x)", "ctlz.iN(iN %x, i1 false)",
+    "fshl.iN(iN %x, iN %x, iN 3)", "fshr.iN(iN %x, iN %x, iN 3)",
+    "uadd.sat.iN(iN %x, iN 3)", "usub.sat.iN(iN %x, iN 3)",
+]
+
+
+@pytest.mark.parametrize("call,width", [
+    (call, width) for call in INTRINSICS for width in (8, 16, 32, 64)
+    if (call[:5], width) != ("bswap", 8)  # LLVM has no one-byte swap
+])
+def test_admitted_intrinsics_become_instructions(tmp_path, call, width):
+    kind = f"i{width}"
+    narrow = ("  %x = add i64 %n, 0" if width == 64
+              else f"  %x = trunc i64 %n to {kind}")
+    widen = ("  %v = add i64 %y, 0" if width == 64
+             else f"  %v = zext {kind} %y to i64")
+    _, built = accepted(tmp_path, module(
+        "  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n" + narrow
+        + f"\n  %y = call {kind} @llvm.{call.replace('iN', kind)}\n"
+        + widen + STORE
+    ))
+    symbols = checked([llvm_tool("llvm-readelf"), "-s", "-r", built]).stdout
+    assert "UND __" not in symbols and "R_BPF_64_32" not in symbols
+
+
+@pytest.mark.parametrize("cases", [3, 40])
+def test_switches_need_no_tables(tmp_path, cases):
+    arms = "\n".join(f"    i64 {i}, label %case{i}" for i in range(cases))
+    blocks = "\n".join(
+        f"case{i}:\n  br label %done" for i in range(cases))
+    values = ", ".join(f"[ {i * i + 5}, %case{i} ]" for i in range(cases))
+    _, built = accepted(tmp_path, module(
+        "  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n"
+        f"  switch i64 %n, label %done [\n{arms}\n  ]\n{blocks}\ndone:\n"
+        f"  %v = phi i64 [ 0, %start ], {values}" + STORE
+    ))
+    assert "rodata" not in checked(
+        [llvm_tool("llvm-readelf"), "-S", built]).stdout
+
+
+def test_one_lane_vectors_are_scalars(tmp_path):
+    accepted(tmp_path, module("""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %a = bitcast i64 %n to <1 x i64>
+  %b = add <1 x i64> %a, splat (i64 1)
+  %slot = alloca <1 x i64>
+  store <1 x i64> %b, ptr %slot
+  %c = load <1 x i64>, ptr %slot
+  %v = extractelement <1 x i64> %c, i64 0""" + STORE))
+    refused(tmp_path, module("""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %a = bitcast i64 %n to <2 x i32>
+  %b = extractelement <2 x i32> %a, i64 0
+  %v = zext i32 %b to i64""" + STORE), "MBPF305", "vector")
+
+
+@pytest.mark.parametrize("extra", [
+    '@table = internal constant [2 x i64] [i64 3, i64 4]',
+    'module asm "nop"\n@table = internal constant [2 x i64] zeroinitializer',
+    '@table = external global [2 x i64]',
+], ids=["constant", "assembly", "external"])
+def test_module_data(tmp_path, extra):
+    refused(tmp_path, module(
+        "  %n = call i64 @__mojobpf_ktime_get_ns_v1()\n  %i = and i64 %n, 1\n"
+        "  %p = getelementptr [2 x i64], ptr @table, i64 0, i64 %i\n"
+        "  %v = load i64, ptr %p" + STORE, extra=extra), "MBPF309")
+
+
+@pytest.mark.parametrize("size,fits", [(480, True), (513, False)])
+def test_stack_size(tmp_path, size, fits):
+    text = module(f"""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %i = and i64 %n, 255
+  %a = alloca [{size} x i8], align 1
+  %p = getelementptr [{size} x i8], ptr %a, i64 0, i64 %i
+  store i8 1, ptr %p
+  %b = load i8, ptr %p
+  %v = zext i8 %b to i64""" + STORE)
+    if fits:
+        accepted(tmp_path, text)
+    else:
+        refused(tmp_path, text, "MBPF310", "513 bytes", line="alloca")
+
+
+@pytest.mark.parametrize("length,fits", [
+    ("i64 128", True), ("i64 129", False), ("i64 %n", False),
+])
+def test_block_fills_never_become_library_calls(tmp_path, length, fits):
+    text = module(f"""\
+  %n = call i64 @__mojobpf_ktime_get_ns_v1()
+  %i = and i64 %n, 127
+  %a = alloca [200 x i8], align 1
+  call void @llvm.memset.p0.i64(ptr align 1 %a, i8 7, {length}, i1 false)
+  %p = getelementptr [200 x i8], ptr %a, i64 0, i64 %i
+  %b = load i8, ptr %p
+  %v = zext i8 %b to i64""" + STORE)
+    if fits:
+        accepted(tmp_path, text)
+    else:
+        refused(tmp_path, text, "MBPF304", "at once", line="@llvm.memset")
+
+
+# --- the tool's interface -----------------------------------------------------
+
+@pytest.mark.parametrize("change", [
+    {"schema_version": 2}, {"entry": ""}, {"entry": "a b"},
+    {"subprograms": "no"}, {"section": None}, {"unknown": 1},
+])
+def test_specification_is_strict(tmp_path, change):
+    result, report, output = lower(
+        tmp_path, module("  ret i32 2"), spec(**change)
+    )
+    assert result.returncode == 2 and "MBPF202" in result.stderr
+    assert report is None and not output.exists()
+
+
+def test_permissive_proof_does_not_apply(tmp_path):
+    result, report, _ = lower(
+        tmp_path, module("  ret i32 2"), None, "--permissive-proof"
+    )
+    assert result.returncode == 2 and "MBPF202" in result.stderr
+
+
+def test_other_input_targets(tmp_path):
+    text = module("  ret i32 2").replace("x86_64-unknown", "aarch64-unknown")
+    result, report, _ = lower(tmp_path, text)
+    assert result.returncode == 4
+    assert report["diagnostics"][0]["code"] == "MBPF319"
+
+
+def test_license_and_section_come_from_the_specification(tmp_path):
+    _, built = accepted(
+        tmp_path, module("  %v = add i64 1, 1" + STORE),
+        spec(kernel_license="Dual MIT/GPL", section="classifier",
+             program_type="tc"),
+    )
+    text = checked([llvm_tool("llvm-readelf"), "-S", "-p", "license",
+                    built]).stdout
+    assert "Dual MIT/GPL" in text and " classifier " in text
