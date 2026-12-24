@@ -333,8 +333,8 @@ def _descriptor_error(explanation: str) -> ProfileError:
             explanation=explanation,
             location="target.profile",
             remedy=(
-                "reinstall the mojobpf package; the generated "
-                "admission descriptor is unusable"
+                "reinstall the mojobpf package; its file %s is unusable"
+                % _admission_path()
             ),
         )
     )
