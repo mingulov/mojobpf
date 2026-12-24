@@ -30,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 
+import pytest
+
 from test_build_commands import (  # noqa: E402
     ADAPTER_OK_FIXTURE,
     run_cli,
@@ -721,6 +723,56 @@ def test_lock_pins_the_tools_that_doctor_then_qualifies():
     )
     assert code == cli_module.EXIT_ENVIRONMENT, err
     assert len(_mbpf_lines(err, "MBPF102")) == 1, err
+
+
+def _llvm_bindir(parent):
+    bindir = _strict_bindir(parent)
+    write_executable(os.path.join(bindir, "llc"), LLVM_VERSION_SCRIPT)
+    return bindir
+
+
+def test_llc_is_shown_and_locked_with_its_version():
+    parent = tempfile.mkdtemp(prefix="agree-llcversion-")
+    bindir = _llvm_bindir(parent)
+    _, out, _ = run_cli(["doctor"], path=bindir)
+    assert "tool llc: present LLVM version 22.1.8 at " in out, out
+    path = os.path.join(parent, "local.lock.json")
+    code, out, err = _lock(path, bindir)
+    assert code == cli_module.EXIT_OK, err
+    assert "  llc: LLVM version 22.1.8\n" in out, out
+    code, out, err = run_cli(
+        ["doctor", "--strict", "--lockfile", path], path=bindir
+    )
+    assert code == cli_module.EXIT_OK, (out, err)
+    assert "tool llc: present LLVM version 22.1.8 at " in out, out
+
+
+@pytest.mark.parametrize("pin, accepted", [
+    ("LLVM (http://llvm.org/):", True),
+    ("LLVM version 22.1.8", True),
+    ("LLVM version 22.1.7", False),
+    ("LLVM", False),
+])
+def test_lock_from_before_the_llc_version_still_works(pin, accepted):
+    """Up to 1.0.3 a lock has the headline of llc and not its version."""
+    parent = tempfile.mkdtemp(prefix="agree-oldlock-")
+    bindir = _llvm_bindir(parent)
+    path = os.path.join(parent, "local.lock.json")
+    assert _lock(path, bindir)[0] == cli_module.EXIT_OK
+    with open(path, encoding="utf-8") as handle:
+        document = json.load(handle)
+    document["tools"]["llc"]["version"] = pin
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(document, handle)
+    code, out, err = run_cli(
+        ["doctor", "--strict", "--lockfile", path], path=bindir
+    )
+    if accepted:
+        assert code == cli_module.EXIT_OK, (out, err)
+        assert "tool llc: present LLVM version 22.1.8 at " in out, out
+    else:
+        assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
+        assert "found version 'LLVM version 22.1.8'" in err, err
 
 
 def test_lock_pins_the_packaged_adapter():
