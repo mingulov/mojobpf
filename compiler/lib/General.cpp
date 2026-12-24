@@ -2149,7 +2149,7 @@ public:
   void optimize(Function &F, bool HasLocals, bool HasCopies) {
     // Zeros in a loop would count towards the size up to which it is unrolled.
     if (HasCopies) removeDeadStores(F);
-    hideDivisions(F, /*OfInputs=*/true);
+    hideDivisionsOfInputs(F);
     unrollLoops(F);
     showDivisions(F);
     if (HasLocals) removeDeadStores(F);
@@ -2158,14 +2158,13 @@ public:
     expandSignedMinMax(F);
     compareUnsigned(F);
     addressWhereUsed(F);
-    hideDivisions(F, /*OfInputs=*/false);
+    hideDivisions(F);
     hideStackOffsets(F);
     putLoopHeadsFirst(F);
   }
 
 private:
   const Triple Target{"bpfel-unknown-none"};
-  static constexpr StringLiteral HiddenDivision{"mojobpf-division"};
 
   Error retarget() {
     if (auto E = createMachine()) return E;
@@ -2444,32 +2443,46 @@ private:
 
   // LLVM drops a limit that changes nothing, such as the mask in "n % 10 & 15"
   // or the check "n % 10 < 10". Up to Linux 6.18 the kernel knows nothing about
-  // the result of a division and needs the limit. So hide from llc and from the
-  // passes that unroll loops what they know, with an empty template. For the
-  // latter only OfInputs: a divided loop counter becomes a constant.
-  void hideDivisions(Function &F, bool OfInputs) {
-    for (Instruction &I : make_early_inc_range(instructions(F))) {
-      if (I.getOpcode() != Instruction::UDiv && I.getOpcode() != Instruction::URem) continue;
-      if (OfInputs && !dependsOnInput(I)) continue;
-      IRBuilder<> B(I.getNextNode());
+  // the result of a division and needs the limit. So hide from llc what it
+  // knows, with an empty template.
+  void hideDivisions(Function &F) {
+    replaceDivisions(F, [](IRBuilder<> &B, Instruction &I) {
       Type *Wide = I.getType()->getIntegerBitWidth() > 32 ? B.getInt64Ty() : B.getInt32Ty();
       auto *Same = FunctionType::get(Wide, {Wide}, false);
-      SmallVector<Use *, 8> Uses(make_pointer_range(I.uses()));
-      auto *Hidden = B.CreateCall(InlineAsm::get(Same, "", "=r,0", /*hasSideEffects=*/false),
-                                  B.CreateZExt(&I, Wide));
-      if (OfInputs) Hidden->addFnAttr(Attribute::get(M.getContext(), HiddenDivision));
-      Value *Narrow = B.CreateTrunc(Hidden, I.getType());
-      for (Use *U : Uses) U->set(Narrow);
-    }
+      auto *Hidden = InlineAsm::get(Same, "", "=r,0", /*hasSideEffects=*/false);
+      return B.CreateTrunc(B.CreateCall(Hidden, B.CreateZExt(&I, Wide)), I.getType());
+    });
+  }
+
+  // The same for the passes that unroll loops. A template would count as a call
+  // there, so that fewer loops are unrolled; an annotation costs nothing. A
+  // divided loop counter stays visible, because it becomes a constant.
+  void hideDivisionsOfInputs(Function &F) {
+    replaceDivisions(F, [](IRBuilder<> &B, Instruction &I) -> Value * {
+      if (!dependsOnInput(I)) return &I;
+      Constant *None = ConstantPointerNull::get(B.getPtrTy());
+      return B.CreateIntrinsic(Intrinsic::annotation, {I.getType(), B.getPtrTy()},
+                               {&I, None, None, B.getInt32(0)});
+    });
   }
 
   // compareUnsigned needs to know that a quotient is not negative.
   void showDivisions(Function &F) {
     for (Instruction &I : make_early_inc_range(instructions(F))) {
-      auto *Call = dyn_cast<CallInst>(&I);
-      if (!Call || !Call->hasFnAttr(HiddenDivision)) continue;
+      auto *Call = dyn_cast<IntrinsicInst>(&I);
+      if (!Call || Call->getIntrinsicID() != Intrinsic::annotation) continue;
       Call->replaceAllUsesWith(Call->getArgOperand(0));
       Call->eraseFromParent();
+    }
+  }
+
+  void replaceDivisions(Function &F, function_ref<Value *(IRBuilder<> &, Instruction &)> Make) {
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      if (I.getOpcode() != Instruction::UDiv && I.getOpcode() != Instruction::URem) continue;
+      SmallVector<Use *, 8> Uses(make_pointer_range(I.uses()));
+      IRBuilder<> B(I.getNextNode());
+      Value *New = Make(B, I);
+      for (Use *U : Uses) U->set(New);
     }
   }
 

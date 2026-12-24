@@ -2097,6 +2097,47 @@ done:
     assert len(limits) >= 4
 
 
+REMAINDERS, MORE = 5, 5
+
+
+def test_remainders_do_not_keep_a_loop_from_being_unrolled(tmp_path):
+    # The loop is almost as large as the largest that is unrolled.
+    last = REMAINDERS + MORE
+    steps = "".join(f"""
+  %a{n} = add i64 %t, %sum{n}
+  %b{n} = trunc i64 %a{n} to i32
+  %x{n} = urem i32 %b{n}, {2 * n + 7}
+  %y{n} = zext i32 %x{n} to i64
+  %sum{n + 1} = add i64 %sum{n}, %y{n}""" for n in range(REMAINDERS))
+    steps += "".join(f"""
+  %z{n} = lshr i64 %sum{n}, 3
+  %sum{n + 1} = xor i64 %sum{n}, %z{n}""" for n in range(REMAINDERS, last))
+    text = module(f"""
+  %t = call i64 @__mojobpf_ktime_get_ns_v1()
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %next, %loop ]
+  %sum0 = phi i64 [ 0, %start ], [ %sum{last}, %loop ]{steps}
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 4
+  br i1 %more, label %loop, label %done
+done:
+  %v = add i64 %sum{last}, 0{STORE}""")
+    _, built = accepted(tmp_path, text)
+    machine = Machine(built)
+    total = 0
+    for _ in range(4):
+        for n in range(REMAINDERS):
+            total += (KTIME + total & 0xFFFFFFFF) % (2 * n + 7)
+        for n in range(REMAINDERS, last):
+            total ^= total >> 3
+    assert machine.run(bytes(64)) == 2
+    assert machine.read_map("m") == {1: total}
+    back = [op for op, _, offset, _ in machine.code
+            if op & 7 in (5, 6) and op != 0x85 and offset < 0]
+    assert back == [], "the loop is not unrolled"
+
+
 def test_divided_counter_of_an_unrolled_loop_is_a_constant(tmp_path):
     text = module(f"""
   %t = call i64 @__mojobpf_ktime_get_ns_v1()
