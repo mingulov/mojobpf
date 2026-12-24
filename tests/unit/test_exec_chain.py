@@ -359,7 +359,8 @@ def test_capture_rejects_env_prefix_commands():
     # rejected, with the uncaptured executable named in the
     # note. Covers single and multiple prefixes, empty and
     # quoted values, and prefixes on the exec line itself.
-    with tempfile.TemporaryDirectory(prefix="exec-chain-envprefix-") as root:
+    # A short path in /tmp: the note quotes only the start of a line.
+    with tempfile.TemporaryDirectory(prefix="env-", dir="/tmp") as root:
         binary = os.path.join(root, "tool.bin")
         with open(binary, "wb") as handle:
             handle.write(b"\x7fELF" + b"\x00" * 60)

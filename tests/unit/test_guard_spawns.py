@@ -868,7 +868,7 @@ def test_shared_tmp_top_level_script_is_unowned(lanes, tmp_path):
     # /tmp itself is world-writable: a script placed directly in
     # it is not test-owned and refuses.
     import tempfile
-    fd, name = tempfile.mkstemp(prefix='unowned-top-')
+    fd, name = tempfile.mkstemp(prefix='unowned-top-', dir='/tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             handle.write('#!/bin/sh\necho should-not-run\n')
@@ -964,7 +964,7 @@ def test_empty_path_entry_resolves_cwd_and_screens(lanes, tmp_path):
     # An empty PATH entry means cwd to execvp; the guard must
     # resolve (and screen) the same bytes the kernel runs.
     import tempfile
-    zone = Path(tempfile.mkdtemp(prefix='empty-path-'))
+    zone = Path(tempfile.mkdtemp(prefix='empty-path-', dir='/tmp'))
     zone.chmod(0o755)
     script = zone / 'pwn'
     script.write_text('#!/bin/sh\necho should-not-run\n')
