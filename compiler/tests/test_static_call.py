@@ -57,7 +57,9 @@ from mojobpf.inspect import (  # noqa: E402
 EXAMPLE_DIR = os.path.join(
     REPO_ROOT, "examples", "subprog_call"
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 PIXI_BIN = os.path.join(REPO_ROOT, ".pixi", "envs", "default", "bin")
 UAPI_HEADER = "/usr/include/linux/bpf.h"
@@ -75,7 +77,6 @@ CALL_OFFSET = 0x38
 CALLEE = "decide"
 
 DESCRIPTOR_PATHS = (
-    os.path.join(REPO_ROOT, "compiler", "admission.json"),
     os.path.join(
         REPO_ROOT, "src", "mojobpf", "resources", "adapter",
         "admission.json",

@@ -3,7 +3,7 @@
 
 Builds ``examples/tracepoint_counter/counter.mojo`` through the
 genuine pipeline (``mojo build --emit llvm`` with the packaged SDK
-on the import path -> ``compiler/mojo_ir_adapter.py`` ->
+on the import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``) and asserts the resulting object
 is a conventional BPF relocatable for one tracepoint program:
 EM_BPF machine type, exactly one executable section
@@ -44,7 +44,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import mojo_ir_adapter as adapter  # noqa: E402
@@ -64,7 +66,9 @@ MUTANT_SOURCE = os.path.join(
     "counter_tgid_mutated.mojo",
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # Independent direct-path pins for the committed counter. The
 # build-driver suite pins the same bytes through build_project;

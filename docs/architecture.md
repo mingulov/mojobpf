@@ -14,7 +14,7 @@ such a pointer is unproven.
 ```text
 Mojo source
   -> Mojo frontend IR (`mojo build --emit llvm`)
-  -> exact-match adapter (`compiler/mojo_ir_adapter.py`)
+  -> exact-match adapter (`src/mojobpf/resources/adapter/mojo_ir_adapter.py`)
   -> BPF backend (`llc -mtriple=bpfel -mcpu=v3 -filetype=obj`)
   -> standard ELF object
   -> unmodified libbpf/bpftool
@@ -61,7 +61,7 @@ file so reviewers can diff them
 `tests/ir/test_helper_lowering.py::test_delete_lowers_to_helper_3`,
 `tests/ir/test_adapter_validation.py::test_tracepoint_adapt_lowers_only_callees`,
 `tests/ir/test_helper_lowering.py::test_event_lowered_callee_lines`,
-`compiler/audit.py` `LOWERED_CALLEE`). There is no
+`src/mojobpf/resources/adapter/audit.py` `LOWERED_CALLEE`). There is no
 source-to-C translation, no hidden C kernel code, and no runtime stub.
 
 Concretely, from the repository root with the project Mojo environment
@@ -72,7 +72,7 @@ mojo build --emit llvm \
     --target-cpu znver4 \
     --target-features +adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,+avx512dq,+avx512f,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vl,+avx512vnni,+avx512vpopcntdq,+bmi,+bmi2,+clflushopt,+clwb,+clzero,+crc32,+cx16,+cx8,+f16c,+fma,+fsgsbase,+fxsr,+gfni,+invpcid,+lzcnt,+mmx,+movbe,+mwaitx,+pclmul,+pku,+popcnt,+prfchw,+rdpid,+rdpru,+rdrnd,+rdseed,+sahf,+sha,+shstk,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+sse4a,+ssse3,+vaes,+vpclmulqdq,+wbnoinvd,+x87,+xsave,+xsavec,+xsaveopt,+xsaves \
     -o out/xdp_pass.ll examples/xdp_pass/xdp_pass.mojo
-python3 compiler/mojo_ir_adapter.py --input out/xdp_pass.ll \
+python3 src/mojobpf/resources/adapter/mojo_ir_adapter.py --input out/xdp_pass.ll \
     --output out/xdp_pass.bpf.ll
 llc -mtriple=bpfel -mcpu=v3 -filetype=obj out/xdp_pass.bpf.ll \
     -o out/xdp_pass.bpf.o
@@ -211,7 +211,7 @@ demonstrated in a Linux guest; each bullet names its proof.
   deletions over dense keys 0 to N-1 (never mixed with pairs in
   one program), and per-CPU twins of the pair, delete, and
   combined shapes; anything else is rejected with a named
-  diagnostic (`compiler/audit.py` `_check_counts`,
+  diagnostic (`src/mojobpf/resources/adapter/audit.py` `_check_counts`,
   `tests/ir/test_adapter_validation.py`,
   `tests/compile/test_subset_rejection.py`,
   `tests/ir/test_audit.py`).
@@ -658,14 +658,14 @@ of them is implied by the results above:
   frontend emits. Hand-written IR with constant-folded store
   operands is outside the qualified boundary; rejecting such
   operands at an earlier check is recorded future hardening
-  (`compiler/audit.py`).
+  (`src/mojobpf/resources/adapter/audit.py`).
 - Taint-blind comparison predicates: the `MBPF316` pointer-store
   check treats `icmp`/`fcmp` results as untainted by design (a
   comparison yields a one-bit predicate rather than an address,
   which the null-check pattern relies on), so bit-by-bit
   exfiltration through comparison predicates is outside the
   rule. This is an accepted analysis limitation, not a proven
-  absence (`compiler/audit.py`).
+  absence (`src/mojobpf/resources/adapter/audit.py`).
 - The stack-slot and int-to-pointer cast assembly spellings are
   version-specific workarounds for the Mojo-1.1.0/LLVM-21
   lifetime-marker skew, qualified under the pinned Mojo 1.2.0

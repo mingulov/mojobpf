@@ -93,7 +93,9 @@ HOLDER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "tracepoint_attach.c"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402

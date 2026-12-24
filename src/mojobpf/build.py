@@ -3,7 +3,7 @@
 
 :func:`build_project` drives the validated three-step route for every
 program in a manifest: the Mojo frontend (``mojo build --emit llvm``),
-the versioned adapter service (``compiler/adapter_service.py`` fed one
+the versioned adapter service (``adapter_service.py`` fed one
 JSON request per program), and the LLVM backend (``llc -mtriple=bpfel
 -mcpu=v3 -filetype=obj``). Every subprocess runs from an argument
 array (never a shell), with a timeout, bounded streaming capture, and
@@ -464,7 +464,7 @@ KEEP_BLOCK_ORDER = ("-disable-block-placement", "-disable-branch-fold")
 _MIR_FIXEDSTACK_EMPTY_RE = re.compile(r"^fixedStack:\s*\[\]", re.M)
 
 # Lowered helper callee markers identifying map-mode adapted IR.
-# Must equal the ``LOWERED_CALLEE`` values in compiler/audit.py; the
+# Must equal the ``LOWERED_CALLEE`` values in audit.py; the
 # pipeline suite cross-checks this by loading both files.
 LOWERED_CALLEE_MARKERS = (
     "inttoptr (i64 1 to ptr)",
@@ -482,13 +482,13 @@ LOWERED_CALLEE_MARKERS = (
 )
 
 # Inline-assembly marker identifying per-CPU adapted IR: the kind
-# tag shape in compiler/audit.py ties the loaded map address to
+# tag shape in audit.py ties the loaded map address to
 # its result through an empty template. Array programs carry no
 # such line; per-CPU programs carry one per map-address load.
 KINDTAG_MARKER = 'call i64 asm "", "=r,0"(i64 %'
 
 # Inline-assembly marker identifying hash adapted IR: the hash
-# tag shape in compiler/audit.py ties the loaded map address to
+# tag shape in audit.py ties the loaded map address to
 # its result through an empty template with the sideeffect
 # marker. Only hash programs carry such a line (one per
 # map-address load); the spelling is disjoint from the per-CPU
@@ -497,7 +497,7 @@ KINDTAG_MARKER = 'call i64 asm "", "=r,0"(i64 %'
 HASHTAG_MARKER = 'call i64 asm sideeffect "", "=r,0"(i64 %'
 
 # Inline-assembly marker identifying LRU adapted IR: the LRU tag
-# shape in compiler/audit.py ties the loaded map address to its
+# shape in audit.py ties the loaded map address to its
 # result through an empty template with the sideeffect marker
 # and a memory clobber. Only LRU programs carry such a line
 # (one per map-address load); the spelling is disjoint from the
@@ -507,7 +507,7 @@ HASHTAG_MARKER = 'call i64 asm sideeffect "", "=r,0"(i64 %'
 LRUTAG_MARKER = 'call i64 asm sideeffect "", "=r,0,~{memory}"(i64 %'
 
 # Inline-assembly marker identifying per-CPU-hash adapted IR: the
-# per-CPU-hash tag shape in compiler/audit.py ties the loaded map
+# per-CPU-hash tag shape in audit.py ties the loaded map
 # address to its result through an empty template with a memory
 # clobber but no sideeffect marker. Only per-CPU-hash programs
 # carry such a line (one per map-address load); the spelling is
@@ -532,7 +532,7 @@ EVENTSLOT_MARKER = '"r0 = r10\\0Ar0 += -64"'
 # body lines byte-identically outside the admitted callee edits,
 # so the audited computation reaches classification verbatim;
 # only uprobe programs carry this line, exactly once. Must equal
-# the ``UPROBE_CTX_GEP_RE`` spelling in compiler/audit.py; the
+# the ``UPROBE_CTX_GEP_RE`` spelling in audit.py; the
 # uprobe structure suite pins the adapted-IR side of that
 # agreement.
 UPROBE_CTXREAD_MARKER = (
@@ -547,7 +547,7 @@ UPROBE_PARSED_CTXREAD_MARKER = (
 )
 
 # Qualified ring-buffer sizes in bytes. Must equal
-# ``RINGBUF_SIZES`` in compiler/audit.py and the profile's
+# ``RINGBUF_SIZES`` in audit.py and the profile's
 # allowed ring-buffer sizes; the build-command suite
 # cross-checks the three spellings.
 RINGBUF_SIZES = (4096, 131072)
@@ -1373,9 +1373,8 @@ def default_adapter_path() -> str:
     This resolves through this package's own resources, never the
     caller's working directory, so the installed CLI builds without
     repository-relative paths. An explicit ``adapter_path`` still
-    selects any other service; the packaged copy is byte-identical
-    to ``compiler/adapter_service.py`` (the wheel suite pins the
-    sync), with its sibling modules packaged alongside it.
+    selects any other service. The service's sibling modules are
+    packaged beside it.
     """
     return os.path.join(
         os.path.dirname(os.path.abspath(__file__)),

@@ -39,7 +39,6 @@ REPO_ROOT = os.path.dirname(
 sys.path.insert(
     0, os.path.join(REPO_ROOT, "tests", "harness")
 )
-import mirror_sync  # noqa: E402
 import packaging_source  # noqa: E402
 from pathlib import Path
 import json
@@ -99,11 +98,6 @@ PINNED_SCHEMA_DATA = (
     ("evidence.schema.json", "evidence.schema.json"),
     ("manifest.schema.json", "manifest.schema.json"),
 )
-
-# Wheel path -> tree path for byte-identity checks. The table
-# lives in tests/harness/mirror_sync.py so the fast mirror check
-# and this wheel contract pin the same pairs.
-SYNCED_FILES = mirror_sync.SYNCED_FILES
 
 # Substrings that must never appear in any wheel entry name.
 BANNED_NAME_PARTS = (
@@ -312,25 +306,11 @@ def test_adapter_sync():
         "mojobpf/resources/adapter/mojo_ir_adapter.py",
         "mojobpf/resources/adapter/target_proof_table.json",
     ]
-    for shipped, source in SYNCED_FILES:
+    for name, shipped in dist_files.items():
         with open(
-            os.path.join(REPO_ROOT, source), "rb"
+            os.path.join(REPO_ROOT, "src", name), "rb"
         ) as handle:
-            assert wheel_bytes(shipped) == handle.read(), shipped
-    with open(
-        os.path.join(REPO_ROOT, "compiler", "admission.json"), "rb"
-    ) as handle:
-        assert wheel_bytes(
-            "mojobpf/resources/adapter/admission.json"
-        ) == handle.read(), "admission.json"
-    # The tree's packaged copy is the same bytes too: one source
-    # of truth (compiler/), one distributed copy, pinned in sync
-    # by the shared helper (also enforced wheel-free by the fast
-    # mirror check).
-    try:
-        mirror_sync.check_tree_mirrors(REPO_ROOT)
-    except mirror_sync.MirrorDriftError as exc:
-        raise AssertionError(str(exc))
+            assert shipped == handle.read(), name
 
 
 def test_sdk_sources_sync():

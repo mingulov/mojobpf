@@ -2262,7 +2262,9 @@ def test_spawned_environment_strips_injection_variables():
 def _host_contract_lines():
     root = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(os.path.dirname(root))
-    path = os.path.join(root, "compiler", "mojo_ir_adapter.py")
+    path = os.path.join(
+        root, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+    )
     spec = importlib.util.spec_from_file_location(
         "mojo_ir_adapter_contract", path
     )

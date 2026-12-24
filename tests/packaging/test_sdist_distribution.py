@@ -125,10 +125,6 @@ def test_packaging_source_ignores_ancestor_git(tmp_path):
     assert packaging_source.snapshot_source(ancestor) == before
 
 
-# NOTE (staged scope): preservation/canary tests (adapter +
-# native-install coupled) return with the deferred installed-v2
-# feature package.
-
 def checked(argv, *, cwd, env=None):
     result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True,
                             text=True, timeout=600)
@@ -187,7 +183,6 @@ def test_all_archive_markdown_links_resolve(distribution):
 
 def assert_native_fixture_inventory(source):
     required = ["tests/harness/packaging_source.py",
-                "tests/packaging/test_adapter_generation.py",
                 "tests/compile/probe.mojo", "tests/compile/map_roundtrip.mojo",
                 "tests/compile/map_roundtrip_mutated.mojo", "tests/ir/test_audit.py",
                 "tests/reference_c/xdp_classifier_ref.bpf.c",
@@ -340,7 +335,7 @@ def test_archive_lock_regeneration_inputs_runnable_without_checkout(distribution
                                  "--kind", "toolchains",
                                  "--inventory", "missing-inventory.json",
                                  "--pixi-lock", "pixi.lock",
-                                 "--adapter-dir", "compiler",
+                                 "--adapter-dir", "src/mojobpf/resources/adapter",
                                  "--out", "out.lock.json",
                                  "--report", "out.report.json"])
     assert result.returncode == 2, (result.stdout, result.stderr)
@@ -357,8 +352,7 @@ import hashlib, importlib, json, sys
 from pathlib import Path
 root = Path.cwd().resolve()
 sys.path.insert(0, str(root / 'tests/packaging'))
-names = ['test_adapter_generation', 'test_wheel_contents',
-         'test_sdist_distribution']
+names = ['test_wheel_contents', 'test_sdist_distribution']
 origins = {}
 for name in names:
     module = importlib.import_module(name)
@@ -382,7 +376,6 @@ raise SystemExit(pytest.main(['--collect-only', '-q'] +
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "archive packaging origins " in result.stdout
     for module, node in (
-        ("test_adapter_generation", "test_wheel_build_regenerates_stale_copies"),
         ("test_wheel_contents", "test_payload_pinned_exact"),
         ("test_sdist_distribution", "test_packaging_source_ignores_ancestor_git"),
     ):
@@ -410,7 +403,6 @@ def test_archive_missing_packaging_helper_fails_collection(distribution):
     helper.unlink()
     result = run_archive_python(work, exported, damaged, [
         "-m", "pytest", "--collect-only", "-q",
-        "tests/packaging/test_adapter_generation.py",
         "tests/packaging/test_wheel_contents.py",
         "tests/packaging/test_sdist_distribution.py",
     ])

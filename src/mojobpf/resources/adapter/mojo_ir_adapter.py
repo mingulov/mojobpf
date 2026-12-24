@@ -6,7 +6,7 @@ Pipeline position: ``mojo build --emit llvm`` (raw host IR) -> this adapter
 input must be real frontend output; the raw file is preserved alongside the
 adapted file so reviewers can diff them.
 
-All checks live in ``compiler/audit.py``; this module owns only the
+All checks live in ``audit.py``; this module owns only the
 enumerated transform below and delegates every validation to it. The
 transform makes exactly these edits, each by exact match on known
 lines (any mismatch fails loudly, so a reviewer can enumerate every

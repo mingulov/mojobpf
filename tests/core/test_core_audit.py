@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Core audit: the relocation shapes validate and every other refuses.
 
-Drives ``compiler/audit.py`` over the genuine frontend output for
+Drives ``audit.py`` over the genuine frontend output for
 ``tests/core/core_read.mojo`` (which must validate as mode
 ``"core"`` with exactly the frozen core count vector) and over
 mutations of that genuine IR, one per prohibited relocation
@@ -36,7 +36,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import audit

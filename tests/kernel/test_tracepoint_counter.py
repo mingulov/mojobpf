@@ -96,7 +96,9 @@ HOLDER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "harness", "tracepoint_attach.c"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # The guest must test exactly the qualified bytes.
 TRACEPOINT_OBJECT_HASH = (
@@ -120,7 +122,7 @@ MUTANT_OBJECT_HASH_PARSED = (
 # route must earn its own builder.
 GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
 # Lowering model contract, pinned with
-# compiler/adapter_service.py LOWER_MODEL_ID; a skew fails
+# adapter_service.py LOWER_MODEL_ID; a skew fails
 # loudly at spec parse, never as a silent mismatch.
 GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 

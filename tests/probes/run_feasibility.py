@@ -6,7 +6,7 @@ checkout: clones this repository at its current commit into a new temporary
 directory, runs a fresh ``pixi install`` there, executes the four proof
 suites (two structural suites plus two in-kernel suites) inside that
 directory, then rebuilds both canonical objects through the genuine
-pipeline (``mojo build --emit llvm`` -> ``compiler/mojo_ir_adapter.py`` ->
+pipeline (``mojo build --emit llvm`` -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``) and compares every intermediate hash
 against the pinned values below.
 
@@ -330,7 +330,9 @@ def run_suites(clone, env):
 def rebuild_and_compare(parent, clone, env):
     workdir = os.path.join(parent, "hashcheck")
     os.mkdir(workdir)
-    adapter = os.path.join(clone, "compiler", "mojo_ir_adapter.py")
+    adapter = os.path.join(
+        clone, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+    )
     sdk_include = os.path.join(clone, "src", "mojobpf", "resources", "sdk")
     rows = []
     for program, pins in EXPECTED_PINS.items():

@@ -25,8 +25,12 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
-SIBLING = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
+SIBLING = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 
 class EnvironmentFailure(Exception):

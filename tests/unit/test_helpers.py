@@ -52,7 +52,9 @@ from mojobpf.manifest import lookup_profile  # noqa: E402
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-AUDIT_PATH = os.path.join(REPO_ROOT, "compiler", "audit.py")
+AUDIT_PATH = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "audit.py"
+)
 
 # The full pinned table: (helper ID, kernel symbol, GPL-only, profiles).
 PINNED_TABLE = (

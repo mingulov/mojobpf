@@ -3,7 +3,7 @@
 
 Builds every ``tests/compile/packet_*.mojo`` fixture through the
 genuine pipeline (``mojo build --emit llvm`` with the packaged SDK on
-the import path -> ``compiler/mojo_ir_adapter.py`` ->
+the import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``) and asserts three things. First, each
 fixture passes the unmodified adapter audit as the classifier shape
 (the audit file itself is untouched: the packet programs reuse the
@@ -49,9 +49,13 @@ from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 import audit  # noqa: E402
 
 EM_BPF = 247

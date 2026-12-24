@@ -36,10 +36,9 @@ need GPL coverage, which the license gates in
 
 The registry below is the authoritative admission source, but
 runtime admission reads the generated descriptor, not these
-literals: ``tools/generate_adapter_resources.py`` derives
-``admission.json`` from ``SUPPORTED_PROFILES`` at build time and
-ships the same bytes beside the adapter service in both lanes
-(``compiler/`` and the packaged ``resources/adapter/`` copy).
+literals: ``tools/generate_admission.py`` derives the committed
+``admission.json`` beside the adapter service from
+``SUPPORTED_PROFILES``, and a test refuses drift between the two.
 :func:`lookup_profile` reads the packaged descriptor fresh on
 every call, and the adapter subprocess reads its own sibling
 copy, so host lookup and adapter admit exactly the same
@@ -215,7 +214,7 @@ SUPPORTED_PROFILES: dict[str, TargetProfile] = {
     # socket and TC entries export the classifier shape and the
     # skb shape (one skb helper call plus its key slot); every
     # other shape stays pinned to its established entry (see
-    # the entry/family rule in compiler/audit.py).
+    # the entry/family rule in audit.py).
     "linux-bpfel-v3-net": TargetProfile(
         profile_id="linux-bpfel-v3-net",
         byte_order="little",
@@ -351,9 +350,9 @@ STABLE_PROFILE_IDS = (
 )
 
 # Generated admission descriptor (see
-# ``tools/generate_adapter_resources.py``): the runtime admission
-# artifact derived from ``SUPPORTED_PROFILES`` and shipped
-# byte-identically beside the adapter service in both lanes.
+# ``tools/generate_admission.py``): the runtime admission artifact
+# derived from ``SUPPORTED_PROFILES`` and shipped beside the adapter
+# service.
 ADMISSION_FILENAME = "admission.json"
 ADMISSION_SCHEMA_VERSION = 1
 

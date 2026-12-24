@@ -4,7 +4,7 @@
 Builds the packet-classifier, invocation-counter, and combined
 packet-counter demos plus the independent C reference through
 their genuine pipelines (Mojo: ``mojo build --emit llvm`` with the
-packaged SDK on the import path -> ``compiler/mojo_ir_adapter.py``
+packaged SDK on the import path -> ``mojo_ir_adapter.py``
 -> ``llc -mtriple=bpfel -mcpu=v3``; C: pinned ``clang
 --target=bpf -O2 -g``), then boots one disposable Linux guest and
 runs the full 68-frame corpus (33 fixed frames, 32 seeded frames, 3
@@ -105,7 +105,9 @@ REGRESSION_DIR = os.path.join(
 )
 REGRESSION_MANIFEST = os.path.join(REGRESSION_DIR, "manifest.json")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 
 XDP_DROP = 1
@@ -124,7 +126,7 @@ VNG_TIMEOUT = 1500
 # builder.
 GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
 # Lowering model contract, pinned with
-# compiler/adapter_service.py LOWER_MODEL_ID; a skew fails
+# adapter_service.py LOWER_MODEL_ID; a skew fails
 # loudly at spec parse, never as a silent mismatch.
 GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 

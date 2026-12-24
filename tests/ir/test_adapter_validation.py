@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Controls for the Mojo IR adapter validator.
 
-Feeds ``compiler/mojo_ir_adapter.validate`` minimal IR modules with one
+Feeds ``mojo_ir_adapter.validate`` minimal IR modules with one
 of the restricted single-entrypoint shapes (classifier, map round
 trip, or tracepoint counter here; the combined shape's positives
 and negatives live in ``tests/ir/test_audit.py``), mutated one way
@@ -25,7 +25,9 @@ import sys
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 
 import mojo_ir_adapter as adapter
 

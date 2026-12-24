@@ -5,7 +5,7 @@ Builds ``tests/compile/maps_roundtrip_named.mojo`` (the round trip
 through the named ``BPF_ANY`` spelling) plus the out-of-bounds and
 unchecked negatives through the genuine pipeline (``mojo build --emit
 llvm`` with the packaged SDK on the import path ->
-``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``),
+``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``),
 then boots one disposable Linux guest and drives the one-entry array
 map lifecycle with unmodified bpftool:
 
@@ -65,7 +65,9 @@ ARRAY_SOURCE = os.path.join(COMPILE_DIR, "maps_roundtrip_named.mojo")
 OOB_SOURCE = os.path.join(COMPILE_DIR, "map_oob.mojo")
 UNCHECKED_SOURCE = os.path.join(COMPILE_DIR, "map_unchecked.mojo")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 
 XDP_PASS = 2
@@ -81,7 +83,7 @@ VNG_TIMEOUT = 900
 # route must earn its own builder.
 GUEST_ROUTE = os.environ.get("MOJOBPF_GUEST_ROUTE", "lane-a")
 # Lowering model contract, pinned with
-# compiler/adapter_service.py LOWER_MODEL_ID; a skew fails
+# adapter_service.py LOWER_MODEL_ID; a skew fails
 # loudly at spec parse, never as a silent mismatch.
 GUEST_MODEL_ID = "mojo-1.2.0-x86_64-bpfel-v3-minimal-v1"
 

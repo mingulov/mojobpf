@@ -51,7 +51,9 @@ CLASSIFIER_SOURCE = os.path.join(CLASSIFIER_DIR, "classifier.mojo")
 CLASSIFIER_MUTATED = os.path.join(CLASSIFIER_DIR, "classifier_mutated.mojo")
 COUNTER_SOURCE = os.path.join(COUNTER_DIR, "counter.mojo")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 PACKETS_SUITE = os.path.join(
     REPO_ROOT, "tests", "differential", "test_packets.py"
 )
@@ -67,7 +69,9 @@ REGRESSION_MANIFEST = os.path.join(
     "manifest.json",
 )
 
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 import audit  # noqa: E402
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))

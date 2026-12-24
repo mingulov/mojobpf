@@ -78,7 +78,9 @@ COUNTER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "tracepoint_counter", "counter.mojo"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))

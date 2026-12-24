@@ -4,7 +4,7 @@
 Builds the packet fixtures (``tests/compile/packet_*.mojo``) and the
 scalar-boundary fixtures (``tests/compile/scalar_*.mojo``) through
 the genuine pipeline (``mojo build --emit llvm`` with the packaged
-SDK on the import path -> ``compiler/mojo_ir_adapter.py`` ->
+SDK on the import path -> ``mojo_ir_adapter.py`` ->
 ``llc -mtriple=bpfel -mcpu=v3``), then boots one disposable Linux
 guest and executes the kernel test-run entry
 (``tests/harness/bpf_test_run.py``, contract revision 2, used as-is)
@@ -81,7 +81,9 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 COMPILE_DIR = os.path.join(REPO_ROOT, "tests", "compile")
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 
 XDP_DROP = 1

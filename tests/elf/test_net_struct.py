@@ -4,7 +4,7 @@
 Builds ``examples/socket_classifier/socket.mojo`` and
 ``examples/tc_classifier/tc.mojo`` through the genuine pipeline
 (``mojo build --emit llvm`` with the packaged SDK on the import path
--> ``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
+-> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
 -mcpu=v3``) and asserts each resulting object is a conventional
 mapless BPF relocatable for one program: EM_BPF machine type,
 exactly one executable section (``socket`` / ``classifier``)
@@ -36,7 +36,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-sys.path.insert(0, os.path.join(REPO_ROOT, "compiler"))
+sys.path.insert(
+    0, os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "adapter")
+)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 import mojo_ir_adapter as adapter  # noqa: E402
@@ -57,7 +59,9 @@ LOADMAP_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "tc_loadmap.mojo"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # Independent direct-path pins for the committed classifiers,
 # observed from genuine pipeline builds whose layout and profile

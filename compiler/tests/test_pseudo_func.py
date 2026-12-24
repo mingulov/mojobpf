@@ -59,7 +59,9 @@ CORE_SOURCE = os.path.join(
 EXAMPLE_DIR = os.path.join(
     REPO_ROOT, "examples", "subprog_call"
 )
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 PIXI_BIN = os.path.join(REPO_ROOT, ".pixi", "envs", "default", "bin")
 UAPI_HEADER = "/usr/include/linux/bpf.h"

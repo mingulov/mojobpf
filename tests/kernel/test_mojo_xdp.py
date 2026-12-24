@@ -3,7 +3,7 @@
 
 Builds ``examples/xdp_pass/xdp_pass.mojo`` and its single-line mutation
 through the genuine pipeline (``mojo build --emit llvm`` ->
-``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``), then
+``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``), then
 boots one disposable Linux guest and executes the kernel test-run entry
 (``tests/harness/bpf_test_run.py``, contract revision 2, used as-is)
 against three packet
@@ -51,7 +51,9 @@ from mojobpf.build import FRONTEND_TARGET_FLAGS  # noqa: E402
 EXAMPLE_DIR = os.path.join(REPO_ROOT, "examples", "xdp_pass")
 BASE_SOURCE = os.path.join(EXAMPLE_DIR, "xdp_pass.mojo")
 MUTATED_SOURCE = os.path.join(EXAMPLE_DIR, "xdp_pass_mutated.mojo")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 
 XDP_DROP = 1

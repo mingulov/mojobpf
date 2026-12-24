@@ -20,7 +20,7 @@ Layout:
 - `tests/compile/`, `tests/ir/`, `tests/elf/`, `tests/kernel/`: source, ABI, artifact and real behavior proofs.
 - `src/mojobpf/`: Python 3.11+ build driver, manifest, diagnostics, inspection and provenance.
 - `src/mojobpf/resources/sdk/mojobpf/`: packaged Mojo SDK source.
-- `compiler/`: small matching-LLVM C++ adapter plus the exact-match Python adapter it mirrors.
+- `compiler/`: small matching-LLVM C++ lowerer.
 - `examples/`, `docs/`, `schemas/`, `ci/`: reproducible examples, public contracts, versioned metadata and qualified test environments.
 
 Do not expand the CLI, SDK, or profile surface without the proofs below. External applications consume an installed package through public interfaces and have independent repositories. Keep their logic out of compiler internals.

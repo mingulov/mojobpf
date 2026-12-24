@@ -99,7 +99,7 @@ mojo build --emit llvm \
     --target-features +adx,+aes,+avx,+avx2,+avx512bf16,+avx512bitalg,+avx512bw,+avx512cd,+avx512dq,+avx512f,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vl,+avx512vnni,+avx512vpopcntdq,+bmi,+bmi2,+clflushopt,+clwb,+clzero,+crc32,+cx16,+cx8,+f16c,+fma,+fsgsbase,+fxsr,+gfni,+invpcid,+lzcnt,+mmx,+movbe,+mwaitx,+pclmul,+pku,+popcnt,+prfchw,+rdpid,+rdpru,+rdrnd,+rdseed,+sahf,+sha,+shstk,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+sse4a,+ssse3,+vaes,+vpclmulqdq,+wbnoinvd,+x87,+xsave,+xsavec,+xsaveopt,+xsaves \
     -I src/mojobpf/resources/sdk \
     -o out/uprobe.ll examples/uprobe_counter/counter.mojo
-python3 compiler/mojo_ir_adapter.py --input out/uprobe.ll \
+python3 src/mojobpf/resources/adapter/mojo_ir_adapter.py --input out/uprobe.ll \
     --output out/uprobe.bpf.ll
 llc -mtriple=bpfel -mcpu=v3 -filetype=obj out/uprobe.bpf.ll \
     -o out/uprobe.bpf.o

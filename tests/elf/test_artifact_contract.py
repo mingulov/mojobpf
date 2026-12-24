@@ -58,8 +58,12 @@ CLASSIFIER_SOURCE = os.path.join(
 )
 MAP_SOURCE = os.path.join(REPO_ROOT, "tests", "compile", "map_roundtrip.mojo")
 HASH_SOURCE = os.path.join(REPO_ROOT, "tests", "compile", "hash_rmw1.mojo")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
-SERVICE = os.path.join(REPO_ROOT, "compiler", "adapter_service.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
+SERVICE = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
+)
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 SDK_DIR = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 

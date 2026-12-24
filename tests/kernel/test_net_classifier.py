@@ -76,7 +76,9 @@ ATTACH_HELPER = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "net_attach.py"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # Net lane under test (6.12 default). The VM matrix selects the
 # lane through MOJOBPF_VNG_RELEASE; standalone runs keep the

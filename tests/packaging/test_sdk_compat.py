@@ -58,7 +58,7 @@ SDK_DIR = os.path.join(
     REPO_ROOT, "src", "mojobpf", "resources", "sdk"
 )
 ADAPTER = os.path.join(
-    REPO_ROOT, "compiler", "adapter_service.py"
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "adapter_service.py"
 )
 LOCKFILE = os.path.join(REPO_ROOT, "toolchains.lock.json")
 PIXI_BIN = os.path.join(

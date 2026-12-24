@@ -3,7 +3,7 @@
 
 Builds ``tests/core/core_read.mojo`` through the genuine pipeline
 (``mojo build --emit llvm`` with the packaged SDK on the import
-path -> ``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
+path -> ``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel
 -mcpu=v3``) and asserts the resulting object is a conventional BPF
 relocatable carrying exactly the two pinned relocation records:
 EM_BPF machine type, exactly one executable section holding
@@ -79,7 +79,9 @@ READER_SOURCE = os.path.join(
     REPO_ROOT, "tests", "core", "btfext_reader.py"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # Adapted-IR hash of the core relocation probe. The adapter must
 # keep producing byte-identical output for that input (core mode).

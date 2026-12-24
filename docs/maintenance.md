@@ -40,7 +40,8 @@ probe plus `lock_refresh` generation from the source tree:
 python3 tests/probes/toolchain_inventory.py --output /tmp/inventory.json
 python3 tools/lock_refresh.py generate --kind toolchains \
     --inventory /tmp/inventory.json \
-    --pixi-lock pixi.lock --adapter-dir compiler \
+    --pixi-lock pixi.lock \
+    --adapter-dir src/mojobpf/resources/adapter \
     --out toolchains.local.lock.json --report lock.report.json
 ```
 

@@ -6,7 +6,7 @@ callee defined first), the entry-first twin
 (``tests/compile/subprog_entry_first.mojo``), and the call-free
 inverted mutant (``examples/subprog_call/decision_mutated.mojo``)
 through the genuine pipeline (``mojo build --emit llvm`` with the
-packaged SDK on the import path -> ``compiler/mojo_ir_adapter.py``
+packaged SDK on the import path -> ``mojo_ir_adapter.py``
 -> ``llc -mtriple=bpfel -mcpu=v3``), stages the objects with the
 frozen ``bpf_test_run`` harness plus the three packet fixtures,
 and executes ten load/test-run/unload cases plus a verifier-log
@@ -100,7 +100,9 @@ MUTATED_SOURCE = os.path.join(EXAMPLE_DIR, "decision_mutated.mojo")
 ENTRY_FIRST_SOURCE = os.path.join(
     REPO_ROOT, "tests", "compile", "subprog_entry_first.mojo"
 )
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
 HARNESS = os.path.join(REPO_ROOT, "tests", "harness", "bpf_test_run.py")
 FIXTURES = ("pkt_drop.bin", "pkt_pass.bin", "pkt_short.bin")

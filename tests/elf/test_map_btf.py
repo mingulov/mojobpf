@@ -3,7 +3,7 @@
 
 Builds ``tests/compile/map_roundtrip.mojo`` through the genuine pipeline
 (``mojo build --emit llvm`` with the packaged SDK on the import path ->
-``compiler/mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``) and
+``mojo_ir_adapter.py`` -> ``llc -mtriple=bpfel -mcpu=v3``) and
 asserts the resulting object is a conventional BPF relocatable using one
 helper-based map round trip: EM_BPF machine type, exactly one executable
 section holding exactly one function (``xdp_entry``), the exact license
@@ -52,7 +52,9 @@ CLASSIFIER_SOURCE = os.path.join(
     REPO_ROOT, "examples", "xdp_pass", "xdp_pass.mojo"
 )
 SDK_INCLUDE = os.path.join(REPO_ROOT, "src", "mojobpf", "resources", "sdk")
-ADAPTER = os.path.join(REPO_ROOT, "compiler", "mojo_ir_adapter.py")
+ADAPTER = os.path.join(
+    REPO_ROOT, "src", "mojobpf", "resources", "adapter", "mojo_ir_adapter.py"
+)
 
 # Adapted-IR hash of the packet-classifier program. The adapter must keep
 # producing byte-identical output for that input (classifier mode).
