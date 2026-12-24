@@ -3075,7 +3075,8 @@ def _frame_limit_failure(program) -> Diagnostic:
         ),
         location=None,
         remedy="keep large data in a map, for example a per-CPU array "
-        "with one entry, and keep fewer values in use at once",
+        "with one entry, and keep fewer values in use at once; short loops "
+        "are unrolled, which can need more stack for such values",
     )
 
 

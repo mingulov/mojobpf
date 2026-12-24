@@ -331,11 +331,14 @@ def count_protocols(ctx: MutPointer[UInt8, MutAnyOrigin]) abi("C") -> Int32:
   and a shift uses the low bits of its count.
 * `value[] += 1` is not atomic. Use a per-CPU map when several CPUs
   count at once and the total must be exact.
-* Short loops with a constant number of rounds are unrolled, as clang
-  does. A longer loop over packet bytes needs a length check in every
-  round: Linux 7.4 (seen on 7.4-rc4) can refuse a loop that relies on one
-  check in front of it. Compute the address once and use it for the check
-  and for the read:
+* Many short loops with a constant number of rounds are unrolled, but not
+  all: LLVM decides by the size of the body, and a range with a step, such
+  as `range(0, 12, 3)`, stays a loop. Write `range(4)` and multiply by 3
+  instead (`tests/compile/test_general_programs.py::test_loop_with_steps`).
+  A loop over packet bytes that stays a loop needs a length check in every
+  round: Linux 7.4 (seen on 7.4-rc4) can refuse one that relies on a check
+  in front of it. A check in every round is always safe. Compute the
+  address once and use it for the check and for the read:
 
   ```mojo
   for i in range(200):
