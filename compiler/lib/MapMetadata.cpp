@@ -142,6 +142,64 @@ Expected<json::Object> emitCoreMetadata(Module &M, GlobalVariable *Map, Function
       {"language", "Mojo"}, {"source_lines", false}, {"producer_authenticated", false}};
 }
 
+static StringRef mapBtfName(unsigned Type) {
+  switch (Type) {
+  case 1: return "mojobpf_hash_map";
+  case 5: return "mojobpf_percpu_hash_map";
+  case 6: return "mojobpf_percpu_map";
+  case 9: return "mojobpf_lru_map";
+  case 27: return "mojobpf_ringbuf_map";
+  default: return "mojobpf_array_map";
+  }
+}
+
+void describeMaps(Module &M, ArrayRef<MapDescription> Maps) {
+  const DataLayout &DL = M.getDataLayout();
+  const unsigned PointerBits = DL.getPointerSizeInBits(0);
+  const unsigned PointerAlign = DL.getPointerABIAlignment(0).value() * 8;
+  DIBuilder Builder(M);
+  // This file describes adapter-generated metadata, not original source
+  // line information. No source filename, subprogram or line is invented.
+  auto *File = Builder.createFile(MetadataFile, "");
+  auto *CU = Builder.createCompileUnit(dwarf::DW_LANG_Mojo, File, MetadataProducer,
+                                       false, "", 0);
+  auto *Int = Builder.createBasicType("int", 32, dwarf::DW_ATE_signed);
+  auto Pointer = [&](DIType *Base) {
+    return Builder.createPointerType(Base, PointerBits, PointerAlign);
+  };
+  auto Number = [&](uint64_t Count) {
+    return Pointer(Builder.createArrayType(32 * Count, 32, Int,
+        Builder.getOrCreateArray({Builder.getOrCreateSubrange(0, int64_t(Count))})));
+  };
+  auto Integer = [&](unsigned Bytes) {
+    return Pointer(Builder.createBasicType(("UInt" + Twine(Bytes * 8)).str(), Bytes * 8,
+                                           dwarf::DW_ATE_unsigned));
+  };
+  for (const MapDescription &Map : Maps) {
+    auto *T = cast<StructType>(Map.Global->getValueType());
+    const StructLayout *Layout = DL.getStructLayout(T);
+    const unsigned Align = DL.getABITypeAlign(T).value() * 8;
+    SmallVector<std::pair<StringRef, DIType *>, 4> Fields{
+        {"type", Number(Map.Type)}, {"max_entries", Number(Map.MaxEntries)}};
+    // Ring buffers bind no key and no value.
+    if (Map.KeyBytes) Fields.push_back({"key", Integer(Map.KeyBytes)});
+    if (Map.ValueBytes) Fields.push_back({"value", Integer(Map.ValueBytes)});
+    SmallVector<Metadata *, 4> Members;
+    for (auto [Index, Field] : enumerate(Fields))
+      Members.push_back(Builder.createMemberType(CU, Field.first, File, 0, PointerBits,
+          PointerAlign, Layout->getElementOffsetInBits(Index), DINode::FlagZero, Field.second));
+    auto *Type = Builder.createStructType(CU, mapBtfName(Map.Type), File, 0,
+        DL.getTypeAllocSize(T).getFixedValue() * 8, Align, DINode::FlagZero, nullptr,
+        Builder.getOrCreateArray(Members));
+    StringRef Name = Map.Global->getName();
+    Map.Global->addDebugInfo(Builder.createGlobalVariableExpression(CU, Name, Name, File, 0,
+        Type, false, true, Builder.createExpression(), nullptr, nullptr, Align));
+  }
+  if (!M.getModuleFlag("Debug Info Version"))
+    M.addModuleFlag(Module::Warning, "Debug Info Version", DEBUG_METADATA_VERSION);
+  Builder.finalize();
+}
+
 Error emitMapMetadata(ValidatedProgram &P) {
   if (auto E = P.requirePendingLowering()) return E;
   Module &M = *P.BoundModule;
@@ -154,85 +212,27 @@ Error emitMapMetadata(ValidatedProgram &P) {
   }
   if (P.BoundSpec.Map && !CoreMap) {
     auto *Map = M.getGlobalVariable(P.BoundSpec.Map->Symbol);
-    const DataLayout &DL = M.getDataLayout();
-    auto *T = cast<StructType>(Map->getValueType());
-    const StructLayout *Layout = DL.getStructLayout(T);
-    DIBuilder Builder(M);
-    // This file describes adapter-generated metadata, not original source
-    // line information. No source filename, subprogram or line is invented.
-    auto *File = Builder.createFile(MetadataFile, "");
-    auto *CU = Builder.createCompileUnit(dwarf::DW_LANG_Mojo, File, MetadataProducer,
-                                         false, "", 0);
-    auto *Int = Builder.createBasicType("int", 32, dwarf::DW_ATE_signed);
-    auto *Key = Builder.createBasicType("UInt32", 32, dwarf::DW_ATE_unsigned);
-    auto *Value = Builder.createBasicType("UInt64", 64, dwarf::DW_ATE_unsigned);
-    auto Pointer = [&](DIType *Base) {
-      return Builder.createPointerType(Base, DL.getPointerSizeInBits(0),
-                                       DL.getPointerABIAlignment(0).value() * 8);
-    };
-    auto IntegerField = [&](unsigned Count) {
-      auto *Array = Builder.createArrayType(32 * Count, 32, Int,
-          Builder.getOrCreateArray({Builder.getOrCreateSubrange(0, Count)}));
-      return Pointer(Array);
-    };
-    SmallVector<Metadata *, 4> Members;
-    SmallVector<DIType *, 4> Types{IntegerField(P.BoundSpec.Map->Type),
-        IntegerField(P.BoundSpec.Map->MaxEntries), Pointer(Key), Pointer(Value)};
-    unsigned Index = 0;
-    for (StringRef Name : {"type", "max_entries", "key", "value"}) {
-      Members.push_back(Builder.createMemberType(CU, Name, File, 0,
-          DL.getPointerSizeInBits(0), DL.getPointerABIAlignment(0).value() * 8,
-          Layout->getElementOffsetInBits(Index), DINode::FlagZero, Types[Index]));
-      ++Index;
-    }
-    StringRef BtfName = "mojobpf_array_map";
-    if (P.BoundSpec.Map->Type == 1) BtfName = "mojobpf_hash_map";
-    else if (P.BoundSpec.Map->Type == 9) BtfName = "mojobpf_lru_map";
-    else if (P.BoundSpec.Map->Type == 6) BtfName = "mojobpf_percpu_map";
-    auto *MapType = Builder.createStructType(CU, BtfName, File, 0,
-        DL.getTypeAllocSize(T).getFixedValue() * 8, DL.getABITypeAlign(T).value() * 8,
-        DINode::FlagZero, nullptr, Builder.getOrCreateArray(Members));
-    auto *Global = Builder.createGlobalVariableExpression(CU, Map->getName(), Map->getName(),
-        File, 0, MapType, false, true, Builder.createExpression(), nullptr, nullptr,
-        DL.getABITypeAlign(T).value() * 8);
-    Map->addDebugInfo(Global);
+    SmallVector<MapDescription, 2> Maps{{Map, P.BoundSpec.Map->Type, P.BoundSpec.Map->MaxEntries,
+        P.BoundSpec.Map->KeyBits / 8, P.BoundSpec.Map->ValueBits / 8}};
     if (auto *Ringbuf = M.getGlobalVariable("mojobpf_map1")) {
-      // The ring-buffer companion description: the two BTF-bound
-      // attributes (type 27, max_entries from the audited size
-      // tag); key and value sizes are implicitly zero, matching
-      // the kernel ring-buffer contract.
+      // The ring-buffer companion binds two attributes: the type and
+      // max_entries from the audited size tag.
       if (!P.RingbufSize)
         return compilerError("MBPF319", "adapter.lowered", "ring-buffer companion carries no audited size");
-      auto *RbT = cast<StructType>(Ringbuf->getValueType());
-      const StructLayout *RbLayout = DL.getStructLayout(RbT);
-      SmallVector<Metadata *, 2> RbMembers;
-      SmallVector<DIType *, 2> RbTypes{IntegerField(27), IntegerField(*P.RingbufSize)};
-      unsigned RbIndex = 0;
-      for (StringRef Name : {"type", "max_entries"}) {
-        RbMembers.push_back(Builder.createMemberType(CU, Name, File, 0,
-            DL.getPointerSizeInBits(0), DL.getPointerABIAlignment(0).value() * 8,
-            RbLayout->getElementOffsetInBits(RbIndex), DINode::FlagZero, RbTypes[RbIndex]));
-        ++RbIndex;
-      }
-      auto *RbMapType = Builder.createStructType(CU, "mojobpf_ringbuf_map", File, 0,
-          DL.getTypeAllocSize(RbT).getFixedValue() * 8, DL.getABITypeAlign(RbT).value() * 8,
-          DINode::FlagZero, nullptr, Builder.getOrCreateArray(RbMembers));
-      auto *RbGlobal = Builder.createGlobalVariableExpression(CU, Ringbuf->getName(), Ringbuf->getName(),
-          File, 0, RbMapType, false, true, Builder.createExpression(), nullptr, nullptr,
-          DL.getABITypeAlign(RbT).value() * 8);
-      Ringbuf->addDebugInfo(RbGlobal);
-      P.Transformations.push_back(json::Object{{"kind", "map-metadata"}, {"symbol", Ringbuf->getName()},
-          {"size", int64_t(RbLayout->getSizeInBytes())}, {"alignment", int64_t(DL.getABITypeAlign(RbT).value())},
-          {"language", "Mojo"}, {"source_lines", false}, {"producer_authenticated", false}});
+      Maps.push_back({Ringbuf, 27, *P.RingbufSize, 0, 0});
     } else if (P.RingbufSize) {
       return compilerError("MBPF319", "adapter.lowered", "audited ring-buffer size names no emitted companion");
     }
-    if (!M.getModuleFlag("Debug Info Version"))
-      M.addModuleFlag(Module::Warning, "Debug Info Version", DEBUG_METADATA_VERSION);
-    Builder.finalize();
-    P.Transformations.push_back(json::Object{{"kind", "map-metadata"}, {"symbol", Map->getName()},
-        {"size", int64_t(Layout->getSizeInBytes())}, {"alignment", int64_t(DL.getABITypeAlign(T).value())},
-        {"language", "Mojo"}, {"source_lines", false}, {"producer_authenticated", false}});
+    describeMaps(M, Maps);
+    // The companion's record precedes the state map's record.
+    for (const MapDescription &Row : reverse(Maps)) {
+      const DataLayout &DL = M.getDataLayout();
+      Type *T = Row.Global->getValueType();
+      P.Transformations.push_back(json::Object{{"kind", "map-metadata"}, {"symbol", Row.Global->getName()},
+          {"size", int64_t(DL.getTypeAllocSize(T).getFixedValue())},
+          {"alignment", int64_t(DL.getABITypeAlign(T).value())},
+          {"language", "Mojo"}, {"source_lines", false}, {"producer_authenticated", false}});
+    }
   }
   if (verifyModule(M, &errs()))
     return compilerError("MBPF106", "adapter.verify", "map metadata failed LLVM verification");
