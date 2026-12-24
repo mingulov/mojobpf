@@ -222,7 +222,6 @@ from .inputs import (
     check_spawn_env,
     discover_imports,
     module_resolves_to_sdk,
-    parse_mojo_imports,
     stdlib_payload_identities,
     stdlib_payload_paths,
 )
@@ -1640,16 +1639,6 @@ def _fixed_program_problem(manifest, index: int) -> Diagnostic | None:
             ),
         )
     return None
-
-
-def _imported_modules(source: str) -> list[str]:
-    """Dotted module names imported by one Mojo source.
-
-    Delegates to ``build-snapshot-v1``'s bounded import grammar;
-    unsupported constructs raise :class:`mojobpf.inputs.InputError`
-    instead of dropping out of the sealed set.
-    """
-    return list(parse_mojo_imports(source))
 
 
 def _resolves_to_sdk(module: str, sdk_dir: str) -> bool:
