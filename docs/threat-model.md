@@ -122,7 +122,7 @@ Rules:
 | Sweep existing bundles | Accept: scan committed bundles/fixtures for secret patterns, record result |
 | Size-capped regular-file reads | Accept with the per-kind cap table in Appendix A |
 | Streamed hashing | Accept; byte-identical digests required |
-| Capped child-output spool | Accept: verify transcript + admitted runs (build/native/controller already capped) |
+| Capped child-output spool | Accept: verify transcript + admitted runs (build already capped) |
 | Lock hashes outside discovery | Accept: adapter fail-closed (MBPF104; complete service+sibling pins required, explicit-extension opt-in preserved); all other lanes already enforce |
 | Re-hash / fd-exec at spawn | Refine: held-fd exec for the image (closes the race); chain scripts re-statted pre-spawn (narrows it) |
 | Spawn-env allowlist | Accept with the name/prefix table in Appendix B; explicit extras bypass |

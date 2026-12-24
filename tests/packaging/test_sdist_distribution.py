@@ -344,6 +344,17 @@ def test_archive_lock_regeneration_inputs_runnable_without_checkout(distribution
     assert not (source / "out.report.json").exists()
 
 
+def test_archive_admission_generator_runs_without_checkout(distribution):
+    # The shipped capability registry names this script as the way to
+    # regenerate the adapter's admission descriptor.
+    work, exported, source, _ = distribution
+    script = "tools/generate_admission.py"
+    assert script in (source / "src/mojobpf/capabilities.py").read_text()
+    assert (source / script).is_file(), "archive omitted " + script
+    result = run_archive_python(work, exported, source, [script, "--check"])
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
 def _collect_archive_packaging(work, exported, source):
     import hashlib
     helper_sha = hashlib.sha256((ROOT / "tests/harness/packaging_source.py").read_bytes()).hexdigest()
