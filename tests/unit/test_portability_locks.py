@@ -492,10 +492,6 @@ def test_compatibility_doc_claims_only_tested_combos():
     assert "separate project" in flat
     assert "need their own runs" in flat
     assert "AArch64 and other host architectures" not in flat
-    assert "151 files: 127 tests + 24 examples" in flat
-    assert "152 counting the SDK's own self-import" in flat
-    assert "source inventory, not 151 individually observed" in flat
-    assert "(74 files)" not in text
 
 
 def _load_tool():

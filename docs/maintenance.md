@@ -9,17 +9,14 @@ snapshots.
 
 ## Scope
 
-The v1.0 line covers the eight target profiles
+The 1.x line covers the eight target profiles
 (`linux-bpfel-v3`, `-core`, `-hash`, `-lru`, `-net`, `-reserve`,
 `-subprog`, `-uprobe`), the twelve supported helpers (IDs 1, 2,
-3, 5, 8, 9, 14, 26, 130, 131, 132, 133), the five map kinds
-(`array`, `percpu_array`, `ringbuf`, `hash`, `lru_hash`),
-and the tracepoint, ring-buffer, and uprobe observers exactly
-as `docs/compatibility.md` claims them. Everything that page
-lists as a non-claim (AArch64 support beyond the portability
-lane, uprobe outside x86-64, subprogram calls outside XDP,
-CO-RE beyond the relocation probe, TCG timing as a performance
-result) stays a non-claim until its own gate passes.
+3, 5, 8, 9, 14, 26, 130, 131, 132, 133), the six map kinds
+(`array`, `percpu_array`, `ringbuf`, `hash`, `lru_hash`,
+`percpu_hash`), and the tracepoint, ring-buffer, and uprobe
+observers as `docs/compatibility.md` describes them. What that
+page does not list is not supported until the tests show it.
 
 ## Pin discipline
 
@@ -63,10 +60,7 @@ The SDK surface is additive-only across minor versions; every
 addition carries its surface-minor pin and a compat-suite
 control. Audit codes (`MBPF3xx`) and inspection codes
 (`MBPF40x`) are stable identifiers: existing codes keep their
-meaning, and the diagnostic catalog grows by addition. The
-`docs/supported-subset.md` table is regenerated from the tree
-(`tests/verifier/test_subset_doc.py --refresh`) whenever a
-covered file changes.
+meaning, and the diagnostic catalog grows by addition.
 
 ## Re-proof cadence
 

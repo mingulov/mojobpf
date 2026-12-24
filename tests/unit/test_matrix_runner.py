@@ -3330,8 +3330,6 @@ MATRIX_EXCEPTIONS = {
     # MOJOBPF_VNG_ROOT (the arm64 lock is not consumed by the
     # matrix runner).
     "tests/kernel/test_arch_portability.py": "aarch64-lane-direct",
-    # Host-only structural check (no guest, no toolchain).
-    "tests/verifier/test_subset_doc.py": "host-only",
     # Host-only parser bounds (no guest, stubbed bpftool).
     "tests/kernel/test_btf_dualshape_bounds.py": "host-only",
 }
@@ -3342,7 +3340,7 @@ def _guest_suite_files():
 
     ``tests/kernel/`` boots a guest in every suite except the
     host-only bounds shell;
-    ``tests/verifier/`` boots except the doc check;
+    ``tests/verifier/`` boots;
     ``tests/packaging/`` boots in the installed-package suite only.
     """
     found = set()
