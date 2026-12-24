@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -103,6 +104,9 @@ GATED_TOOLS = tuple(name for name in REQUIRED_TOOLS if name != "python")
 # pin it, but no default build succeeds without it.
 LOWERER_NAME = "mojobpf-lower"
 LOWERER_ENV = "MOJOBPF_LOWER"
+# Checks the frontend's IR for the packaged adapter. Not pinned either.
+OPT_NAME = "opt"
+OPT_ENV = "MOJOBPF_OPT"
 
 
 def _build_tools(document: dict | None) -> tuple[str, ...]:
@@ -696,20 +700,66 @@ def probe_toolchain(config: ToolchainConfig) -> ToolchainReport:
     )
 
 
-def find_lowerer() -> tuple[ToolInfo, Diagnostic | None]:
-    """Locate the lowering binary that a default build runs.
+def _is_executable_file(path: str | None) -> bool:
+    return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _probe_output(argv: list[str], env: dict[str, str]) -> str | None:
+    """Return what a probe printed, or None when it failed."""
+    try:
+        done = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+            timeout=DISCOVERY_TIMEOUT,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _lowering_tool(name: str, path: str, env: dict[str, str]) -> ToolInfo:
+    """Record one usable tool of the lowering with version and hash."""
+    path = os.path.abspath(path)
+    output = _probe_output([path, "--version"], env) or ""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    try:
+        digest = sha256_file(path)
+    except OSError:
+        # A binary may be executable but not readable.
+        digest = None
+    return ToolInfo(
+        name=name,
+        status=TOOL_PRESENT,
+        path=path,
+        # The first line of LLVM tools only names the project.
+        version=next(
+            (line for line in lines if "LLVM version " in line),
+            lines[0] if lines else None,
+        ),
+        sha256=digest,
+    )
+
+
+def find_lowerer(
+    env: Mapping[str, str] | None = None,
+) -> tuple[ToolInfo, Diagnostic | None]:
+    """Find the lowering binary that a default build runs.
 
     Same rule as the packaged adapter, which cannot import this
     package: ``MOJOBPF_LOWER`` wins when set, with no fallback;
-    otherwise ``mojobpf-lower`` is looked up on ``PATH``. The binary
-    is never executed here, so ``version`` stays None.
+    otherwise ``mojobpf-lower`` is looked up on ``PATH``. ``env`` is
+    the environment the adapter gets, by default this process's.
     """
-    override = os.environ.get(LOWERER_ENV)
-    path = override or shutil.which(LOWERER_NAME)
-    if path and os.path.isfile(path) and os.access(path, os.X_OK):
-        return ToolInfo(
-            name=LOWERER_NAME, status=TOOL_PRESENT, path=path
-        ), None
+    child = filter_spawn_ambient(os.environ if env is None else env)
+    override = child.get(LOWERER_ENV)
+    path = override or shutil.which(LOWERER_NAME, path=child.get("PATH"))
+    if _is_executable_file(path):
+        return _lowering_tool(LOWERER_NAME, path, child), None
     if override:
         status = TOOL_BROKEN
         explanation = "%s names an unusable lowering binary: %r" % (
@@ -728,6 +778,32 @@ def find_lowerer() -> tuple[ToolInfo, Diagnostic | None]:
         location="tool:%s" % LOWERER_NAME,
         remedy="build the lowering (compiler/CMakeLists.txt) and set %s"
         % LOWERER_ENV,
+    )
+
+
+def find_opt(env: Mapping[str, str] | None = None) -> ToolInfo:
+    """Find the ``opt`` that a default build checks the IR with.
+
+    Same rule as the packaged adapter: ``MOJOBPF_OPT`` wins when set,
+    with no fallback; otherwise it is the ``opt`` in the directory
+    that ``MOJOBPF_LLVM_CONFIG``, or ``llvm-config`` on ``PATH``,
+    prints for ``--bindir``.
+    """
+    child = filter_spawn_ambient(os.environ if env is None else env)
+    path = override = child.get(OPT_ENV)
+    if not override:
+        config = child.get("MOJOBPF_LLVM_CONFIG") or shutil.which(
+            "llvm-config", path=child.get("PATH")
+        )
+        bindir = (
+            _probe_output([config, "--bindir"], child) if config else None
+        )
+        if bindir and bindir.strip():
+            path = os.path.join(bindir.strip().splitlines()[0], OPT_NAME)
+    if _is_executable_file(path):
+        return _lowering_tool(OPT_NAME, path, child)
+    return ToolInfo(
+        name=OPT_NAME, status=TOOL_BROKEN if override else TOOL_MISSING
     )
 
 

@@ -270,10 +270,17 @@ from .source_maps import (
     unused_map_problem,
 )
 from .toolchain import (
+    LOWERER_ENV,
+    LOWERER_NAME,
+    OPT_ENV,
+    OPT_NAME,
+    TOOL_PRESENT,
     ToolInfo,
     admit_tools,
     check_frontend_dialect,
     check_toolchain_distribution,
+    find_lowerer,
+    find_opt,
     frontend_dialect_problem,
     has_unfamiliar_attributes,
     load_toolchain_document,
@@ -879,6 +886,8 @@ class _SetupSeal:
     every pipeline step spawns under exactly that set, so the
     recorded environment IS the spawn environment even when
     the ambient environment moves after capture.
+    ``lowering_tools`` are the tools the packaged adapter runs, as
+    far as they were found and hashed; the adapter reports a missing one.
     """
 
     tool_paths: dict[str, str]
@@ -901,6 +910,7 @@ class _SetupSeal:
     spawn_env: tuple[tuple[str, str], ...]
     spawn_unset: tuple[str, ...]
     snapshot: BuildSnapshot
+    lowering_tools: tuple[ToolInfo, ...] = ()
 
 
 def _step_failure(
@@ -1778,6 +1788,20 @@ def _setup_inputs(
             )
         )
         return None
+    lowering_tools: tuple[ToolInfo, ...] = ()
+    if adapter_trust != "extension":
+        adapter_env = build_spawn_env(
+            ambient=os.environ,
+            admission_unset=adapter_execution.env_unset,
+            admission_set=adapter_execution.env_set,
+            pinned=dict(snapshot.spawn_environment),
+            unset=snapshot.spawn_unset,
+        )
+        lowering_tools = tuple(
+            tool
+            for tool in (find_lowerer(adapter_env)[0], find_opt(adapter_env))
+            if tool.status == TOOL_PRESENT and tool.sha256
+        )
     return _SetupSeal(
         tool_paths={
             name: tool_executions[name].argv_prefix[0]
@@ -1814,7 +1838,24 @@ def _setup_inputs(
         spawn_env=snapshot.spawn_environment,
         spawn_unset=snapshot.spawn_unset,
         snapshot=snapshot,
+        lowering_tools=lowering_tools,
     )
+
+
+# How the driver tells the adapter which tools it recorded.
+_LOWERING_TOOL_ENV = {LOWERER_NAME: LOWERER_ENV, OPT_NAME: OPT_ENV}
+
+
+def _changed_lowering_tool(tools: tuple[ToolInfo, ...]) -> str | None:
+    """Name a recorded tool whose file no longer has its hash."""
+    for tool in tools:
+        try:
+            if _sha256_file(tool.path) == tool.sha256:
+                continue
+        except OSError:
+            pass
+        return tool.name
+    return None
 
 
 def _frontend_env_redirect(
@@ -2633,6 +2674,10 @@ def _build_stages(
     snapshot = seal.snapshot
     spawn_extra = dict(seal.spawn_env)
     spawn_unset = tuple(seal.spawn_unset)
+    recorded = {tool.name: tool for tool in seal.lowering_tools}
+    absent = ToolInfo(name="", status="missing")
+    lowerer = recorded.get(LOWERER_NAME, absent)
+    opt = recorded.get(OPT_NAME, absent)
     provenance = BuildProvenance(
         manifest_path=request.manifest_path,
         manifest_sha256=seal.manifest_sha,
@@ -2650,6 +2695,12 @@ def _build_stages(
         tool_version=TOOL_VERSION,
         sdk_version=SDK_VERSION,
         adapter_trust=seal.adapter_trust,
+        lowerer_path=lowerer.path or "",
+        lowerer_version=lowerer.version or "",
+        lowerer_sha256=lowerer.sha256 or "",
+        opt_path=opt.path or "",
+        opt_version=opt.version or "",
+        opt_sha256=opt.sha256 or "",
     )
 
     dialect_facts = (
@@ -2753,6 +2804,10 @@ def _build_stages(
             spawn_env=spawn_extra,
             spawn_unset=spawn_unset,
             snapshot=snapshot,
+            env_redirect={
+                _LOWERING_TOOL_ENV[tool.name]: tool.path
+                for tool in seal.lowering_tools
+            },
         )
         def name_source_lines() -> None:
             _enrich_audit_diagnostics(
@@ -3026,6 +3081,20 @@ def _publish_generation(
         seal.snapshot.verify()
     except InputError as exc:
         diagnostics.append(exc.diagnostic)
+        kept = _finish_workdir(request, workdir)
+        return _fail_result(
+            diagnostics, commands, provenance, work_dir=kept
+        )
+    changed = _changed_lowering_tool(seal.lowering_tools)
+    if changed is not None:
+        diagnostics.append(
+            _step_failure(
+                STAGE_BUILD_PUBLISH,
+                "%s changed while the build ran" % changed,
+                "tool:%s" % changed,
+                "rebuild without replacing the tools while a build runs",
+            )
+        )
         kept = _finish_workdir(request, workdir)
         return _fail_result(
             diagnostics, commands, provenance, work_dir=kept
@@ -4936,6 +5005,7 @@ def _run_adapter(
     spawn_env: dict[str, str] | None = None,
     spawn_unset: tuple[str, ...] | None = None,
     snapshot: BuildSnapshot | None = None,
+    env_redirect: dict[str, str] | None = None,
 ) -> tuple[str, str] | None:
     """Run the adapter service; return (adapted IR path, route)."""
     try:
@@ -4996,6 +5066,7 @@ def _run_adapter(
         execution=adapter_execution,
         env_extra=spawn_env,
         env_unset=spawn_unset,
+        env_redirect=env_redirect,
     )
     commands.append(
         record if snapshot is None

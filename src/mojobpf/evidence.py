@@ -134,6 +134,7 @@ from .manifest import ProjectManifest
 from .safeio import OBJECT_LIMIT
 from .models import BuildResult
 from .sdk import SDK_VERSION
+from .toolchain import LOWERER_NAME, OPT_NAME
 
 EVIDENCE_SCHEMA_VERSION = 4
 ARTIFACT_SCHEMA_VERSION = 2
@@ -577,6 +578,15 @@ def _compiler_identities(
                 % (provenance.mojo_version, provenance.mojo_sha256),
                 "llc %s %s"
                 % (provenance.llc_version, provenance.llc_sha256),
+            ) + tuple(
+                "%s %s %s" % (name, version, digest)
+                for name, version, digest in (
+                    (LOWERER_NAME, provenance.lowerer_version,
+                     provenance.lowerer_sha256),
+                    (OPT_NAME, provenance.opt_version,
+                     provenance.opt_sha256),
+                )
+                if digest
             )
     else:
         found = getattr(toolchain, "tools", ())

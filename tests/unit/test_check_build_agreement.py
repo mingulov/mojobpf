@@ -22,6 +22,7 @@ Standard library only. Sibling fixture helpers are imported from
 the CLI test module (unique names resolve through sys.path).
 """
 
+import hashlib
 import json
 import os
 import platform
@@ -555,6 +556,71 @@ def test_doctor_strict_requires_the_lowerer(monkeypatch):
     assert "tool mojobpf-lower: missing" in out, out
 
 
+LLVM_VERSION_SCRIPT = (
+    "#!/bin/sh\n"
+    "echo 'LLVM (http://llvm.org/):'\n"
+    "echo '  LLVM version 22.1.8'\n"
+)
+
+
+def _digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def test_doctor_reports_version_and_hash_of_the_lowering_tools(monkeypatch):
+    parent = tempfile.mkdtemp(prefix="agree-lowtools-")
+    bindir = _strict_bindir(parent)
+    paths = {name: os.path.join(bindir, name) for name in (LOWERER, "opt")}
+    for path in paths.values():
+        write_executable(path, LLVM_VERSION_SCRIPT)
+    write_executable(
+        os.path.join(bindir, "llvm-config"),
+        "#!/bin/sh\necho '%s'\n" % bindir,
+    )
+    for name in ("MOJOBPF_LOWER", "MOJOBPF_OPT", "MOJOBPF_LLVM_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+    code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
+    assert code == cli_module.EXIT_OK, out
+    for name, path in paths.items():
+        assert (
+            "tool %s: present LLVM version 22.1.8 at %s (sha256 %s)\n"
+            % (name, path, _digest(path))
+        ) in out, out
+    _, out, _ = run_cli(["doctor", "--json"], path=bindir)
+    document = json.loads(out)
+    for key, name in (("lowerer", LOWERER), ("opt", "opt")):
+        assert document[key] == {
+            "path": paths[name],
+            "sha256": _digest(paths[name]),
+            "status": "present",
+            "version": "LLVM version 22.1.8",
+        }
+
+
+def test_doctor_names_the_opt_a_build_would_run(monkeypatch):
+    parent = tempfile.mkdtemp(prefix="agree-opt-")
+    bindir = _strict_bindir(parent)
+    chosen = os.path.join(parent, "chosen-opt")
+    write_executable(chosen, LLVM_VERSION_SCRIPT)
+    monkeypatch.delenv("MOJOBPF_LLVM_CONFIG", raising=False)
+    monkeypatch.setenv("MOJOBPF_OPT", chosen)
+    _, out, _ = run_cli(["doctor"], path=bindir)
+    assert "tool opt: present LLVM version 22.1.8 at %s" % chosen in out
+    if os.geteuid() != 0:
+        os.chmod(chosen, 0o111)
+        _, out, _ = run_cli(["doctor"], path=bindir)
+        assert "at %s (sha256 unreadable)\n" % chosen in out, out
+    # The variable never falls back, and a build would stop there.
+    monkeypatch.setenv("MOJOBPF_OPT", os.path.join(parent, "absent"))
+    _, out, _ = run_cli(["doctor"], path=bindir)
+    assert "tool opt: broken\n" in out, out
+    monkeypatch.delenv("MOJOBPF_OPT")
+    _, out, _ = run_cli(["doctor"], path=bindir)
+    assert "tool opt: missing\n" in out, out
+    assert "a build needs opt" in out, out
+
+
 def test_doctor_reports_the_lowerer_a_build_would_run(monkeypatch):
     parent = tempfile.mkdtemp(prefix="agree-lowerenv-")
     bindir = _strict_bindir(parent)
@@ -562,21 +628,26 @@ def test_doctor_reports_the_lowerer_a_build_would_run(monkeypatch):
     monkeypatch.delenv("MOJOBPF_LOWER", raising=False)
     code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_OK, out
-    assert "tool mojobpf-lower: present at %s\n" % on_path in out, out
+    assert "tool mojobpf-lower: present version unknown at %s (" % on_path in out, (
+        out
+    )
     # The variable wins over PATH, and a bad value never falls back.
     chosen = os.path.join(parent, "chosen-lower")
     write_executable(chosen, "#!/bin/sh\nexit 0\n")
     monkeypatch.setenv("MOJOBPF_LOWER", chosen)
     code, out, _ = run_cli(["doctor", "--strict"], path=bindir)
     assert code == cli_module.EXIT_OK, out
-    assert "tool mojobpf-lower: present at %s\n" % chosen in out, out
+    assert "tool mojobpf-lower: present version unknown at %s (" % chosen in out, (
+        out
+    )
     monkeypatch.setenv("MOJOBPF_LOWER", os.path.join(parent, "absent"))
     code, out, err = run_cli(
         ["doctor", "--strict", "--json"], path=bindir
     )
     assert code == cli_module.EXIT_ENVIRONMENT, (out, err)
     assert json.loads(out)["lowerer"] == {
-        "path": None, "status": "broken",
+        "path": None, "sha256": None, "status": "broken",
+        "version": None,
     }, out
 
 
